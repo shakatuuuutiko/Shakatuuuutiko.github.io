@@ -73,8 +73,8 @@ Cada resultado conserva cláusulas de aceptación del encargo y del plan aprobad
 - [x] Las acciones se ejecutan mediante opciones contextuales y comandos de texto; la interfaz evita ventanas innecesarias.
 
 ## 12. Guardado persistente y recuperación
-- [ ] El guardado conserva y recupera de forma fiable personaje, atributos, habilidades, inventario, equipo, dinero, posición, relaciones, facciones, misiones, descubrimientos, criaturas conocidas, estado de Cicatrices, asentamientos, economía y acontecimientos del mundo.
-- [ ] El mundo conserva sus cambios después de cerrar el navegador.
+- [x] El guardado conserva y recupera de forma fiable personaje, atributos, habilidades, inventario, equipo, dinero, posición, relaciones, facciones, misiones, descubrimientos, criaturas conocidas, estado de Cicatrices, asentamientos, economía y acontecimientos del mundo.
+- [x] El mundo conserva sus cambios después de cerrar el navegador.
 
 ## 13. Arquitectura y operación
 - [x] Aplicación web modular con motor separado de la interfaz, ejecutable localmente y preparada para despliegue web posterior.
