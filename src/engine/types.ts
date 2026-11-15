@@ -1,0 +1,293 @@
+export type Rarity = 'comun' | 'poco_comun' | 'raro' | 'epico' | 'anomalo' | 'reliquia';
+export type Quality = 'improvisada' | 'estandar' | 'refinada' | 'experimental';
+export type Environment = 'neon' | 'paramo' | 'ruinas' | 'cicatriz' | 'marisma' | 'orbital' | 'subterraneo';
+export type FactionKind = 'corporacion' | 'militar' | 'sindicato' | 'cazadores' | 'comunidad' | 'ciencia' | 'portal';
+export type ItemCategory = 'arma' | 'armadura' | 'ciberware' | 'herramienta' | 'material' | 'dispositivo' | 'reliquia' | 'consumible';
+export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_portales';
+export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada';
+export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
+export type MissionObjectiveType = 'visit' | 'scan' | 'survey' | 'recover' | 'hunt';
+export const GAME_SCHEMA_VERSION = 2;
+
+export interface Attributes {
+  fuerza: number;
+  reflejos: number;
+  temple: number;
+  ingenio: number;
+  sintonia: number;
+}
+
+export interface Skill {
+  id: string;
+  name: string;
+  branch: SkillBranch;
+  rank: number;
+  xp: number;
+  description: string;
+}
+
+export interface Item {
+  id: string;
+  seed: string;
+  name: string;
+  category: ItemCategory;
+  subtype: string;
+  rarity: Rarity;
+  quality: Quality;
+  condition: number;
+  quantity: number;
+  value: number;
+  weight: number;
+  slot?: 'arma' | 'torso' | 'cabeza' | 'implante';
+  stats: Record<string, number>;
+  properties: string[];
+  material: string;
+  description: string;
+}
+
+export interface Character {
+  id: string;
+  name: string;
+  profession: string;
+  background: string;
+  level: number;
+  xp: number;
+  attributes: Attributes;
+  skills: Skill[];
+  health: number;
+  maxHealth: number;
+  stamina: number;
+  maxStamina: number;
+  radiation: number;
+  credits: number;
+  inventory: Item[];
+  installedCyberware: Item[];
+  equipped: Partial<Record<'arma' | 'torso' | 'cabeza' | 'implante', string>>;
+  cyberwareLoad: number;
+  cyberwareLimit: number;
+  factionStanding: Record<string, number>;
+  memberFactionIds: string[];
+  injuries: string[];
+}
+
+export interface Creature {
+  id: string;
+  seed: string;
+  name: string;
+  species: string;
+  category: string;
+  variant: string;
+  environment: Environment;
+  size: string;
+  rarity: Rarity;
+  threat: number;
+  intelligence: number;
+  aggression: number;
+  population: number;
+  health: number;
+  maxHealth: number;
+  behavior: string;
+  ecology: string;
+  foodChain: 'depredador' | 'presa' | 'carroñero' | 'simbionte' | 'apex';
+  preySpecies: string[];
+  territory: string;
+  reproduction: 'sexual' | 'asexual' | 'none';
+  migrationTendency: number;
+  abilities: string[];
+  resistances: string[];
+  weaknesses: string[];
+  resources: string[];
+  discovered: boolean;
+  locationId: string;
+}
+
+export interface Npc {
+  id: string;
+  seed: string;
+  name: string;
+  role: string;
+  basicInfo?: string;
+  hiddenInfo?: string;
+  visualDescription?: string;
+  factionId?: string;
+  locationId: string;
+  disposition: number;
+  credits: number;
+  trait: string;
+  behavior: string;
+  inventory: Item[];
+  alive: boolean;
+  special?: boolean;
+}
+
+export interface Faction {
+  id: string;
+  name: string;
+  kind: FactionKind;
+  objective: string;
+  resources: number;
+  territoryIds: string[];
+  members: number;
+  relations: Record<string, number>;
+  influence: number;
+  activity: string;
+  hiddenInfo: string;
+}
+
+export interface Location {
+  id: string;
+  seed: string;
+  name: string;
+  region: string;
+  environment: Environment;
+  description: string;
+  danger: number;
+  population: number;
+  factionControl?: string;
+  tags: string[];
+  connections: string[];
+  resources: string[];
+  buildings: Building[];
+  discovered: boolean;
+  settlementId?: string;
+}
+
+export interface Building {
+  id: string;
+  seed: string;
+  name: string;
+  type: string;
+  description: string;
+  condition: number;
+  era: 'precolapso' | 'hibrido' | 'reconstruccion';
+  services: string[];
+  factionControl?: string;
+}
+
+export interface Settlement {
+  id: string;
+  name: string;
+  locationId: string;
+  population: number;
+  demographics: Record<string, number>;
+  stability: number;
+  resources: Record<string, number>;
+  production: string[];
+  consumption: string[];
+  market: MarketListing[];
+  factionIds: string[];
+}
+
+export interface MarketListing {
+  itemKey: string;
+  label: string;
+  basePrice: number;
+  supply: number;
+  demand: number;
+  stock: number;
+  category: ItemCategory | 'recurso';
+  eventModifier?: number;
+}
+
+export interface Scar {
+  id: string;
+  seed: string;
+  originLocationId?: string;
+  name: string;
+  dimension: string;
+  environment: Environment;
+  instability: number;
+  state: ScarState;
+  anomaly: string;
+  ecosystem: string;
+  creatures: string[];
+  residentCreatureIds?: string[];
+  resources: string[];
+  technology: string[];
+  hazards: string[];
+  events: string[];
+  apexId?: string;
+  apexDefeated?: boolean;
+  extraction: string;
+  discovered: boolean;
+  collapsed: boolean;
+}
+
+export interface Mission {
+  id: string;
+  seed: string;
+  title: string;
+  source: string;
+  description: string;
+  objective: string;
+  rewardCredits: number;
+  rewardRep: number;
+  targetLocationId: string;
+  objectiveType?: MissionObjectiveType;
+  targetKey?: string;
+  progress?: number;
+  required?: number;
+  status: 'disponible' | 'activa' | 'completada' | 'fallida';
+  risk: RiskBand;
+}
+
+export interface WorldEvent {
+  id: string;
+  tick: number;
+  title: string;
+  description: string;
+  kind: 'faccion' | 'mercado' | 'ecologia' | 'cicatriz' | 'asentamiento' | 'jugador';
+  locationId?: string;
+  authorSeedId?: string;
+}
+
+export interface JournalEntry {
+  id: string;
+  tick: number;
+  timeLabel: string;
+  kind: 'narracion' | 'accion' | 'combate' | 'mundo' | 'sistema' | 'descubrimiento';
+  text: string;
+  tags?: string[];
+}
+
+export interface Expedition {
+  scarId: string;
+  turns: number;
+  collected: Item[];
+  discovered: string[];
+  extractionWindow: number;
+  apexAwakened: boolean;
+}
+
+export interface GameState {
+  schemaVersion: number;
+  seed: string;
+  tick: number;
+  day: number;
+  hour: number;
+  player: Character;
+  currentLocationId: string;
+  locations: Location[];
+  creatures: Creature[];
+  npcs: Npc[];
+  factions: Faction[];
+  settlements: Settlement[];
+  scars: Scar[];
+  missions: Mission[];
+  events: WorldEvent[];
+  journal: JournalEntry[];
+  discoveries: string[];
+  knownCreatureIds: string[];
+  expedition?: Expedition;
+  selectedPanel: 'mundo' | 'inventario' | 'mapa' | 'bestiario' | 'facciones' | 'mercado' | 'misiones' | 'cicatrices' | 'progresion';
+  narratorSettings: { mode: 'local' | 'lmstudio'; baseUrl: string; model: string; enabled: boolean };
+}
+
+export interface ActionOutcome {
+  state: GameState;
+  heading: string;
+  narrative: string;
+  roll?: { label: string; total: number; target: number; success: boolean };
+  events: WorldEvent[];
+  consequence?: string;
+}

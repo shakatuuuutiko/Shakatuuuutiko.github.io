@@ -1,0 +1,89 @@
+# Cazadores de Cicatrices — criterios de producto
+
+Cada resultado conserva cláusulas de aceptación del encargo y del plan aprobado. Una casilla solo se marca completa cuando el comportamiento entero esté implementado y respaldado por evidencia; lo demás permanece abierto.
+
+## 1. Universo, ambientación y canon
+- [x] El juego se llama **Cazadores de Cicatrices** y ocurre en la Tierra en 2184, tras el colapso de la civilización, en un mundo de tecnología avanzada, megaciudades cyberpunk, territorios devastados, corporaciones, facciones criminales y fenómenos dimensionales.
+- [x] La ambientación incluye megaciudades de neón y complejos urbanos; barrios marginales y asentamientos independientes; páramos radiactivos; ruinas de la civilización anterior y tecnología precolapso; modificaciones y mejoras cibernéticas; armas convencionales y tecnología experimental; bestias biomecánicas; anomalías dimensionales; Cicatrices, entidades extremadamente peligrosas y materiales exóticos o recursos de origen desconocido.
+- [x] Las Cicatrices son portales dimensionales inestables a territorios desconocidos y peligrosos donde puede haber criaturas, recursos, tecnología perdida y entidades Apex. Las expediciones presentan riesgos reales de inestabilidad y extracción.
+- [x] Se conserva una estética cyberpunk oscura, tecnológica, decadente y peligrosa; no se transforma el concepto en un RPG genérico.
+- [ ] Se respeta el canon y las directrices narrativas del proyecto Voyage `Cazadores de Cicatrices.json`: nombres, facciones, regiones, semillas y arquetipos pertinentes; libertad del jugador y ausencia de arco obligatorio; consecuencias persistentes; Cicatrices volátiles con señales, presión temporal, geometría cambiante, criaturas biomecánicas, tecnología precolapso y riesgo de perder botín al extraer; tono duro con alianzas, oportunidades y esperanza costosa.
+
+## 2. Mundo abierto, agencia y simulación autónoma
+- [x] El TextRPG ofrece mundo abierto, progresión no lineal y ninguna campaña obligatoria que limite la libertad.
+- [ ] El jugador puede elegir convertirse en cazador de anomalías, trabajar para corporaciones, unirse a facciones, convertirse en mercenario, explorar territorios desconocidos, investigar Cicatrices, buscar tecnología precolapso, cazar criaturas, comerciar o contrabandear, crear una organización o sobrevivir por cuenta propia.
+- [x] Las actividades generan acontecimientos y consecuencias dentro del mundo.
+- [ ] El jugador no es el centro absoluto: facciones, NPC, criaturas, asentamientos y mercados tienen su propia actividad y el mundo cambia sin depender de que el jugador los active directamente.
+
+## 3. Generación procedural universal
+- [ ] La generación es modular, extensible, contextual, composicional y reproducible mediante semillas; no depende de listas pequeñas de objetos, criaturas, NPC o lugares predefinidos.
+- [ ] Hay generadores para criaturas; variantes de criaturas; NPC; personajes especiales; objetos; armas; armaduras; equipamiento; mejoras cibernéticas; materiales; recursos; lugares; edificios; asentamientos; facciones; misiones; eventos; encuentros; Cicatrices; anomalías; tecnología.
+- [ ] Los generadores combinan atributos, modificadores, prefijos, sufijos, propiedades, rarezas y características compatibles entre sí y producen combinaciones coherentes.
+- [ ] La generación es contextual: criaturas de páramos radiactivos con rasgos coherentes al entorno; criaturas de Cicatriz con anomalías biológicas o tecnológicas; armas de instalaciones precolapso que pueden poseer tecnología experimental; NPC corporativos con características, equipo y conducta coherentes con su posición.
+- [ ] Existe generación evolutiva: acontecimientos del mundo pueden cambiar criaturas, poblaciones, recursos y territorios.
+- [x] Las semillas permiten reproducir generaciones específicas.
+
+## 4. Criaturas, bestiario y ecología
+- [ ] Las criaturas incluyen animales mutados, organismos biomecánicos, entidades dimensionales, depredadores, especies desconocidas, organismos artificiales y variantes experimentales.
+- [x] Cada criatura dispone de identidad única; especie o categoría; características físicas; tamaño; atributos; comportamiento; inteligencia; agresividad; hábitat; habilidades; resistencias; debilidades; rareza; peligrosidad; recursos obtenibles; variantes.
+- [x] Las criaturas tienen comportamientos diferentes y no se limitan a esperar al jugador como enemigos.
+- [ ] Se implementan cadenas alimenticias, territorios, reproducción cuando corresponda, migración y relaciones entre especies.
+
+## 5. Objetos, equipo, fabricación y comercio
+- [ ] Todos los objetos se generan mediante sistemas procedurales; se incluyen armas de fuego, armas cuerpo a cuerpo, armaduras, protección táctica, equipamiento tecnológico, dispositivos electrónicos, implantes, ciberware, herramientas, materiales, componentes, objetos experimentales y tecnología dimensional.
+- [x] Cada objeto tiene atributos, propiedades, calidad, rareza, estado y características particulares; las combinaciones son coherentes.
+- [x] Se puede fabricar, modificar, reparar, desmantelar y comerciar objetos; las reglas validan materiales, costes, cantidades y resultados.
+
+## 6. Personaje y progresión no lineal
+- [x] El desarrollo no depende exclusivamente de subir niveles; las decisiones, atributos y equipo tienen tanta importancia como los niveles.
+- [ ] Rama Combate: manejo de armas, precisión, combate cuerpo a cuerpo, resistencia y tácticas.
+- [ ] Rama Infiltración: sigilo, intrusión informática, manipulación, acceso a sistemas y espionaje.
+- [ ] Rama Cibermejoras: implantes, mejoras físicas, neuronales y sensoriales, y capacidades tecnológicas especiales.
+- [ ] Rama Saber de Portales: investigación de Cicatrices, comprensión dimensional, análisis de anomalías, conocimiento de entidades y manipulación de tecnología dimensional.
+- [ ] Las ramas permiten estilos de juego y combinaciones distintos. Habilidades, equipo, implantes, atributos y decisiones participan en las resoluciones mecánicas y persisten.
+
+## 7. Cicatrices y exploración dimensional
+- [x] Cada Cicatriz se genera con identidad; dimensión o entorno; nivel de inestabilidad; tipo de anomalía; ecosistema; criaturas; recursos; tecnología; peligros; eventos; entidades especiales; condiciones de extracción.
+- [ ] Las Cicatrices son distintas entre sí y no simples mazmorras con habitaciones repetidas; hay exploración, descubrimiento, recolección y extracción.
+- [x] La inestabilidad puede aumentar y provocar consecuencias reales, especialmente sobre extracción y pérdida de botín.
+- [x] Las entidades Apex son extraordinarias y peligrosas, no enemigos comunes.
+
+## 8. Facciones, poblaciones, asentamientos y economía
+- [ ] El mundo genera corporaciones, organizaciones militares, sindicatos criminales, grupos de cazadores, comunidades independientes, organizaciones científicas y grupos dedicados a investigar Cicatrices.
+- [ ] Cada facción tiene objetivos, recursos, territorio, miembros, relaciones, rivalidades, actividades y evolución.
+- [ ] Las poblaciones incluyen habitantes, trabajadores, comerciantes, mercenarios, cazadores, criminales, científicos y personal corporativo.
+- [ ] Cada asentamiento tiene recursos, producción, consumo, población y actividad económica.
+- [ ] Los mercados son dinámicos; los precios dependen de oferta, demanda, escasez, ubicación, riesgo, control territorial y acontecimientos.
+- [ ] NPC y facciones pueden comprar, vender y consumir recursos.
+
+## 9. Motor de reglas, acciones y combate
+- [ ] Se separan motor de reglas, estado del mundo, generación procedural, sistema narrativo e interfaz.
+- [x] El motor resuelve reglas, estadísticas, cálculos, probabilidades, combate y cambios de estado; sus resultados son la fuente de verdad.
+- [x] Las acciones consideran atributos, habilidades, equipo, contexto y estado real; combate y encuentros tienen consecuencias mecánicas verificadas antes de narrarlas.
+
+## 10. Narrador dinámico e IA modular
+- [ ] El sistema narrativo puede describir acontecimientos, interpretar acciones, generar diálogos, crear encuentros y situaciones, reaccionar a decisiones, desarrollar consecuencias, mantener coherencia con el mundo y utilizar información real del estado del juego.
+- [x] La IA no inventa arbitrariamente estadísticas, inventarios, objetos, recursos ni resultados de combate; el motor calcula reglas y resultados, y el narrador solo los expresa.
+- [x] La integración de IA es modular y prioriza LM Studio mediante API local compatible con OpenAI; no se requiere API de pago para ejecutar el juego. Sin modelo conectado el juego sigue siendo funcional.
+
+## 11. Interfaz y registro narrativo
+- [x] La interfaz es moderna y funcional, parece un videojuego cyberpunk y no una página convencional: fondos oscuros, neón, interfaces holográficas, paneles tecnológicos, tipografía futurista, iconografía clara e información organizada.
+- [x] Hay área principal de narración e interacciones; panel de estado del personaje, inventario, mapa, misiones y acontecimientos; acceso a facciones, mercado y otros sistemas.
+- [x] Existe un registro narrativo que conserva acontecimientos relevantes.
+- [x] Las acciones se ejecutan mediante opciones contextuales y comandos de texto; la interfaz evita ventanas innecesarias.
+
+## 12. Guardado persistente y recuperación
+- [ ] El guardado conserva y recupera de forma fiable personaje, atributos, habilidades, inventario, equipo, dinero, posición, relaciones, facciones, misiones, descubrimientos, criaturas conocidas, estado de Cicatrices, asentamientos, economía y acontecimientos del mundo.
+- [ ] El mundo conserva sus cambios después de cerrar el navegador.
+
+## 13. Arquitectura y operación
+- [x] Aplicación web modular con motor separado de la interfaz, ejecutable localmente y preparada para despliegue web posterior.
+- [x] Usar React, TypeScript, Node.js y persistencia de datos según corresponda; usar C++ para generación solo si aporta ventajas reales; no mezclar tecnologías innecesariamente.
+- [x] Evitar dependencias de pago obligatorias.
+
+## 14. Construcción y entrega jugable
+- [x] La entrega es código y un videojuego web funcional llamado **Cazadores de Cicatrices**, que puede abrirse y jugarse en navegador; no solo un documento de diseño ni una demostración visual.
+- [ ] Construir y dejar funcionalidades reales y verificables por etapas: arquitectura, estructura y aplicación; motor y generación procedural; criaturas, NPC, objetos, recursos y ubicaciones; facciones, poblaciones y economía; personaje, progresión, inventario y equipo; Cicatrices, anomalías y exploración; combate y resolución de acciones; narrativa e IA; persistencia y guardado; interfaz final, pruebas y optimización.
+- [ ] No presentar como implementados sistemas aún desconectados de reglas/estado y no sustituir generadores procedurales por listas pequeñas de contenido fijo.
+- [x] Durante el trabajo se pueden crear/modificar archivos y carpetas, instalar dependencias, programar, ejecutar, compilar, probar y corregir; no pedir aprobaciones para decisiones técnicas menores. Si una limitación de plataforma aparece, buscar alternativa; consultar solo si una decisión cambia sustancialmente el concepto.
+- [ ] El proyecto admite nuevos sistemas, contenido y mecánicas sin reconstruir su arquitectura.

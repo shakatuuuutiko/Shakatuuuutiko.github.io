@@ -1,0 +1,517 @@
+import { GAME_SCHEMA_VERSION } from '../engine/types';
+import type { Building, Character, Creature, Environment, Faction, FactionKind, GameState, Item, ItemCategory, Location, Mission, MissionObjectiveType, Npc, Rarity, RiskBand, Scar, ScarState, Settlement, WorldEvent } from '../engine/types';
+import { createRng, forkSeed, hashSeed, intBetween, pick, weighted, shuffle } from '../engine/random';
+import { CANON_FACTIONS, CREATURE_ARCHETYPES, ENVIRONMENT_DETAILS, EXTRA_FACTION_SEEDS, ITEM_CATEGORY_BASE_PRICE, ITEM_COMPONENTS, ITEM_MODIFIERS, ITEM_PREFIXES, ITEM_PROPERTIES, LOCATION_ARCHETYPES, NAME_FAMILY, NAME_GIVEN, NPC_BEHAVIORS, NPC_ROLES, NPC_TRAITS, QUALITY_MULTIPLIERS, RARITY_MULTIPLIERS, REGION_SEEDS, SCAR_TEMPLATES } from './datasets';
+import { CANON_AUTHOR_SEEDS, CANON_ENCOUNTERS, CANON_NPC_SEEDS } from './canon';
+
+const idFor = (kind: string, seed: string | number): string => `${kind}-${hashSeed(seed).toString(16).padStart(8, '0')}`;
+const asSeed = (seed: string | number): string => String(seed);
+const unique = <T,>(values: readonly T[]): T[] => [...new Set(values)];
+const sample = <T,>(rng: () => number, values: readonly T[], min: number, max: number): T[] => shuffle(rng, values).slice(0, Math.min(values.length, intBetween(rng, min, max)));
+const rangedSeedIndex = (seed: number, length: number): number => ((Math.trunc(seed) % length) + length) % length;
+
+const rarityFor = (rng: () => number, level: number): Rarity => weighted(rng, [
+  { value: 'comun' as const, weight: Math.max(12, 64 - level * 5) },
+  { value: 'poco_comun' as const, weight: 24 + level * 1.8 },
+  { value: 'raro' as const, weight: 8 + level * 1.5 },
+  { value: 'epico' as const, weight: Math.max(1, level * 0.8) },
+  { value: 'anomalo' as const, weight: Math.max(0.4, (level - 3) * 0.4) },
+  { value: 'reliquia' as const, weight: Math.max(0.2, (level - 6) * 0.2) },
+]);
+
+const slotFor = (category: ItemCategory, subtype: string): Item['slot'] => {
+  if (category === 'arma') return 'arma';
+  if (category === 'armadura') return /casco|máscara/i.test(subtype) ? 'cabeza' : 'torso';
+  if (category === 'ciberware') return 'implante';
+  return undefined;
+};
+
+export function generateItem(seed: string | number, category?: ItemCategory, environment: Environment = 'neon', level = 1): Item {
+  const rng = createRng(seed);
+  const itemCategory = category ?? pick(rng, Object.keys(ITEM_COMPONENTS) as ItemCategory[]);
+  const details = ENVIRONMENT_DETAILS[environment];
+  const materialComponents = [...ITEM_COMPONENTS.material, 'fibra técnica', 'metal recuperado', 'circuito recuperable', 'isótopo estabilizado', 'núcleo de fase'];
+  const subtype = pick(rng, itemCategory === 'material' ? materialComponents : ITEM_COMPONENTS[itemCategory]);
+  const material = pick(rng, details.materials);
+  const rarity = rarityFor(rng, Math.max(1, level));
+  const quality = weighted(rng, [
+    { value: 'improvisada' as const, weight: Math.max(8, 35 - level * 2) },
+    { value: 'estandar' as const, weight: 45 },
+    { value: 'refinada' as const, weight: 15 + Math.min(15, level * 2) },
+    { value: 'experimental' as const, weight: Math.max(1, level * 1.6) },
+  ]);
+  const prefix = pick(rng, ITEM_PREFIXES);
+  const modifier = pick(rng, ITEM_MODIFIERS);
+  const properties = sample(rng, ITEM_PROPERTIES.filter((property) => {
+    if (itemCategory === 'armadura') return /impactos|temperatura|sellos|descarga|humedad/.test(property);
+    if (itemCategory === 'arma') return /carga|descarga|rastro|disipa/.test(property);
+    if (itemCategory === 'consumible') return /filtra|herida|temperatura/.test(property);
+    if (itemCategory === 'herramienta') return /reparación|desmontarse|ancla|sellos/.test(property);
+    return true;
+  }), 1, 2);
+  const coreStat = itemCategory === 'arma' ? 'daño' : itemCategory === 'armadura' ? 'proteccion' : itemCategory === 'ciberware' ? 'carga' : itemCategory === 'herramienta' ? 'utilidad' : itemCategory === 'consumible' ? 'recuperacion' : 'integridad';
+  const base = Math.max(1, Math.round((3 + Math.max(1, level) * 1.7) * RARITY_MULTIPLIERS[rarity] * QUALITY_MULTIPLIERS[quality]));
+  const stats: Record<string, number> = { [coreStat]: intBetween(rng, Math.max(1, base - 2), base + 2) };
+  if (itemCategory === 'arma') stats.precision = intBetween(rng, 1, 3) + Math.floor(level / 4);
+  if (itemCategory === 'armadura') stats.resistencia = intBetween(rng, 1, 4) + Math.floor(level / 5);
+  if (itemCategory === 'ciberware') {
+    stats.carga_cibernetica = intBetween(rng, 1, 2);
+    if (/nervio|tendinosa/i.test(subtype)) stats.reflejos = intBetween(rng, 1, 2);
+    else if (/lente|espectro/i.test(subtype)) stats.sintonia = intBetween(rng, 1, 2);
+    else if (/dolor/i.test(subtype)) stats.temple = intBetween(rng, 1, 2);
+    else if (/sináptico|sinaptico/i.test(subtype)) stats.ingenio = intBetween(rng, 1, 2);
+    else if (/filtro sanguíneo|filtro sanguineo/i.test(subtype)) stats.radiation = intBetween(rng, 5, 14);
+    else stats.fuerza = intBetween(rng, 1, 2);
+  }
+  if (itemCategory === 'consumible') stats.usos = intBetween(rng, 1, 3);
+  if (itemCategory === 'material') stats.unidades = intBetween(rng, 1, 4);
+  const weight = itemCategory === 'material' ? 0.4 : itemCategory === 'ciberware' || itemCategory === 'consumible' ? 0.2 : itemCategory === 'armadura' ? 4.5 : itemCategory === 'arma' ? 2.8 : 1.4;
+  const name = `${prefix} ${subtype} ${modifier}`;
+  return {
+    id: idFor('item', seed), seed: asSeed(seed), name, category: itemCategory, subtype, rarity, quality,
+    condition: intBetween(rng, 55, 100), quantity: itemCategory === 'material' || itemCategory === 'consumible' ? intBetween(rng, 1, 3) : 1,
+    value: Math.max(1, Math.round(ITEM_CATEGORY_BASE_PRICE[itemCategory] * RARITY_MULTIPLIERS[rarity] * QUALITY_MULTIPLIERS[quality] * (0.7 + level * 0.12))),
+    weight, ...(slotFor(itemCategory, subtype) ? { slot: slotFor(itemCategory, subtype) } : {}), stats, properties, material,
+    description: `${subtype} de ${material}, preparada para ${details.terrains[0]} y fabricada o recuperada en el entorno ${environment}. ${properties.join('; ')}.`,
+  };
+}
+
+export function generateCreature(seed: string | number, environment: Environment, locationId: string): Creature {
+  const rng = createRng(seed);
+  const compatible = CREATURE_ARCHETYPES.filter((entry) => entry.environments.includes(environment));
+  const archetype = pick(rng, compatible.length ? compatible : CREATURE_ARCHETYPES);
+  const rarity = weighted(rng, [
+    { value: 'comun' as const, weight: 52 }, { value: 'poco_comun' as const, weight: 27 },
+    { value: 'raro' as const, weight: 13 }, { value: 'epico' as const, weight: 5 },
+    { value: 'anomalo' as const, weight: 2 }, { value: 'reliquia' as const, weight: 1 },
+  ]);
+  const threat = intBetween(rng, 1, 4) + (rarity === 'epico' ? 2 : rarity === 'anomalo' || rarity === 'reliquia' ? 3 : rarity === 'raro' ? 1 : 0);
+  const size = pick(rng, archetype.sizes);
+  const variant = pick(rng, ['de placas claras', 'con sensores ciegos', 'de muda reciente', 'portador de cicatrices térmicas', 'de patas reforzadas', 'con un protocolo incompleto', 'de pigmento salino', 'de fase irregular']);
+  const modifier = pick(rng, ['Áspero', 'Ceniciento', 'Ciego', 'Mudo', 'Rasante', 'Errante', 'Ferrítico', 'Umbral', 'Nocturno', 'Hundido']);
+  const statsFactor = size === 'enorme' ? 2.6 : size === 'grande' ? 1.7 : size === 'enjambre' ? 1.2 : size === 'mediano' ? 1 : 0.7;
+  const maxHealth = Math.round((10 + threat * 4) * statsFactor);
+  const details = ENVIRONMENT_DETAILS[environment];
+  const ecology = pick(rng, archetype.ecology);
+  const foodChain: Creature['foodChain'] = archetype.category === 'máquina' || /recicla|residuos|restos/i.test(ecology)
+    ? 'carroñero'
+    : /depreda|caza|ataca/i.test(ecology)
+      ? 'depredador'
+      : /filtra|poliniza|airea|anida/i.test(ecology)
+        ? 'simbionte'
+        : 'presa';
+  const preySpecies = foodChain === 'depredador'
+    ? sample(rng, compatible.filter((entry) => entry.species !== archetype.species && entry.category !== 'anómala').map((entry) => entry.species), 1, 2)
+    : [];
+  return {
+    id: idFor('creature', seed), seed: asSeed(seed), name: `${modifier} ${archetype.species}`, species: archetype.species,
+    category: archetype.category, variant, environment, size, rarity, threat, intelligence: intBetween(rng, 1, 8),
+    aggression: intBetween(rng, 1, 8), population: intBetween(rng, 1, size === 'enjambre' ? 24 : 8),
+    health: maxHealth, maxHealth, behavior: pick(rng, archetype.behaviors),
+    ecology: `${ecology}; suele ocupar ${pick(rng, details.niches)}.`,
+    foodChain, preySpecies, territory: locationId,
+    reproduction: archetype.category === 'máquina' ? 'none' : archetype.category === 'anómala' && rng() < 0.65 ? 'asexual' : 'sexual',
+    migrationTendency: environment === 'cicatriz' ? intBetween(rng, 4, 9) : intBetween(rng, 1, 7),
+    abilities: sample(rng, archetype.abilities, 1, 2), resistances: sample(rng, archetype.resistances, 0, 2),
+    weaknesses: sample(rng, archetype.weaknesses, 1, 2), resources: sample(rng, archetype.resources, 1, 2),
+    discovered: false, locationId,
+  };
+}
+
+export function generateScar(seed: string | number, environment: Environment = 'cicatriz'): Scar {
+  const rng = createRng(seed);
+  const template = pick(rng, SCAR_TEMPLATES);
+  const scarEnvironment = template.environment ?? environment;
+  const instability = intBetween(rng, 18, 96);
+  const state: ScarState = instability > 82 ? 'colapsando' : instability > 60 ? 'volatil' : instability > 35 ? 'latente' : 'estable';
+  const details = ENVIRONMENT_DETAILS[scarEnvironment];
+  return {
+    id: idFor('scar', seed), seed: asSeed(seed), name: `${pick(rng, ['Cicatriz', 'Fisura', 'Nudo', 'Brecha', 'Herida'])} ${pick(rng, ['K-9', 'de Sal', 'Vitrina', 'Cero', 'Tercera', 'de Retorno', 'Cénit'])}`,
+    dimension: template.dimension, environment: scarEnvironment, instability, state, anomaly: generateAnomaly(forkSeed(seed, 'anomaly'), scarEnvironment),
+    ecosystem: template.ecosystem, creatures: [], resources: sample(rng, details.resources, 2, 4),
+    technology: sample(rng, ['núcleo de contención', 'sensor de fase', 'módulo precolapso', 'protocolo de extracción', 'placa de navegación', 'biointerfaz experimental', 'mapa de topología'], 1, 3),
+    hazards: template.hazards.slice(), events: template.events.slice(), extraction: pick(rng, ['baliza de Orbeon con línea visual inestable', 'corredor de retorno que solo abre en ciclos', 'esclusa manual a dos sectores del umbral', 'ruta de extracción que requiere anclaje físico']),
+    discovered: true, collapsed: false,
+  };
+}
+
+export function generateNpc(seed: string | number, locationId: string, factions: readonly Faction[]): Npc {
+  const rng = createRng(seed);
+  const given = pick(rng, NAME_GIVEN);
+  const family = pick(rng, NAME_FAMILY);
+  const faction = factions.length && rng() < 0.78 ? pick(rng, factions) : undefined;
+  const role = faction?.kind === 'corporacion' ? pick(rng, ['Analista de contratos', 'Técnica de logística', 'Enlace de seguridad corporativa'])
+    : faction?.kind === 'militar' ? pick(rng, ['Operador de perímetro', 'Técnica de suministros', 'Enlace de patrulla'])
+      : faction?.kind === 'ciencia' || faction?.kind === 'portal' ? pick(rng, ['Técnico de instrumentación', 'Analista de anomalías', 'Investigadora de campo'])
+        : pick(rng, NPC_ROLES);
+  const stockCategory: ItemCategory = faction?.kind === 'corporacion' || faction?.kind === 'ciencia' || faction?.kind === 'portal' ? 'dispositivo'
+    : faction?.kind === 'militar' ? 'armadura'
+      : faction?.kind === 'cazadores' ? 'herramienta'
+        : rng() < 0.5 ? 'consumible' : 'herramienta';
+  const inventory = faction?.kind === 'corporacion' || faction?.kind === 'militar' || rng() < 0.55
+    ? [generateItem(forkSeed(seed, 'npc-stock-0'), stockCategory, 'neon', 1)] : [];
+  return {
+    id: idFor('npc', seed), seed: asSeed(seed), name: `${given} ${family}`, role,
+    ...(faction ? { factionId: faction.id } : {}), locationId, disposition: intBetween(rng, -35, 55),
+    credits: intBetween(rng, 8, 180), trait: pick(rng, NPC_TRAITS), behavior: pick(rng, NPC_BEHAVIORS), inventory, alive: true,
+  };
+}
+
+export function generateFaction(seed: string | number, kind?: FactionKind, territoryIds: readonly string[] = []): Faction {
+  const rng = createRng(seed);
+  const compatible = [...CANON_FACTIONS, ...EXTRA_FACTION_SEEDS].filter((entry) => !kind || entry.kind === kind);
+  const useCanon = rng() < 0.72;
+  const template = pick(rng, useCanon ? compatible : (kind ? EXTRA_FACTION_SEEDS.filter((entry) => entry.kind === kind) : EXTRA_FACTION_SEEDS).length ? (useCanon ? compatible : (kind ? EXTRA_FACTION_SEEDS.filter((entry) => entry.kind === kind) : EXTRA_FACTION_SEEDS)) : compatible);
+  const emergentKind = kind ?? template.kind;
+  const name = useCanon ? template.name : `${pick(rng, ['Célula', 'Pacto', 'Frente', 'Taller', 'Coro', 'Liga', 'Guardia', 'Nexo'])} ${pick(rng, ['del Umbral', 'de Sal', 'de la Línea', 'Cero', 'de Ceniza', 'del Segundo Turno', 'de Deriva', 'del Diente'])}`;
+  return {
+    id: idFor('faction', seed), name, kind: emergentKind, objective: template.objective,
+    resources: intBetween(rng, 20, 100), territoryIds: unique(territoryIds), members: intBetween(rng, emergentKind === 'corporacion' ? 120 : 8, emergentKind === 'corporacion' ? 9000 : 500),
+    relations: {}, influence: intBetween(rng, 5, 75), activity: template.activity, hiddenInfo: template.hiddenInfo,
+  };
+}
+
+const regionNameFrom = (region: string): string => region.replace(/\s+(Vitrina|del Cénit|de Forja|Radiactiva|Hundido|Bajo|Marea Baja)$/i, '');
+
+export function generateLocation(seed: string | number, regionIndex?: number, environment?: Environment): Location {
+  const rng = createRng(seed);
+  const compatibleRegions = environment ? REGION_SEEDS.filter((region) => region.environment === environment) : [...REGION_SEEDS];
+  const pool = compatibleRegions.length ? compatibleRegions : [...REGION_SEEDS];
+  const region = regionIndex === undefined ? pick(rng, pool) : pool[rangedSeedIndex(regionIndex, pool.length)];
+  const possibleArchetypes = LOCATION_ARCHETYPES.filter((entry) => (entry.environments as readonly Environment[]).includes(region.environment));
+  const archetype = pick(rng, possibleArchetypes.length ? possibleArchetypes : LOCATION_ARCHETYPES);
+  const suffix = pick(rng, ['K-9', 'de Servicio', 'Cero', 'Norte', 'de Retorno', 'Baja', 'sin Registro', 'del Último Turno', 'de Carga', 'V-12']);
+  const envDetails = ENVIRONMENT_DETAILS[region.environment];
+  const factionControl = region.factions.length && rng() < 0.66 ? pick(rng, region.factions) : undefined;
+  const buildingCount = intBetween(rng, 2, 4);
+  return {
+    id: idFor('location', seed), seed: asSeed(seed), name: `${pick(rng, ['Estación', 'Puesto', 'Terminal', 'Sector', 'Galería', 'Nodo', 'Refugio', 'Dique'])} ${suffix}`,
+    region: region.name || regionNameFrom(region.name), environment: region.environment,
+    description: `${archetype.description}. ${pick(rng, envDetails.terrains)} conecta con rutas de ${regionNameFrom(region.name)}; ${pick(rng, region.dangers)} condiciona el acceso.`,
+    danger: intBetween(rng, region.environment === 'neon' ? 1 : 2, region.environment === 'cicatriz' ? 10 : region.environment === 'orbital' ? 8 : 7),
+    population: intBetween(rng, region.environment === 'cicatriz' ? 0 : 3, region.environment === 'cicatriz' ? 4 : 450),
+    ...(factionControl ? { factionControl } : {}),
+    tags: [...archetype.tags, region.environment, ...sample(rng, region.dangers, 1, 2)], connections: [],
+    resources: unique([...archetype.resources, ...sample(rng, [...region.resources, ...envDetails.resources], 1, 3)]),
+    buildings: Array.from({ length: buildingCount }, (_, index) => generateBuilding(forkSeed(seed, `building-${index}`), region.environment, factionControl)),
+    discovered: false,
+  };
+}
+
+export function generateMission(seed: string | number, locations: readonly Location[], factions: readonly Faction[]): Mission {
+  const rng = createRng(seed);
+  const location = locations.length ? pick(rng, locations) : generateLocation(forkSeed(seed, 'mission-fallback-location'));
+  const faction = factions.length ? pick(rng, factions) : undefined;
+  const objectiveType: MissionObjectiveType = pick(rng, ['visit', 'scan', 'survey', 'recover', 'hunt']);
+  const targetKey = objectiveType === 'recover' ? pick(rng, ['material', 'tecnologia'] as const) : undefined;
+  const descriptions: Record<MissionObjectiveType, string> = {
+    visit: `Reconoce ${location.name} y registra el estado de sus rutas.`,
+    scan: `Escanea una Cicatriz desde ${location.name}.`,
+    survey: `Analiza una Cicatriz originada en ${location.name}.`,
+    recover: `Recupera y extrae ${targetKey === 'material' ? 'materiales' : 'tecnología'} de una Cicatriz originada en ${location.name}.`,
+    hunt: `Neutraliza una criatura en ${location.name}.`,
+  };
+  const risk: RiskBand = location.danger >= 8 ? 'extremo' : location.danger >= 6 ? 'alto' : location.danger >= 4 ? 'moderado' : 'bajo';
+  const payout = intBetween(rng, 45, 130) + location.danger * 18;
+  return {
+    id: idFor('mission', seed), seed: asSeed(seed), title: `${pick(rng, ['Pago por', 'Rastro de', 'Turno de', 'Contrato:'])} ${objectiveType === 'recover' ? targetKey : objectiveType} · ${location.name}`,
+    source: faction?.name ?? pick(rng, ['tablón de rutas', 'refugio local', 'mercado de frontera', 'operadores de esclusa']),
+    description: `${pick(rng, ['El último registro sitúa el problema en', 'La petición llega desde', 'Un parte incompleto señala', 'El pago depende de'])} ${location.name}. El cierre exige evidencia mecánica del objetivo; el contrato no impone una ruta posterior.`,
+    objective: descriptions[objectiveType], objectiveType, ...(targetKey ? { targetKey } : {}),
+    progress: 0, required: 1, rewardCredits: payout, rewardRep: intBetween(rng, 2, 9),
+    targetLocationId: location.id, status: 'disponible', risk,
+  };
+}
+
+export function generateSettlement(seed: string | number, locationId: string, factions: readonly Faction[]): Settlement {
+  const rng = createRng(seed);
+  const selectedFactions = sample(rng, factions, factions.length ? 1 : 0, Math.min(3, factions.length));
+  const marketRows: Array<{ key: string; label: string; category: ItemCategory | 'recurso'; basePrice: number }> = [
+    { key: 'racion_compacta', label: 'Ración compacta', category: 'consumible', basePrice: 18 },
+    { key: 'filtro_resp', label: 'Filtro respiratorio', category: 'consumible', basePrice: 27 },
+    { key: 'ampolla_coagulante', label: 'Ampolla coagulante', category: 'consumible', basePrice: 24 },
+    { key: 'kit_reparacion', label: 'Kit de reparación', category: 'herramienta', basePrice: 72 },
+    { key: 'municion_recuperada', label: 'Munición recuperada', category: 'material', basePrice: 48 },
+    { key: 'placa_aleacion', label: 'Placa de aleación', category: 'material', basePrice: 32 },
+    { key: 'celdas_energia', label: 'Celdas de energía', category: 'recurso', basePrice: 40 },
+    { key: 'agua_filtrada', label: 'Agua filtrada', category: 'recurso', basePrice: 12 },
+    { key: 'cable_conductor', label: 'Cable conductor', category: 'material', basePrice: 19 },
+    { key: 'fibra_tecnica', label: 'Fibra técnica', category: 'material', basePrice: 24 },
+    { key: 'metal_recuperado', label: 'Metal recuperado', category: 'material', basePrice: 28 },
+    { key: 'circuito_recuperable', label: 'Circuito recuperable', category: 'material', basePrice: 46 },
+    { key: 'interfaz_sinaptica', label: 'Interfaz sináptica', category: 'ciberware', basePrice: 155 },
+    { key: 'cultivo_resistente', label: 'Cultivo resistente', category: 'recurso', basePrice: 30 },
+    { key: 'datos_ruta', label: 'Datos de ruta', category: 'recurso', basePrice: 64 },
+    { key: 'piezas_bomba', label: 'Piezas de bomba', category: 'material', basePrice: 35 },
+  ];
+  const scarcity = selectedFactions.some((faction) => faction.kind === 'corporacion') ? 0.9 : 1.05;
+  const market = marketRows.map((row) => {
+    const supply = intBetween(rng, 1, 12);
+    const demand = intBetween(rng, 1, 10);
+    return { itemKey: row.key, label: row.label, category: row.category, basePrice: Math.max(1, Math.round(row.basePrice * scarcity)), supply, demand, stock: Math.max(0, supply - Math.floor(demand / 4)) };
+  });
+  const population = intBetween(rng, 18, 1400);
+  const demographics: Record<string, number> = {
+    habitantes: Math.floor(population * 0.31), trabajadores: Math.floor(population * 0.25),
+    comerciantes: Math.floor(population * 0.12), mercenarios: Math.floor(population * 0.08),
+    cazadores: Math.floor(population * 0.08), criminales: Math.floor(population * 0.06),
+    científicos: Math.floor(population * 0.04), corporativos: Math.floor(population * 0.06),
+  };
+  demographics.habitantes += population - Object.values(demographics).reduce((sum, count) => sum + count, 0);
+  return {
+    id: idFor('settlement', seed), name: `${pick(rng, ['Refugio', 'Cooperativa', 'Puesto', 'Campamento', 'Enclave', 'Mercado'])} ${pick(rng, ['del Turno', 'Baja', 'de Sal', 'Faro', 'Vitrina', 'Umbral', 'Ceniza'])}`,
+    locationId, population, demographics, stability: intBetween(rng, 28, 94),
+    resources: { agua: intBetween(rng, 10, 100), energia: intBetween(rng, 5, 90), repuestos: intBetween(rng, 4, 70), alimentos: intBetween(rng, 8, 80) },
+    production: sample(rng, ['filtros reparados', 'herramientas de campo', 'aleaciones recuperadas', 'cultivos resistentes', 'datos de ruta', 'celdas reacondicionadas'], 2, 3),
+    consumption: sample(rng, ['agua', 'medicinas', 'energía', 'munición', 'piezas de bomba', 'alimentos'], 2, 4),
+    market, factionIds: selectedFactions.map((faction) => faction.id),
+  };
+}
+
+const starterInventory = (seed: string, environment: Environment): Item[] => [
+  generateItem(forkSeed(seed, 'starter-weapon'), 'arma', environment, 1),
+  generateItem(forkSeed(seed, 'starter-armor'), 'armadura', environment, 1),
+  generateItem(forkSeed(seed, 'starter-supplies'), 'consumible', environment, 1),
+];
+
+export function createInitialWorld(seed: string | number, player: Character): GameState {
+  const rootSeed = asSeed(seed);
+  const factionNames = CANON_FACTIONS;
+  const locations: Location[] = [
+    { ...generateLocation(forkSeed(seed, 'loc-nucleo'), 0, 'neon'), name: 'Aguja de Helix', region: 'Núcleo Vitrina', environment: 'neon', description: 'Un atrio de acceso entre una clínica corporativa y una estación de tren elevado. Una mesa de carga separa el mostrador de un panel con avisos de extracción.', discovered: true },
+    { ...generateLocation(forkSeed(seed, 'loc-forja'), 1, 'ruinas'), name: 'Terminal Lastre', region: 'Cinturón de Forja', environment: 'ruinas', description: 'Antigua estación de carga junto a corredores industriales; los accesos al subsuelo siguen en disputa.', discovered: false },
+    { ...generateLocation(forkSeed(seed, 'loc-marea'), 2, 'subterraneo'), name: 'Estación Sumergida K-9', region: 'Subnivel Marea Baja', environment: 'subterraneo', description: 'Estación abandonada con andenes anegados, bombas fuera de ciclo y rutas de mercado bajo nivel.', discovered: false },
+    { ...generateLocation(forkSeed(seed, 'loc-salvamento'), 3, 'paramo'), name: 'Puerta de Salvamento', region: 'Periferia Radiactiva', environment: 'paramo', description: 'Esclusa exterior, campamento de paso y garaje de extracción bajo protección irregular.', discovered: false },
+    { ...generateLocation(forkSeed(seed, 'loc-cenit'), 5, 'orbital'), name: 'Astillero del Cénit', region: 'Muelle de Chatarra', environment: 'orbital', description: 'Dique seco de cascos recuperados; los Astrillazos cobran por el acceso a las grúas y los túneles de varada.', discovered: false },
+  ];
+  const factions: Faction[] = factionNames.map((template, index) => {
+    const territory = locations.filter((location) => REGION_SEEDS.find((region) => region.name === location.region)?.factions.includes(template.name)).map((location) => location.id);
+    return { ...generateFaction(forkSeed(seed, `faction-${index}`), template.kind, territory), name: template.name, objective: template.objective, activity: template.activity, hiddenInfo: template.hiddenInfo };
+  });
+  const locByRegion = new Map(locations.map((location) => [location.region, location]));
+  const locationsWithLinks = locations.map((location) => {
+    const connectedRegions: Record<string, readonly string[]> = {
+      'Núcleo Vitrina': ['Cinturón de Forja', 'Subnivel Marea Baja'],
+      'Cinturón de Forja': ['Núcleo Vitrina', 'Periferia Radiactiva', 'Muelle de Chatarra'],
+      'Subnivel Marea Baja': ['Núcleo Vitrina', 'Arrecife Hundido'],
+      'Periferia Radiactiva': ['Cinturón de Forja'],
+      'Muelle de Chatarra': ['Cinturón de Forja', 'Orbital Bajo'],
+    };
+    const connections = (connectedRegions[location.region] ?? []).map((region) => locByRegion.get(region)?.id).filter((value): value is string => Boolean(value));
+    const settlementId = idFor('settlement', forkSeed(seed, `settlement-${location.id}`));
+    return { ...location, connections, settlementId };
+  });
+  const settlements = locationsWithLinks.map((location, index) => generateSettlement(forkSeed(seed, `settlement-${index}`), location.id, factions));
+  const settlementByLocation = new Map(settlements.map((settlement) => [settlement.locationId, settlement.id]));
+  const startRng = createRng(forkSeed(seed, `story-start:${player.profession}`));
+  const startIndex = intBetween(startRng, 0, locationsWithLinks.length - 1);
+  const startId = locationsWithLinks[startIndex]!.id;
+  const readyLocations = locationsWithLinks.map((location) => ({
+    ...location,
+    discovered: location.id === startId,
+    ...(settlementByLocation.has(location.id) ? { settlementId: settlementByLocation.get(location.id) } : { settlementId: undefined }),
+  }));
+  const startingLocation = readyLocations.find((location) => location.id === startId)!;
+  const creatures: Creature[] = readyLocations.map((location, index) => {
+    const creature = generateCreature(forkSeed(seed, `creature-${index}`), location.environment, location.id);
+    return location.id === startId ? { ...creature, discovered: true } : creature;
+  });
+  const scar = generateScar(forkSeed(seed, 'scar-initial'), 'cicatriz');
+  const scarOrigin = readyLocations.find((location) => location.name === 'Puerta de Salvamento') ?? startingLocation;
+  scar.originLocationId = scarOrigin.id;
+  const scarResidents = generateEncounter(forkSeed(seed, `scar-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability)
+    .map((creature) => ({ ...creature, discovered: false }));
+  scar.residentCreatureIds = scarResidents.map((creature) => creature.id);
+  scar.creatures = Array.from(new Set(scarResidents.map((creature) => creature.species)));
+  const canonicalNpcs: Npc[] = CANON_NPC_SEEDS.flatMap((template, index) => {
+    const home = readyLocations.find((location) => location.name === template.location);
+    if (!home) return [];
+    const generated = generateNpc(forkSeed(seed, `canon-npc:${template.name}:${index}`), home.id, factions);
+    const faction = factions.find((candidate) => candidate.name === template.faction);
+    return [{
+      ...generated, name: template.name, role: template.role,
+      ...(faction ? { factionId: faction.id } : {}),
+      trait: template.personality.join('; '), behavior: template.basicInfo,
+      basicInfo: template.basicInfo, hiddenInfo: template.hiddenInfo,
+      visualDescription: template.visualDescription, special: true,
+    }];
+  });
+  const proceduralNpcs = readyLocations.flatMap((location, index) => [
+    location.id === startId
+      ? generateSpecialNpc(forkSeed(seed, `npc-special-${index}`), location.id, factions, location.environment)
+      : generateNpc(forkSeed(seed, `npc-${index}-a`), location.id, factions),
+    ...(index < 3 || location.id === startId ? [generateNpc(forkSeed(seed, `npc-${index}-b`), location.id, factions)] : []),
+  ]);
+  const npcs = [...canonicalNpcs, ...proceduralNpcs];
+  const missions = [
+    generateMission(forkSeed(seed, 'mission-signal'), readyLocations, factions),
+    generateMission(forkSeed(seed, 'mission-filter'), readyLocations, factions),
+    generateMission(forkSeed(seed, 'mission-manifest'), readyLocations, factions),
+  ];
+  const initialInventory = player.inventory.length ? player.inventory.map((item) => ({ ...item, stats: { ...item.stats }, properties: [...item.properties] })) : starterInventory(rootSeed, startingLocation.environment);
+  const initialWeapon = initialInventory.find((item) => item.slot === 'arma');
+  const weaponSubtype = initialWeapon?.subtype.toLowerCase() ?? '';
+  const ammunitionKey = weaponSubtype.includes('emisor de pulso') ? 'celda_servicio'
+    : /carabina|pistola|escopeta|arco/.test(weaponSubtype) ? 'municion_recuperada' : undefined;
+  if (ammunitionKey && !initialInventory.some((item) => item.subtype.includes(ammunitionKey.replace('_', ' ')) || item.subtype.includes(ammunitionKey.split('_')[0]))) {
+    const ammunition = generateItem(forkSeed(rootSeed, 'starter-ammunition'), 'material', startingLocation.environment, 1);
+    const energyCell = ammunitionKey.startsWith('celda');
+    ammunition.name = energyCell ? 'Celdas de pulso de servicio' : 'Munición de servicio';
+    ammunition.subtype = ammunitionKey;
+    ammunition.quantity = energyCell ? 6 : 8;
+    ammunition.description = energyCell ? 'Celdas de energía semilladas para el emisor de pulso de salida.' : 'Munición semillada para el arma de fuego de salida.';
+    initialInventory.push(ammunition);
+  }
+  const weapon = initialInventory.find((item) => item.slot === 'arma');
+  const torso = initialInventory.find((item) => item.slot === 'torso');
+  const equipped = { ...player.equipped, ...(weapon && !player.equipped.arma ? { arma: weapon.id } : {}), ...(torso && !player.equipped.torso ? { torso: torso.id } : {}) };
+  const safePlayer: Character = {
+    ...player, inventory: initialInventory, equipped, attributes: { ...player.attributes }, skills: player.skills.map((skill) => ({ ...skill })),
+    factionStanding: { ...Object.fromEntries(factions.map((faction) => [faction.id, player.factionStanding[faction.id] ?? 0])), ...player.factionStanding }, injuries: [...player.injuries],
+  };
+  const startingCreature = creatures.find((creature) => creature.locationId === startId);
+  const openingFaction = factions.find((faction) => faction.name === startingLocation.factionControl) ?? factions[0];
+  const itemsForIntro = initialInventory.length;
+  const openingHour = intBetween(createRng(forkSeed(seed, 'opening-hour')), 16, 22);
+  return {
+    schemaVersion: GAME_SCHEMA_VERSION, seed: rootSeed, tick: 0, day: 1, hour: openingHour, player: safePlayer,
+    currentLocationId: startId, locations: readyLocations,
+    creatures: [...creatures, ...scarResidents], npcs, factions, settlements, scars: [scar], missions,
+    events: [
+      generateWorldEvent(forkSeed(seed, 'event-start'), 0, startingLocation, 'asentamiento'),
+      generateWorldEvent(forkSeed(seed, 'event-scar'), 0, scarOrigin, 'cicatriz'),
+    ],
+    journal: [{ id: idFor('journal', forkSeed(seed, 'journal-opening')), tick: 0, timeLabel: `Día 1 · ${String(openingHour).padStart(2, '0')}:00`, kind: 'sistema', text: `Registro abierto en ${startingLocation.name}, ${startingLocation.region}. ${itemsForIntro ? 'El equipo inicial está disponible.' : 'El equipo de salida requiere revisión.'} ${openingFaction ? `${openingFaction.name} mantiene presencia en el sector.` : 'Las rutas locales siguen abiertas.'} Rutas, mercado, contactos y lector de umbral disponibles; ningún contrato es obligatorio.`, tags: ['inicio', startingLocation.region] }],
+    discoveries: [startId], knownCreatureIds: startingCreature ? [startingCreature.id] : [], selectedPanel: 'mundo',
+    narratorSettings: { mode: 'local', baseUrl: 'http://localhost:1234/v1', model: '', enabled: false },
+  };
+}
+
+
+const BUILDING_TYPES: Record<Environment, readonly string[]> = {
+  neon: ['clínica de implantes', 'torre de microviviendas', 'bolsa de contratos', 'terminal de tránsito', 'mercado de pasarela'],
+  paramo: ['estación de filtrado', 'garaje de extracción', 'búnker de dosificación', 'torre de vigilancia', 'pozo de servicio'],
+  ruinas: ['laboratorio precolapso', 'nave industrial', 'centro de datos sellado', 'búnker de mantenimiento', 'archivo de tránsito'],
+  cicatriz: ['ancla dimensional', 'cúpula sin exterior', 'plataforma de fase', 'vivero de otra ecología', 'estructura de retorno'],
+  marisma: ['planta de bombeo', 'pasarela de pilotes', 'tanque de descontaminación', 'refugio elevado', 'invernadero salino'],
+  orbital: ['dique de casco', 'módulo presurizado', 'grúa de astillero', 'esclusa de transferencia', 'cámara de carga'],
+  subterraneo: ['estación de bombas', 'galería de mercado', 'refugio de andén', 'sala de ventilación', 'cámara de válvulas'],
+};
+
+export function generateBuilding(seed: string | number, environment: Environment, factionControl?: string): Building {
+  const rng = createRng(seed);
+  const details = ENVIRONMENT_DETAILS[environment];
+  const servicePool = environment === 'neon' ? ['reparación', 'ciberclínica', 'comercio', 'información']
+    : environment === 'paramo' ? ['filtrado', 'refugio', 'extracción', 'reparación']
+      : environment === 'cicatriz' ? ['anclaje', 'análisis', 'salvamento', 'contención']
+        : ['salvamento', 'refugio', 'reparación', 'archivo técnico'];
+  const era: Building['era'] = (environment === 'ruinas' || environment === 'orbital') && rng() < 0.68
+    ? 'precolapso' : rng() < 0.56 ? 'reconstruccion' : 'hibrido';
+  return {
+    id: idFor('building', seed), seed: asSeed(seed),
+    name: `${pick(rng, ['Bloque', 'Anexo', 'Nave', 'Módulo', 'Pabellón', 'Subnivel'])} ${pick(rng, ['Cero', 'de Servicio', 'K-9', 'sin Registro', 'V-12', 'de Retorno'])}`,
+    type: pick(rng, BUILDING_TYPES[environment]),
+    description: `${pick(rng, details.terrains)} condiciona los accesos; ${pick(rng, details.hazards)} limita el uso de las instalaciones.`,
+    condition: intBetween(rng, 8, 96), era, services: sample(rng, servicePool, 1, 3), ...(factionControl ? { factionControl } : {}),
+  };
+}
+
+export function generateResource(seed: string | number, environment: Environment, level = 1): Item {
+  const resource = generateItem(seed, 'material', environment, level);
+  resource.properties = unique([...resource.properties, 'recurso contextual']);
+  return resource;
+}
+
+export function generateTechnology(seed: string | number, environment: Environment, level = 1): Item {
+  const rng = createRng(seed);
+  const category: ItemCategory = pick(rng, ['dispositivo', 'ciberware', 'reliquia']);
+  const technology = generateItem(forkSeed(seed, `technology-${category}`), category, environment, level + 1);
+  technology.properties = unique([...technology.properties, environment === 'cicatriz' ? 'tecnología dimensional' : 'tecnología recuperada']);
+  return technology;
+}
+
+export function generateCreatureVariant(seed: string | number, base: Creature): Creature {
+  const rng = createRng(seed);
+  const physical = pick(rng, ['de placas translúcidas', 'con antenas fracturadas', 'de articulaciones invertidas', 'con órganos de cerámica', 'de muda ferrosa', 'con un ojo de fase']);
+  const adaptation = pick(rng, ['filtra metales del suelo', 'cambia de territorio al caer la presión', 'imita señales de maquinaria', 'anida cerca de fuentes de calor', 'sigue rutas de carroñeros', 'evita luz ultravioleta']);
+  return {
+    ...base,
+    id: idFor('creature-variant', seed),
+    seed: asSeed(seed),
+    name: `${pick(rng, ['Rasante', 'Ferrítico', 'Ciego', 'Umbral', 'Errante'])} ${base.species}`,
+    variant: `${physical}; ${adaptation}`,
+    behavior: `${base.behavior}; ${adaptation}`,
+    abilities: unique([...base.abilities, pick(rng, ['eco de proximidad', 'muda blindada', 'salto de fase breve', 'señuelo de calor'])]),
+  };
+}
+
+export function generateEncounter(seed: string | number, environment: Environment, locationId: string, pressure = 0): Creature[] {
+  const rng = createRng(seed);
+  const groupSize = pressure >= 78 ? intBetween(rng, 1, 2) : rng() < 0.28 ? 2 : 1;
+  return Array.from({ length: groupSize }, (_, index) => {
+    const base = generateCreature(forkSeed(seed, `encounter-${index}`), environment, locationId);
+    const creature = rng() < 0.24 ? generateCreatureVariant(forkSeed(seed, `variant-${index}`), base) : base;
+    const increase = Math.min(3, Math.floor(Math.max(0, pressure) / 38));
+    creature.threat = Math.min(10, creature.threat + increase);
+    creature.maxHealth += increase * 3;
+    creature.health = creature.maxHealth;
+    creature.discovered = true;
+    creature.behavior = `${creature.behavior}; ${pick(rng, ['protege su territorio', 'acecha desde un ángulo muerto', 'se repliega si queda aislada', 'responde al movimiento de su grupo'])}`;
+    return creature;
+  });
+}
+
+export function generateSpecialNpc(seed: string | number, locationId: string, factions: readonly Faction[], environment: Environment = 'neon'): Npc {
+  const npc = generateNpc(seed, locationId, factions);
+  const rng = createRng(forkSeed(seed, 'specialist'));
+  const faction = factions.find((candidate) => candidate.id === npc.factionId);
+  const roles: Record<FactionKind | 'independent', readonly string[]> = {
+    corporacion: ['Analista corporativa', 'Auditora de contratos', 'Corredor de logística'],
+    militar: ['Oficial de suministros', 'Especialista en perímetros', 'Enlace de patrulla'],
+    sindicato: ['Intermediaria de rutas', 'Corredor de contrabando', 'Negociadora de paso'],
+    cazadores: ['Rastreadora de anomalías', 'Cazador veterano', 'Cartógrafa de extracción'],
+    comunidad: ['Médica de asentamiento', 'Mecánico de campo', 'Coordinadora de víveres'],
+    ciencia: ['Investigadora de Cicatrices', 'Técnico de instrumentación', 'Bióloga de frontera'],
+    portal: ['Cartógrafo de fase', 'Operadora de umbral', 'Analista dimensional'],
+    independent: ['Corredora de salvamento', 'Técnico de implantes', 'Guía de ruinas'],
+  };
+  npc.special = true;
+  npc.role = pick(rng, roles[faction?.kind ?? 'independent']);
+  npc.trait = pick(rng, ['no entrega una muestra sin un registro de retorno', 'mantiene una deuda abierta', 'reconoce rutas por fallos de señal', 'intercambia favores, no promesas']);
+  npc.behavior = pick(rng, ['compara el precio con el riesgo de la ruta', 'atiende el trabajo mientras conversa', 'oculta la procedencia de una pieza', 'anota cada cambio en el perímetro']);
+  npc.credits += intBetween(rng, 20, 140);
+  const category: ItemCategory = faction?.kind === 'corporacion' || faction?.kind === 'ciencia' || faction?.kind === 'portal' ? 'dispositivo' : 'herramienta';
+  npc.inventory.push(generateItem(forkSeed(seed, 'specialist-equipment'), category, environment, 2));
+  return npc;
+}
+
+export function generateWorldEvent(seed: string | number, tick: number, location: Location, kind?: WorldEvent['kind']): WorldEvent {
+  const rng = createRng(seed);
+  const selectedKind = kind ?? pick(rng, ['faccion', 'mercado', 'ecologia', 'cicatriz', 'asentamiento'] as const);
+  const templates: Record<WorldEvent['kind'], readonly [string, string][]> = {
+    faccion: [['Cambio de perímetro', 'reubica guardias y revisa el acceso a sus rutas'], ['Reserva redistribuida', 'mueve suministros hacia un territorio disputado']],
+    mercado: [['Oferta bajo presión', 'cae el stock en el puesto y algunos precios suben'], ['Intercambio de frontera', 'una partida recuperada amplía la oferta de componentes']],
+    ecologia: [['Rastro migratorio', 'una población abandona su nicho y ocupa otro corredor'], ['Equilibrio trófico alterado', 'la presión de depredación cambia la actividad local']],
+    cicatriz: [['Lectura fuera de fase', 'una señal irregular modifica la interpretación del umbral'], ['Ventana dimensional', 'el patrón de acceso cambia sin revelar aún su causa']],
+    asentamiento: [['Turno de producción', 'la comunidad ajusta consumo y reparaciones'], ['Ruta de suministros abierta', 'llegan piezas y alimentos por una conexión secundaria']],
+    jugador: [['Registro de frontera', 'el movimiento del jugador queda asentado en el mapa']],
+  };
+  const canonical = CANON_ENCOUNTERS.filter((event) => event.kind === selectedKind);
+  const selected = canonical.length > 0 && rng() < 0.52 ? pick(rng, canonical) : undefined;
+  const [title, action] = selected ? [selected.title, selected.description] : pick(rng, templates[selectedKind]);
+  const control = location.factionControl ? `Bajo control de ${location.factionControl}, ` : '';
+  const authorSeedByKind: Record<WorldEvent['kind'], string> = {
+    faccion: 'oscuridad-que-responde', mercado: 'economia-de-la-catastrofe',
+    ecologia: 'presion-en-los-limites', cicatriz: 'anomalia-volatil',
+    asentamiento: 'esperanza-cara', jugador: 'oscuridad-que-responde',
+  };
+  const authorSeedId = CANON_AUTHOR_SEEDS.find((entry) => entry.id === authorSeedByKind[selectedKind])?.id;
+  return { id: idFor('event', seed), tick, title, description: `${control}${location.name}: ${action} en el entorno ${location.environment}.`, kind: selectedKind, locationId: location.id, ...(authorSeedId ? { authorSeedId } : {}) };
+}
+
+export function generateAnomaly(seed: string | number, environment: Environment): string {
+  const rng = createRng(seed);
+  const template = pick(rng, SCAR_TEMPLATES);
+  const detail = pick(rng, ENVIRONMENT_DETAILS[environment].terrains);
+  return `${template.anomaly}; altera las referencias de ${detail}`;
+}
