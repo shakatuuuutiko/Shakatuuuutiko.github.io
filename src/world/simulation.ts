@@ -10,6 +10,7 @@ import type {
 } from '../engine/types';
 import { createRng, forkSeed } from '../engine/random';
 import { generateItem } from '../generation/generators';
+import { getCreatureArchetypes } from '../generation/catalogs';
 import { canonicalEconomyKey } from '../generation/datasets';
 
 const MAX_EVENT_HISTORY = 100;
@@ -250,15 +251,32 @@ function advanceSettlements(
 function advanceCreatures(
   creatures: readonly Creature[],
   locations: readonly Location[],
+  scars: GameState['scars'],
   tick: number,
   rng: () => number,
   events: WorldEvent[],
 ): Creature[] {
+  type Habitat = { id: string; name: string; environment: Creature['environment']; biomeId?: string; biomeName?: string; danger: number; connections: string[] };
   const byId = new Map(locations.map((location) => [location.id, location]));
+  const habitats = new Map<string, Habitat>(locations.map((location) => [location.id, {
+    id: location.id, name: location.name, environment: location.environment, biomeId: location.biomeId,
+    biomeName: location.biomeName, danger: location.danger, connections: [...location.connections],
+  }]));
+  for (const scar of scars) {
+    if (scar.collapsed || scar.state === 'sellada') continue;
+    const connections = scar.originLocationId && habitats.has(scar.originLocationId) ? [scar.originLocationId] : [];
+    habitats.set(scar.id, {
+      id: scar.id, name: scar.name, environment: scar.environment, biomeId: scar.biomeId,
+      biomeName: scar.biomeName, danger: scar.instability / 10, connections,
+    });
+    const origin = scar.originLocationId ? habitats.get(scar.originLocationId) : undefined;
+    if (origin && !origin.connections.includes(scar.id)) origin.connections.push(scar.id);
+  }
   const next = creatures.map((creature) => {
     const population = Math.max(0, creature.population);
-    const location = byId.get(creature.locationId);
-    const habitatFit = location?.environment === creature.environment;
+    const habitat = habitats.get(creature.locationId);
+    const habitatFit = habitat?.environment === creature.environment
+      && (!habitat.biomeId || !creature.biomeId || habitat.biomeId === creature.biomeId);
     let delta = 0;
     if (population > 0 && creature.reproduction !== 'none' && chance(rng, habitatFit ? 0.075 : 0.035)) delta = 1;
     else if (population > 0 && chance(rng, creature.aggression > 7 ? 0.075 : 0.045)) delta = -1;
@@ -286,36 +304,44 @@ function advanceCreatures(
     }
   }
 
-  // At most one group migrates per tick, with pressure weighted by its generated mobility.
+  // A group moves as one population; compatible groups merge, so migration never creates an unbounded entity trail.
   const migrationPressure = next.length ? next.reduce((sum, creature) => sum + (creature.migrationTendency ?? 0), 0) / next.length : 0;
-  if (!chance(rng, 0.025 + migrationPressure * 0.009) || locations.length === 0) return next;
+  if (!chance(rng, 0.025 + migrationPressure * 0.009) || habitats.size === 0) return next;
   const offset = Math.floor(rng() * Math.max(1, next.length));
   for (let step = 0; step < next.length; step += 1) {
     const index = (offset + step) % next.length;
     const creature = next[index];
     if (!creature || creature.population < 6) continue;
-    const source = byId.get(creature.locationId);
+    const source = habitats.get(creature.locationId);
     if (!source || source.connections.length === 0) continue;
     const destinations = source.connections
-      .map((id) => byId.get(id))
-      .filter((candidate): candidate is Location => Boolean(candidate))
+      .map((id) => habitats.get(id))
+      .filter((candidate): candidate is Habitat => Boolean(candidate))
       .filter((candidate) => candidate.id !== source.id && candidate.danger <= source.danger + 2)
-      .sort((a, b) => Number(b.environment === creature.environment) - Number(a.environment === creature.environment));
+      .filter((candidate) => getCreatureArchetypes(candidate.environment, candidate.biomeId)
+        .some((profile) => profile.id === creature.archetypeId || profile.species === creature.species))
+      .sort((a, b) => Number(b.environment === creature.environment && b.biomeId === creature.biomeId) - Number(a.environment === creature.environment && a.biomeId === creature.biomeId));
     if (destinations.length === 0) continue;
     const destination = destinations[Math.floor(rng() * destinations.length)];
-    const migratingPopulation = Math.max(1, Math.min(creature.population - 1, Math.floor(creature.population * 0.15)));
-    next[index] = { ...creature, population: creature.population - migratingPopulation };
-    const migrated: Creature = {
-      ...creature,
-      id: `${creature.id}-migration-${tick}-${destination.id}`,
-      seed: forkSeed(creature.seed, `migration-${tick}-${destination.id}`),
-      locationId: destination.id,
-      territory: destination.id,
-      population: migratingPopulation,
-    };
-    next.push(migrated);
+    if (!destination) continue;
+    const destinationGroupIndex = next.findIndex((candidate, candidateIndex) => candidateIndex !== index
+      && candidate.locationId === destination.id
+      && (candidate.archetypeId && creature.archetypeId
+        ? candidate.archetypeId === creature.archetypeId
+        : candidate.species === creature.species));
+    const movedPopulation = creature.population;
+    if (destinationGroupIndex >= 0) {
+      const existing = next[destinationGroupIndex]!;
+      next[destinationGroupIndex] = { ...existing, population: existing.population + movedPopulation };
+      next.splice(index, 1);
+    } else {
+      next[index] = {
+        ...creature, locationId: destination.id, territory: destination.id,
+        environment: destination.environment, biomeId: destination.biomeId, biomeName: destination.biomeName,
+      };
+    }
     if (chance(rng, 0.5)) {
-      emitEvent(events, tick, 'ecologia', 'Migración detectada', `${migratingPopulation} ${creature.name} se desplazan desde ${source.name} hacia ${destination.name}.`, destination.id);
+      emitEvent(events, tick, 'ecologia', 'Migración detectada', `${movedPopulation} ${creature.name} se desplazan desde ${source.name} hacia ${destination.name}${destination.biomeName ? ` · bioma ${destination.biomeName}` : ''}.`, destination.id);
     }
     break;
   }
@@ -357,7 +383,7 @@ function advanceNpcMarkets(
       if (existing) existing.quantity += 1;
       else {
         const category = listing.category === 'recurso' ? 'material' : listing.category;
-        const item = generateItem(forkSeed(npc.seed, `trade:${tick}:${listing.itemKey}`), category, location.environment, 1);
+        const item = generateItem(forkSeed(npc.seed, `trade:${tick}:${listing.itemKey}`), category, location.environment, 1, location.biomeId);
         item.name = listing.label;
         item.subtype = listing.itemKey;
         item.value = price;
@@ -414,7 +440,7 @@ export function advanceWorld(state: GameState): { state: GameState; events: Worl
   const events: WorldEvent[] = [];
   let factions = advanceFactions(state.factions, tick, rng, events);
   const settlements = advanceSettlements(state.settlements, state.locations, tick, rng, events);
-  const creatures = advanceCreatures(state.creatures, state.locations, tick, rng, events);
+  const creatures = advanceCreatures(state.creatures, state.locations, state.scars, tick, rng, events);
   const npcs = advanceNpcMarkets(state.npcs, settlements, state.locations, tick, rng, events);
   factions = advanceFactionMarkets(factions, settlements, tick, rng, events);
 

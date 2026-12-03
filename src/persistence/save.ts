@@ -1,4 +1,5 @@
 import { GAME_SCHEMA_VERSION, type GameState } from '../engine/types';
+import { getBiomeById } from '../generation/catalogs';
 
 const DB_NAME = 'cazadores-cicatrices';
 const DB_VERSION = 2;
@@ -53,6 +54,45 @@ function stringArray(value: unknown, path: string): asserts value is string[] {
   }
 }
 
+function optionalStringField(value: Record<string, unknown>, key: string, path: string): void {
+  if (value[key] !== undefined && (typeof value[key] !== 'string' || !value[key].trim())) {
+    throw new Error(`El campo opcional ${path}.${key} debe ser un texto no vacío.`);
+  }
+}
+
+function optionalBiomeField(value: Record<string, unknown>, key: string, path: string, environment?: unknown): void {
+  if (value[key] === undefined) return;
+  optionalStringField(value, key, path);
+  const biome = getBiomeById(value[key] as string);
+  if (!biome) throw new Error(`El bioma ${String(value[key])} de ${path}.${key} no existe en el catálogo.`);
+  if (environment !== undefined && biome.environment !== environment) {
+    throw new Error(`El bioma ${biome.name} de ${path}.${key} no corresponde al entorno ${String(environment)}.`);
+  }
+}
+
+function validateAnatomy(value: unknown, path: string): void {
+  if (!Array.isArray(value)) throw new Error(`El campo ${path} debe ser una lista de partes anatómicas.`);
+  const pending = value.map((node, index) => ({ node, path: `${path}[${index}]`, depth: 0 }));
+  const ids = new Set<string>();
+  let count = 0;
+  while (pending.length) {
+    const current = pending.pop()!;
+    count += 1;
+    if (count > 4096 || current.depth > 16) throw new Error(`La estructura ${path} excede los límites de tamaño o profundidad.`);
+    const node = record(current.node, current.path);
+    stringField(node, 'id', current.path);
+    stringField(node, 'name', current.path);
+    stringField(node, 'function', current.path);
+    if (ids.has(node.id as string)) throw new Error(`La parte anatómica ${node.id as string} está duplicada en ${path}.`);
+    ids.add(node.id as string);
+    boundedNumberField(node, 'quantity', current.path, 0, 100_000);
+    if (!Number.isInteger(node.quantity)) throw new Error(`La cantidad anatómica de ${current.path} debe ser entera.`);
+    if (node.exotic !== undefined) booleanField(node, 'exotic', current.path);
+    if (!Array.isArray(node.children)) throw new Error(`El campo ${current.path}.children debe ser una lista.`);
+    node.children.forEach((child, index) => pending.push({ node: child, path: `${current.path}.children[${index}]`, depth: current.depth + 1 }));
+  }
+}
+
 function recordArray(value: unknown, path: string, requiredStrings: string[] = []): Record<string, unknown>[] {
   if (!Array.isArray(value)) throw new Error(`El campo ${path} debe ser una lista.`);
   return value.map((entry, index) => {
@@ -79,6 +119,8 @@ function validateItems(value: unknown, path: string): void {
     numberField(item, 'weight', `${path}[${index}]`, 0);
     numericRecord(item.stats, `${path}[${index}].stats`);
     stringArray(item.properties, `${path}[${index}].properties`);
+    optionalBiomeField(item, 'contextBiomeId', `${path}[${index}]`);
+    optionalStringField(item, 'contextBiomeName', `${path}[${index}]`);
   }
 }
 
@@ -193,9 +235,12 @@ export function migrateGameState(value: unknown): GameState {
   }
 
   const locationIds = new Set(locations.map((location) => location.id as string));
+  const locationsById = new Map(locations.map((location) => [location.id as string, location]));
   const scarIds = new Set(scars.map((scar) => scar.id as string));
   if (!locationIds.has(state.currentLocationId)) throw new Error('La posición guardada no existe en el mapa.');
   for (const [index, location] of locations.entries()) {
+    optionalBiomeField(location, 'biomeId', `locations[${index}]`, location.environment);
+    optionalStringField(location, 'biomeName', `locations[${index}]`);
     for (const key of ['danger', 'population'] as const) numberField(location, key, `locations[${index}]`, 0);
     booleanField(location, 'discovered', `locations[${index}]`);
     stringArray(location.tags, `locations[${index}].tags`);
@@ -209,6 +254,9 @@ export function migrateGameState(value: unknown): GameState {
     for (const connection of location.connections as string[]) if (!locationIds.has(connection)) throw new Error(`La ruta ${connection} no existe en el mapa.`);
   }
   for (const [index, creature] of creatures.entries()) {
+    optionalBiomeField(creature, 'biomeId', `creatures[${index}]`, creature.environment);
+    for (const key of ['biomeName', 'archetypeId', 'bodyPlan', 'origin'] as const) optionalStringField(creature, key, `creatures[${index}]`);
+    if (creature.anatomy !== undefined) validateAnatomy(creature.anatomy, `creatures[${index}].anatomy`);
     for (const key of ['threat', 'intelligence', 'aggression', 'population', 'health', 'maxHealth', 'migrationTendency'] as const) numberField(creature, key, `creatures[${index}]`, 0);
     boundedNumberField(creature, 'threat', `creatures[${index}]`, 0, 100);
     boundedNumberField(creature, 'intelligence', `creatures[${index}]`, 0, 100);
@@ -235,6 +283,8 @@ export function migrateGameState(value: unknown): GameState {
     numericRecord(faction.relations, `factions[${index}].relations`);
   }
   for (const [index, settlement] of settlements.entries()) {
+    optionalBiomeField(settlement, 'biomeId', `settlements[${index}]`, locationsById.get(settlement.locationId as string)?.environment);
+    optionalStringField(settlement, 'biomeName', `settlements[${index}]`);
     for (const key of ['population', 'stability'] as const) numberField(settlement, key, `settlements[${index}]`, 0);
     numericRecord(settlement.demographics, `settlements[${index}].demographics`);
     numericRecord(settlement.resources, `settlements[${index}].resources`);
@@ -249,6 +299,11 @@ export function migrateGameState(value: unknown): GameState {
     if (!locationIds.has(settlement.locationId as string)) throw new Error(`El asentamiento ${String(settlement.name)} no está situado en el mapa.`);
   }
   for (const [index, scar] of scars.entries()) {
+    optionalBiomeField(scar, 'biomeId', `scars[${index}]`, scar.environment);
+    optionalStringField(scar, 'biomeName', `scars[${index}]`);
+    optionalStringField(scar, 'originEnvironment', `scars[${index}]`);
+    optionalBiomeField(scar, 'originBiomeId', `scars[${index}]`, scar.originEnvironment);
+    optionalStringField(scar, 'originBiomeName', `scars[${index}]`);
     boundedNumberField(scar, 'instability', `scars[${index}]`, 0, 100);
     booleanField(scar, 'discovered', `scars[${index}]`);
     booleanField(scar, 'collapsed', `scars[${index}]`);

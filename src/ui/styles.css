@@ -147,6 +147,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .location-pill { display: flex; align-items: center; gap: 6px; padding: 7px 8px; margin: 0 0 14px; background: rgba(71,232,193,.06); color: #b4c7c6; font-size: 12px; }
 .location-pill svg { color: var(--teal); flex: 0 0 auto; }
 .location-pill span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.location-biome { padding: 0 8px 8px; margin-top: -10px; color: #718a8c; font-size: 10px; letter-spacing: .08em; }
 .stat-bar-wrap { margin: 11px 0; }
 .stat-bar-label { display: flex; align-items: center; justify-content: space-between; margin-bottom: 5px; color: #8fa0a4; font-size: 11px; letter-spacing: .1em; }
 .stat-bar-label b { color: #c6d5d5; font-weight: 500; font-size: 12px; }
@@ -316,6 +317,12 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .creature-details span { display: inline-flex; align-items: center; gap: 4px; }
 .creature-details svg { color: var(--teal); }
 .creature-behavior { margin-top: 8px; color: #b1c1c0; font-size: 12px; line-height: 1.65; }
+.anatomy-disclosure { margin-top: 9px; border-top: 1px solid rgba(150,194,205,.09); color: #9badae; }
+.anatomy-disclosure summary { width: fit-content; padding: 8px 0 5px; color: var(--teal); cursor: pointer; font-size: 10px; letter-spacing: .09em; }
+.anatomy-tree { display: grid; gap: 4px; padding-left: 15px; margin: 4px 0; list-style: none; }
+.anatomy-tree li { padding-left: 8px; border-left: 1px solid rgba(71,232,193,.17); font-size: 10px; line-height: 1.5; }
+.anatomy-tree li > span { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.anatomy-tree li > span > b { color: #c1d1cf; font-weight: 500; }
 .creature-tags, .scar-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .target-button { min-width: 76px; padding: 7px 6px; display: grid; justify-items: center; gap: 5px; color: var(--red); border: 1px solid rgba(255,94,104,.25); background: rgba(255,94,104,.055); cursor: pointer; font-size: 10px; }
 .target-button:hover:not(:disabled) { background: var(--red-dim); }
@@ -394,6 +401,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .expedition-console::after { content: ''; position: absolute; right: 0; top: 0; width: 30px; height: 30px; border-top: 1px solid rgba(255,94,104,.46); border-right: 1px solid rgba(255,94,104,.46); }
 .expedition-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .expedition-head h3 { margin: 5px 0 0; font: 600 21px var(--display); }
+.scar-biome { display: block; margin-top: 3px; color: var(--muted); font-size: 10px; }
 .danger-dot { background: var(--red); box-shadow: 0 0 8px var(--red); }
 .instability-meter, .mini-meter { height: 5px; margin: 12px 0 9px; background: rgba(255,255,255,.08); overflow: hidden; }
 .instability-meter span { display: block; height: 100%; background: linear-gradient(90deg, var(--amber), var(--red)); box-shadow: 0 0 10px rgba(255,94,104,.27); transition: width .3s ease; }
@@ -646,6 +654,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   .creature-glyph i { width: 26px; }
   .creature-main { min-width: 0; }
   .creature-details { gap: 5px 8px; }
+  .anatomy-tree { padding-left: 10px; }
   .target-button { grid-column: 2; grid-row: 2; width: fit-content; min-width: 100px; display: flex; align-items: center; }
   .faction-card { grid-template-columns: 31px 1fr; padding: 10px; gap: 8px; }
   .faction-mark { width: 30px; height: 30px; }

@@ -16,6 +16,7 @@ Cada resultado conserva cláusulas de aceptación del encargo y del plan aprobad
 - [ ] El jugador no es el centro absoluto: facciones, NPC, criaturas, asentamientos y mercados tienen su propia actividad y el mundo cambia sin depender de que el jugador los active directamente.
 
 ## 3. Generación procedural universal
+- [x] Catálogos modulares ampliados e integrados: 2.479 registros contados entre biomas, arquetipos y variantes de criaturas, anatomía y subpartes, componentes y materiales, lugares, edificios, roles/rasgos/conductas NPC, misiones, eventos, perfiles de Cicatriz, anomalías, facciones y detalles contextuales; las claves explícitas y las derivadas para listas sin ID propio se comprueban sin colisiones.
 - [ ] La generación es modular, extensible, contextual, composicional y reproducible mediante semillas; no depende de listas pequeñas de objetos, criaturas, NPC o lugares predefinidos.
 - [ ] Hay generadores para criaturas; variantes de criaturas; NPC; personajes especiales; objetos; armas; armaduras; equipamiento; mejoras cibernéticas; materiales; recursos; lugares; edificios; asentamientos; facciones; misiones; eventos; encuentros; Cicatrices; anomalías; tecnología.
 - [ ] Los generadores combinan atributos, modificadores, prefijos, sufijos, propiedades, rarezas y características compatibles entre sí y producen combinaciones coherentes.
@@ -28,6 +29,7 @@ Cada resultado conserva cláusulas de aceptación del encargo y del plan aprobad
 - [x] Cada criatura dispone de identidad única; especie o categoría; características físicas; tamaño; atributos; comportamiento; inteligencia; agresividad; hábitat; habilidades; resistencias; debilidades; rareza; peligrosidad; recursos obtenibles; variantes.
 - [x] Las criaturas tienen comportamientos diferentes y no se limitan a esperar al jugador como enemigos.
 - [ ] Se implementan cadenas alimenticias, territorios, reproducción cuando corresponda, migración y relaciones entre especies.
+- [x] La migración mueve grupos de población compatibles y los fusiona al llegar al mismo hábitat sin duplicar indefinidamente entidades ni perder población por la operación de migración.
 
 ## 5. Objetos, equipo, fabricación y comercio
 - [ ] Todos los objetos se generan mediante sistemas procedurales; se incluyen armas de fuego, armas cuerpo a cuerpo, armaduras, protección táctica, equipamiento tecnológico, dispositivos electrónicos, implantes, ciberware, herramientas, materiales, componentes, objetos experimentales y tecnología dimensional.

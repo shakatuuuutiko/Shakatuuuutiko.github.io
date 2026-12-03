@@ -29,6 +29,8 @@ export interface Skill {
 export interface Item {
   id: string;
   seed: string;
+  contextBiomeId?: string;
+  contextBiomeName?: string;
   name: string;
   category: ItemCategory;
   subtype: string;
@@ -70,9 +72,24 @@ export interface Character {
   injuries: string[];
 }
 
+export interface AnatomyNode {
+  id: string;
+  name: string;
+  quantity: number;
+  function: string;
+  children: AnatomyNode[];
+  exotic?: boolean;
+}
+
 export interface Creature {
   id: string;
   seed: string;
+  archetypeId?: string;
+  biomeId?: string;
+  biomeName?: string;
+  bodyPlan?: string;
+  origin?: 'real' | 'mitologica' | 'fantastica' | 'original' | 'biomecanica' | 'sintetica' | 'dimensional';
+  anatomy?: AnatomyNode[];
   name: string;
   species: string;
   category: string;
@@ -137,6 +154,8 @@ export interface Faction {
 export interface Location {
   id: string;
   seed: string;
+  biomeId?: string;
+  biomeName?: string;
   name: string;
   region: string;
   environment: Environment;
@@ -168,6 +187,8 @@ export interface Settlement {
   id: string;
   name: string;
   locationId: string;
+  biomeId?: string;
+  biomeName?: string;
   population: number;
   demographics: Record<string, number>;
   stability: number;
@@ -193,6 +214,11 @@ export interface Scar {
   id: string;
   seed: string;
   originLocationId?: string;
+  originEnvironment?: Environment;
+  originBiomeId?: string;
+  originBiomeName?: string;
+  biomeId?: string;
+  biomeName?: string;
   name: string;
   dimension: string;
   environment: Environment;

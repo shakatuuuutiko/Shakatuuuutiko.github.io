@@ -1,6 +1,11 @@
 import { createCharacter, learnableSkills, SKILL_UNLOCK_COST } from '../src/engine/character';
 import { performAction, resolveCommand } from '../src/engine/actions';
-import { createInitialWorld, generateEncounter, generateItem, generateResource, generateTechnology, generateWorldEvent } from '../src/generation/generators';
+import { createInitialWorld, generateCreature, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
+import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
+import { ANATOMY_PART_CATALOG, ANATOMY_SUBPART_CATALOG } from '../src/generation/catalog-fragments/anatomy';
+import { ITEM_COMPONENT_CATALOG, MATERIAL_CATALOG } from '../src/generation/catalog-fragments/items';
+import { LOCATION_VARIANTS, MISSION_CONTRACTS, NPC_BEHAVIOR_CATALOG, NPC_ROLE_CATALOG, NPC_TRAIT_CATALOG, WORLD_EVENT_CATALOG } from '../src/generation/catalog-fragments/worldContent';
+import { ANOMALY_CATALOG, DIMENSIONAL_SCAR_TEMPLATES, FACTION_PROFILE_CATALOG } from '../src/generation/catalog-fragments/scarsAndFactions';
 import { advanceWorld, getMarketPrice, getPlayerMarketRelationship } from '../src/world/simulation';
 import { canonicalEconomyKey } from '../src/generation/datasets';
 import { isGroundedNarrativeExcerpt, isSafeNarrativeFlavor } from '../src/narrative/lmstudio';
@@ -82,6 +87,125 @@ assert(state.scars[0]?.residentCreatureIds?.length, 'the initial Scar must conta
 assert(state.creatures.some((creature) => creature.locationId === state.scars[0]?.id), 'Scar fauna must exist in the world state');
 assert(state.scars[0]?.creatures.length && state.creatures.filter((creature) => creature.locationId === state.scars[0]?.id).every((creature) => creature.environment === state.scars[0]?.environment), 'the initial Scar must record real resident species and its internal biome');
 assert(Boolean(state.scars[0]?.anomaly), 'a Scar must carry a generated anomaly');
+assert(TOTAL_CATALOG_RECORDS >= 2000 && Object.values(CATALOG_COUNTS).every((count) => count > 0), 'expanded procedural catalogs must contain thousands of records across populated categories');
+const catalogRecords = [
+  ...BIOME_CATALOG,
+  ...ALL_CREATURE_ARCHETYPES,
+  ...ANATOMY_PART_CATALOG,
+  ...ANATOMY_SUBPART_CATALOG,
+  ...Object.values(ITEM_COMPONENT_CATALOG).flat(),
+  ...MATERIAL_CATALOG,
+  ...LOCATION_VARIANTS,
+  ...MISSION_CONTRACTS,
+  ...NPC_ROLE_CATALOG.corporacion.map((name, index) => ({ id: `corporacion-${index}`, name })),
+  ...NPC_TRAIT_CATALOG.map((name, index) => ({ id: `rasgo-${index}`, name })),
+  ...NPC_BEHAVIOR_CATALOG.map((name, index) => ({ id: `conducta-${index}`, name })),
+  ...WORLD_EVENT_CATALOG.map((event, index) => ({ id: `evento-${index}`, ...event })),
+  ...DIMENSIONAL_SCAR_TEMPLATES,
+  ...ANOMALY_CATALOG,
+  ...Object.values(FACTION_PROFILE_CATALOG).flat(),
+];
+const catalogIds = catalogRecords.flatMap((entry) => typeof entry.id === 'string' ? [entry.id] : []);
+assert(catalogIds.length > 2000 && new Set(catalogIds).size === catalogIds.length, 'all present procedural catalog record IDs must be unique');
+assert(new Set(BIOME_CATALOG.map((biome) => biome.id)).size === BIOME_CATALOG.length, 'biome catalog IDs must be unique');
+const dimensionalParents = ['neon', 'paramo', 'marisma', 'ruinas', 'orbital', 'subterraneo'] as const;
+for (const parentEnvironment of dimensionalParents) {
+  const profile = getScarBiome(`scar-parent:${parentEnvironment}`, parentEnvironment);
+  assert(profile.dimensional && profile.environment === 'cicatriz' && profile.parentEnvironment === parentEnvironment, `dimensional biome selection must preserve the ${parentEnvironment} parent`);
+  assert(selectBiome(`select-parent:${parentEnvironment}`, { environment: 'cicatriz', dimensional: true, parentEnvironment }).parentEnvironment === parentEnvironment, `contextual biome selection must not fall back across ${parentEnvironment} parent profiles`);
+}
+assert(getBiomeById(state.locations.find((entry) => entry.id === state.currentLocationId)?.biomeId)?.id, 'generated locations must reference catalogued biomes');
+for (const [label, entries] of Object.entries({ locations: state.locations, creatures: state.creatures, contacts: state.npcs, factions: state.factions, settlements: state.settlements, scars: state.scars, missions: state.missions })) {
+  assert(new Set(entries.map((entry) => entry.id)).size === entries.length, `${label} must have unique generated identities`);
+}
+const anatomyDepth = (nodes: NonNullable<(typeof state.creatures)[number]['anatomy']>, depth = 1): number => nodes.reduce((maximum, node) => Math.max(maximum, node.children.length ? anatomyDepth(node.children, depth + 1) : depth), depth - 1);
+assert(state.creatures.every((creature) => (creature.anatomy?.length ?? 0) >= 4), 'generated creatures must receive a compositional anatomy');
+assert(state.creatures.some((creature) => anatomyDepth(creature.anatomy ?? []) >= 3), 'generated anatomy must include multiple nested subpart levels');
+assert(state.player.inventory.every((item) => item.contextBiomeId === state.locations.find((location) => location.id === state.currentLocationId)?.biomeId), 'starting equipment must retain the current location biome context');
+
+const oldBiomeSave = structuredClone(state);
+oldBiomeSave.schemaVersion = 1;
+for (const location of oldBiomeSave.locations) { delete location.biomeId; delete location.biomeName; }
+for (const creature of oldBiomeSave.creatures) { delete creature.biomeId; delete creature.biomeName; delete creature.archetypeId; delete creature.bodyPlan; delete creature.origin; delete creature.anatomy; }
+for (const settlement of oldBiomeSave.settlements) { delete settlement.biomeId; delete settlement.biomeName; }
+for (const scar of oldBiomeSave.scars) { delete scar.biomeId; delete scar.biomeName; delete scar.originBiomeId; delete scar.originBiomeName; delete scar.originEnvironment; }
+for (const item of [...oldBiomeSave.player.inventory, ...oldBiomeSave.player.installedCyberware]) { delete item.contextBiomeId; delete item.contextBiomeName; }
+for (const npc of oldBiomeSave.npcs) for (const item of npc.inventory) { delete item.contextBiomeId; delete item.contextBiomeName; }
+assert(migrateGameState(oldBiomeSave).schemaVersion === 2, 'legacy saves without new biome and anatomy metadata must remain loadable');
+
+const malformedAnatomySave = structuredClone(state);
+malformedAnatomySave.creatures[0]!.anatomy = [{ id: 'broken-part', name: 'Parte rota', function: 'inválida', quantity: -1, children: [] }];
+let malformedAnatomyRejected = false;
+try { migrateGameState(malformedAnatomySave); } catch { malformedAnatomyRejected = true; }
+assert(malformedAnatomyRejected, 'malformed recursive anatomy must be rejected before a save is accepted');
+const invalidBiomeSave = structuredClone(state);
+invalidBiomeSave.creatures[0]!.biomeId = 'bioma-inexistente';
+let invalidBiomeRejected = false;
+try { migrateGameState(invalidBiomeSave); } catch { invalidBiomeRejected = true; }
+assert(invalidBiomeRejected, 'save validation must reject biome references missing from the catalog');
+const mismatchedBiomeSave = structuredClone(state);
+const incompatibleBiome = BIOME_CATALOG.find((biome) => biome.environment !== mismatchedBiomeSave.creatures[0]!.environment);
+assert(incompatibleBiome, 'biome mismatch fixture needs a biome from another environment');
+mismatchedBiomeSave.creatures[0]!.biomeId = incompatibleBiome.id;
+let mismatchedBiomeRejected = false;
+try { migrateGameState(mismatchedBiomeSave); } catch { mismatchedBiomeRejected = true; }
+assert(mismatchedBiomeRejected, 'save validation must reject a known biome that belongs to a different environment');
+
+const contextualLocation = state.locations.find((entry) => entry.id === state.currentLocationId)!;
+const contextualCreature = generateCreature('context-creature-seed', contextualLocation.environment, contextualLocation.id, contextualLocation.biomeId);
+assert(contextualCreature.biomeId === contextualLocation.biomeId && JSON.stringify(contextualCreature) === JSON.stringify(generateCreature('context-creature-seed', contextualLocation.environment, contextualLocation.id, contextualLocation.biomeId)), 'creature anatomy and biome generation must be seeded and reproducible');
+const contextualItem = generateItem('context-item-seed', 'arma', contextualLocation.environment, 3, contextualLocation.biomeId);
+assert(contextualItem.contextBiomeId === contextualLocation.biomeId && contextualItem.description.includes(contextualLocation.biomeName ?? ''), 'generated gear must record and describe its contextual biome');
+const contextualSettlement = generateSettlement('context-settlement-seed', contextualLocation.id, state.factions, contextualLocation.biomeId);
+assert(contextualSettlement.biomeId === contextualLocation.biomeId, 'generated settlements must inherit their location biome');
+const corporateFaction = state.factions.find((faction) => faction.kind === 'corporacion');
+assert(corporateFaction, 'contextual NPC fixtures need a corporation');
+const contextualNpc = Array.from({ length: 16 }, (_, index) => generateNpc(`context-npc-${index}`, contextualLocation.id, [corporateFaction], contextualLocation.environment, contextualLocation.biomeId)).find((npc) => npc.inventory.length > 0);
+assert(contextualNpc?.inventory[0]?.contextBiomeId === contextualLocation.biomeId, 'corporate NPC equipment must preserve the NPC location biome');
+const contextualSite = generateLocation('context-site-seed', undefined, contextualLocation.environment);
+assert(getBiomeById(contextualSite.biomeId)?.environment === contextualSite.environment, 'generated locations must choose biomes compatible with their environment');
+
+let scoutedFaunaContextVerified = false;
+for (let attempt = 0; attempt < 24 && !scoutedFaunaContextVerified; attempt += 1) {
+  const scoutFixture = createInitialWorld(`scout-biome-seed-${attempt}`, createCharacter('Nara Voss', 'Cazador de Cicatrices', `scout-biome-seed-${attempt}`));
+  scoutFixture.creatures.forEach((creature) => { creature.migrationTendency = 0; });
+  const oldLocationIds = new Set(scoutFixture.locations.map((entry) => entry.id));
+  const oldCreatureIds = new Set(scoutFixture.creatures.map((entry) => entry.id));
+  const scouted = performAction(scoutFixture, { type: 'scout' }).state;
+  const newLocation = scouted.locations.find((entry) => !oldLocationIds.has(entry.id));
+  const resident = newLocation && scouted.creatures.find((creature) => !oldCreatureIds.has(creature.id) && creature.locationId === newLocation.id);
+  scoutedFaunaContextVerified = Boolean(newLocation && resident && resident.biomeId === newLocation.biomeId);
+}
+assert(scoutedFaunaContextVerified, 'frontier scouting must generate its resident fauna with the newly generated location biome');
+
+const sourceLocation = structuredClone(state.locations[0]!);
+const destinationLocation = structuredClone(state.locations[1]!);
+destinationLocation.environment = sourceLocation.environment;
+destinationLocation.biomeId = sourceLocation.biomeId;
+destinationLocation.biomeName = sourceLocation.biomeName;
+destinationLocation.connections = [sourceLocation.id];
+sourceLocation.connections = [destinationLocation.id];
+const migrationGroup = structuredClone(state.creatures.find((creature) => creature.locationId === sourceLocation.id)!);
+assert(migrationGroup, 'ecology migration fixture needs a resident group');
+migrationGroup.population = 80;
+migrationGroup.reproduction = 'none';
+migrationGroup.aggression = 0;
+migrationGroup.migrationTendency = 100;
+const mergeGroup = { ...structuredClone(migrationGroup), id: `${migrationGroup.id}-merge`, locationId: destinationLocation.id, territory: destinationLocation.id, population: 70 };
+let migrationConserved = false;
+for (let attempt = 0; attempt < 100 && !migrationConserved; attempt += 1) {
+  const migrationFixture = structuredClone(state);
+  migrationFixture.seed = `migration-conservation-${attempt}`;
+  migrationFixture.tick = 0;
+  migrationFixture.locations = [structuredClone(sourceLocation), structuredClone(destinationLocation)];
+  migrationFixture.scars = [];
+  migrationFixture.creatures = [structuredClone(migrationGroup), structuredClone(mergeGroup)];
+  const beforePopulation = migrationFixture.creatures.reduce((sum, creature) => sum + creature.population, 0);
+  const advanced = advanceWorld(migrationFixture).state;
+  const afterPopulation = advanced.creatures.reduce((sum, creature) => sum + creature.population, 0);
+  migrationConserved = advanced.creatures.length === 1 && afterPopulation === beforePopulation;
+}
+assert(migrationConserved, 'compatible migrating populations must merge without duplication or population loss');
 
 const local = state.locations.find((location) => location.id === state.currentLocationId);
 assert(local, 'the starting location must exist');
@@ -496,4 +620,4 @@ assert(migrateGameState(fatalAttack.state).player.health === 0, 'a terminal char
 const afterDeath = performAction(fatalAttack.state, { type: 'wait' });
 assert(afterDeath.state.tick === fatalAttack.state.tick && afterDeath.state.player.health === 0, 'a dead character must not take further world turns or recover');
 
-console.log('PASS: seeded generation; schema migration/validation; fact-grounded narration; canon NPCs; reputation and Commerce pricing; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; finite Scar loot and extraction; expedition pressure; unique Apex; terminal death; world action timing.');
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; ecology migration/merging; scout fauna; fact-grounded narration; canon NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing.');

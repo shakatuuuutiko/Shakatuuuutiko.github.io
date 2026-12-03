@@ -250,7 +250,7 @@ function withRoll(label: string, roll: ReturnType<typeof rollCheck>) {
 }
 
 function createApex(state: GameState, scar: GameState['scars'][number]): Creature {
-  const apex = generateCreature(forkSeed(state.seed, `apex:${scar.id}`), scar.environment, scar.id);
+  const apex = generateCreature(forkSeed(state.seed, `apex:${scar.id}`), scar.environment, scar.id, scar.biomeId);
   apex.name = `Apex · ${apex.name}`;
   apex.species = `Entidad Apex / ${apex.species}`;
   apex.variant = 'Entidad dimensional única';
@@ -283,8 +283,8 @@ function salvageScarContent(state: GameState, scar: GameState['scars'][number]):
   const sourceName = source.splice(contentIndex, 1)[0];
   if (!sourceName) return undefined;
   const item = useTechnology
-    ? generateTechnology(forkSeed(seed, 'technology'), scar.environment, state.player.level)
-    : generateResource(forkSeed(seed, 'resource'), scar.environment, state.player.level);
+    ? generateTechnology(forkSeed(seed, 'technology'), scar.environment, state.player.level, scar.biomeId)
+    : generateResource(forkSeed(seed, 'resource'), scar.environment, state.player.level, scar.biomeId);
   item.name = sourceName;
   item.properties = Array.from(new Set([...item.properties, `hallazgo de ${scar.name}`]));
   item.description = `${item.description} Procedencia: ${scar.name}.`;
@@ -449,15 +449,15 @@ export function performAction(initial: GameState, requested: GameAction): Action
         newLocation.factionControl = faction.name;
       }
       if (newLocation.population > 55 && rng() < 0.58) {
-        const settlement = generateSettlement(forkSeed(seed, 'emergent-settlement'), newLocation.id, state.factions);
+        const settlement = generateSettlement(forkSeed(seed, 'emergent-settlement'), newLocation.id, state.factions, newLocation.biomeId);
         newLocation.population = settlement.population;
         newLocation.settlementId = settlement.id;
         state.settlements.push(settlement);
       }
-      const creature = generateCreature(forkSeed(seed, 'resident-fauna'), newLocation.environment, newLocation.id);
+      const creature = generateCreature(forkSeed(seed, 'resident-fauna'), newLocation.environment, newLocation.id, newLocation.biomeId);
       creature.discovered = true;
-      const contacts = [generateNpc(forkSeed(seed, 'contact-a'), newLocation.id, state.factions)];
-      if (newLocation.settlementId && rng() < 0.75) contacts.push(generateNpc(forkSeed(seed, 'contact-b'), newLocation.id, state.factions));
+      const contacts = [generateNpc(forkSeed(seed, 'contact-a'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId)];
+      if (newLocation.settlementId && rng() < 0.75) contacts.push(generateNpc(forkSeed(seed, 'contact-b'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId));
       state.locations.push(newLocation);
       state.creatures.push(creature);
       state.npcs.push(...contacts);
@@ -468,9 +468,9 @@ export function performAction(initial: GameState, requested: GameAction): Action
     }
     case 'scan': {
       if (state.expedition) return fail(state, 'El lector externo no puede rastrear otro umbral mientras sigues dentro de una Cicatriz. Extrae primero.');
-      const scar = generateScar(forkSeed(state.seed, `scan:${state.tick}`), env);
+      const scar = generateScar(forkSeed(state.seed, `scan:${state.tick}`), env, location?.biomeId);
       scar.originLocationId = state.currentLocationId;
-      const residents = generateEncounter(forkSeed(state.seed, `scan-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability)
+      const residents = generateEncounter(forkSeed(state.seed, `scan-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId)
         .map((creature) => ({ ...creature, discovered: false }));
       scar.residentCreatureIds = residents.map((creature) => creature.id);
       scar.creatures = Array.from(new Set(residents.map((creature) => creature.species)));
@@ -547,7 +547,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
           state.creatures.unshift(creature);
           state.knownCreatureIds = Array.from(new Set([...state.knownCreatureIds, creature.id]));
         } else if (!creature && encounterRoll > 0.38) {
-          const encounter = generateEncounter(forkSeed(state.seed, `scar-beast:${scar.id}:${state.tick}`), scar.environment, scar.id, scar.instability);
+          const encounter = generateEncounter(forkSeed(state.seed, `scar-beast:${scar.id}:${state.tick}`), scar.environment, scar.id, scar.instability, scar.biomeId);
           creature = encounter[0];
           if (creature) {
             creature.threat = Math.max(creature.threat, threat);
@@ -567,7 +567,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
             const affinityNote = weaponAffinityMultiplier(huntWeapon, creature) > 1 ? ' La afinidad del equipo explota una debilidad conocida.' : weaponAffinityMultiplier(huntWeapon, creature) < 1 ? ' La criatura resiste la afinidad de tu equipo.' : '';
             if (creature.health <= 0) {
               creature.population = Math.max(0, creature.population - 1);
-              const trophy = generateItem(forkSeed(state.seed, `scar-trophy:${creature.id}:${state.tick}`), creature.foodChain === 'apex' ? 'reliquia' : 'material', scar.environment, state.player.level);
+              const trophy = generateItem(forkSeed(state.seed, `scar-trophy:${creature.id}:${state.tick}`), creature.foodChain === 'apex' ? 'reliquia' : 'material', scar.environment, state.player.level, scar.biomeId);
               trophy.name = creature.resources[0] ?? trophy.name;
               trophy.quantity = creature.foodChain === 'apex' ? 1 : intBetween(rng, 1, 2);
               state.expedition.collected.push(trophy);
@@ -697,7 +697,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
           creature.population = Math.max(0, creature.population - 1);
           const levels = awardCharacterExperience(state, 18 + creature.threat * 3);
           const completed = recordMissionProgress(state, 'hunt', creature.locationId);
-          const material = generateItem(forkSeed(state.seed, `trophy:${creature.id}:${state.tick}`), 'material', creature.environment, state.player.level);
+          const material = generateItem(forkSeed(state.seed, `trophy:${creature.id}:${state.tick}`), 'material', creature.environment, state.player.level, creature.biomeId);
           material.name = creature.resources[0] ?? material.name;
           material.quantity = intBetween(rng, 1, 2);
           state.player.inventory = addItem(state.player.inventory, material);
@@ -728,7 +728,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
         state.player.stamina = Math.max(0, state.player.stamina - 3);
         return advance(state, 'Búsqueda de recursos', 'El terreno no entrega material aprovechable. Pierdes tiempo y energía; el mercado local mantiene sus precios.', withRoll('Supervivencia', roll), 'accion');
       }
-      const material = generateResource(forkSeed(state.seed, `forage:${state.tick}`), env, state.player.level);
+      const material = generateResource(forkSeed(state.seed, `forage:${state.tick}`), env, state.player.level, location?.biomeId);
       material.quantity = intBetween(rng, 1, 3);
       state.player.inventory = addItem(state.player.inventory, material);
       return advance(state, 'Búsqueda de recursos', `Recuperas ${material.quantity} unidad(es) de ${material.name} en ${location?.name ?? 'el sector'}.`, withRoll('Supervivencia', roll), 'descubrimiento');
@@ -749,7 +749,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
       listing.stock -= quantity;
       listing.demand += quantity;
       const category = listing.category === 'recurso' ? 'material' : listing.category;
-      const item = generateItem(forkSeed(state.seed, `buy:${listing.itemKey}:${state.tick}`), category, env, state.player.level);
+      const item = generateItem(forkSeed(state.seed, `buy:${listing.itemKey}:${state.tick}`), category, env, state.player.level, location?.biomeId);
       item.name = listing.label;
       item.subtype = listing.itemKey;
       item.quantity = quantity;
@@ -786,7 +786,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
       const recipe = recipes[action.recipe];
       if (itemCount(state.player.inventory, recipe.need) < recipe.amount) return fail(state, `Fabricación detenida: hacen falta ${recipe.amount} unidades de componente compatible (${recipe.need}).`);
       state.player.inventory = consumeByKey(state.player.inventory, recipe.need, recipe.amount);
-      const crafted = generateItem(forkSeed(state.seed, `craft:${action.recipe}:${state.tick}`), recipe.category, env, state.player.level);
+      const crafted = generateItem(forkSeed(state.seed, `craft:${action.recipe}:${state.tick}`), recipe.category, env, state.player.level, location?.biomeId);
       crafted.name = recipe.title;
       crafted.subtype = action.recipe === 'ammo_pack' ? 'municion_recuperada' : action.recipe;
       if (action.recipe === 'ammo_pack') crafted.quantity = 4;
@@ -819,7 +819,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
       if (!item) return fail(state, 'El objeto ya no está disponible para desmontar.');
       if (Object.values(state.player.equipped).includes(item.id)) return fail(state, 'No puedes desmontar una pieza que llevas equipada.');
       state.player.inventory = state.player.inventory.filter((candidate) => candidate.id !== item.id);
-      const material = generateResource(forkSeed(state.seed, `dismantle:${item.id}:${state.tick}`), env, state.player.level);
+      const material = generateResource(forkSeed(state.seed, `dismantle:${item.id}:${state.tick}`), env, state.player.level, location?.biomeId);
       material.quantity = Math.max(1, Math.ceil(item.condition / 40)) + Math.floor(getSkill(state, ['electrónica', 'acceso a sistemas']) / 4);
       state.player.inventory = addItem(state.player.inventory, material);
       return advance(state, `Desmantelamiento · ${item.name}`, `Desarmas la pieza y recuperas ${material.quantity} unidad(es) de ${material.name}.`);
