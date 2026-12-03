@@ -15,6 +15,7 @@ import { loadGame, saveGame, deleteGame, exportGame, importGame } from '../persi
 import { narrateOutcome } from '../narrative/narrator';
 import { getMarketPrice, getPlayerMarketRelationship } from '../world/simulation';
 import { missionIsReady, missionProgress, missionRequired } from '../engine/missions';
+import { isScarAccessible } from '../engine/scars';
 
 const panels: Array<{ id: GameState['selectedPanel']; label: string; icon: LucideIcon }> = [
   { id: 'mundo', label: 'Registro', icon: FileText },
@@ -321,12 +322,12 @@ function ScarsPanel({ state, act }: { state: GameState; act: (action: GameAction
   const activeScar = state.scars.find((scar) => scar.id === state.expedition?.scarId);
   const scars = state.scars;
   return <div className="content-panel scars-panel">
-    <div className="section-intro"><div><div className="eyebrow">LECTURAS UMBRAL // EXTRACCIÓN NO GARANTIZADA</div><h2>Cicatrices conocidas</h2><p>La ventana se acorta con cada acción dentro. El botín no cuenta hasta que cruza contigo.</p></div><ActionButton icon={ScanLine} tone="primary" onClick={() => act({ type: 'scan' })}>Rastrear umbral</ActionButton></div>
+    <div className="section-intro"><div><div className="eyebrow">LECTURAS UMBRAL // EXTRACCIÓN NO GARANTIZADA</div><h2>Cicatrices conocidas</h2><p>Los umbrales no son permanentes: el tiempo puede disiparlos, pero su lectura queda archivada.</p></div><ActionButton icon={ScanLine} tone="primary" onClick={() => act({ type: 'scan' })}>Rastrear umbral</ActionButton></div>
     {state.expedition && activeScar && <section className="expedition-console"><div className="expedition-head"><div><div className="eyebrow"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</div><h3>{activeScar.name}</h3><span className="scar-biome">{activeScar.biomeName ?? activeScar.environment} · {activeScar.dimension}</span></div><Badge tone={activeScar.instability >= 70 ? 'danger' : 'amber'}>{activeScar.instability}% INESTABILIDAD</Badge></div><div className="instability-meter"><span style={{ width: `${activeScar.instability}%` }} /></div><div className="expedition-data"><div><small>VENTANA</small><b>{state.expedition.extractionWindow} acciones</b></div><div><small>HALLAZGOS EN CAMPO</small><b>{state.expedition.collected.length} objetos</b></div><div><small>EVENTOS REGISTRADOS</small><b>{state.expedition.discovered.length}</b></div></div><div className="button-row"><ActionButton icon={Eye} onClick={() => act({ type: 'exploreScar', mode: 'survey' })}>Analizar entorno</ActionButton><ActionButton icon={Backpack} onClick={() => act({ type: 'exploreScar', mode: 'salvage' })}>Recuperar botín</ActionButton><ActionButton icon={Crosshair} onClick={() => act({ type: 'exploreScar', mode: 'hunt' })}>Rastrear fauna</ActionButton><ActionButton icon={Zap} tone="danger" onClick={() => act({ type: 'extract' })}>Extraer ahora</ActionButton></div></section>}
     <div className="scar-list">{scars.map((scar) => {
       const origin = state.locations.find((location) => location.id === scar.originLocationId);
       const species = scar.discovered ? Array.from(new Set(state.creatures.filter((creature) => creature.locationId === scar.id && (creature.discovered || state.knownCreatureIds.includes(creature.id))).map((creature) => creature.species))) : [];
-      return <article className={`scar-card ${scar.collapsed ? 'collapsed' : ''}`} key={scar.id}>
+      return <article className={`scar-card ${!isScarAccessible(scar) ? 'collapsed' : ''}`} key={scar.id}>
         <div className="scar-glyph"><span /><i /></div>
         <div className="scar-main">
           <div className="item-title"><h3>{scar.name}</h3><Badge tone={scar.instability >= 70 ? 'danger' : scar.instability >= 40 ? 'amber' : 'teal'}>{scar.state}</Badge></div>
@@ -334,7 +335,7 @@ function ScarsPanel({ state, act }: { state: GameState; act: (action: GameAction
           <div className="scar-details"><span>Inestabilidad <b>{scar.instability}%</b></span>{scar.discovered ? <><span>Extracción: <b>{scar.extraction}</b></span><span>Ecosistema: {scar.ecosystem}</span><span>Origen: <b>{origin?.discovered ? origin.name : 'sin registro'}</b>{scar.originBiomeName ? ` · ${scar.originBiomeName}` : ''}</span><span>Fauna identificada: <b>{species.length}</b></span></> : <span>Datos del umbral: <b>sin lectura</b></span>}</div>
           <div className="scar-tags">{scar.discovered && <>{scar.resources.slice(0, 3).map((value) => <Badge key={`r-${value}`}>{value}</Badge>)}{scar.technology.slice(0, 2).map((value) => <Badge key={`t-${value}`} tone="amber">{value}</Badge>)}{species.slice(0, 2).map((value) => <Badge key={`c-${value}`}>Fauna: {value}</Badge>)}{scar.hazards.slice(0, 2).map((value) => <Badge key={`h-${value}`} tone="danger">Riesgo: {value}</Badge>)}{scar.apexId && <Badge tone="danger">FIRMA APEX</Badge>}{scar.apexDefeated && <Badge tone="teal">APEX ABATIDA</Badge>}</>}</div>
         </div>
-        <div className="scar-actions">{!scar.collapsed && !state.expedition && <ActionButton icon={ChevronRight} tone="primary" onClick={() => act({ type: 'enterScar', scarId: scar.id })}>Cruzar</ActionButton>}<small>{scar.collapsed ? 'COLAPSADA' : scar.discovered ? 'LECTURA DISPONIBLE' : 'SIN LECTURA'}</small></div>
+        <div className="scar-actions">{isScarAccessible(scar) && !state.expedition && <ActionButton icon={ChevronRight} tone="primary" onClick={() => act({ type: 'enterScar', scarId: scar.id })}>Cruzar</ActionButton>}<small>{scar.state === 'disipada' ? 'DISIPADA · ARCHIVO' : scar.collapsed ? 'COLAPSADA · ARCHIVO' : scar.discovered ? 'LECTURA DISPONIBLE' : 'SIN LECTURA'}</small></div>
       </article>;
     })}{scars.length === 0 && <div className="empty-state"><Hexagon size={26} /><b>Sin umbrales registrados</b><span>Escanea el horizonte desde el territorio actual. La lectura puede ser falsa.</span></div>}</div>
   </div>;
@@ -373,7 +374,7 @@ function RightRail({ state, onPanel, act }: { state: GameState; onPanel: (panel:
   const location = state.locations.find((entry) => entry.id === state.currentLocationId);
   const recentEvents = [...state.events].slice(-4).reverse();
   const contacts = state.npcs.filter((npc) => npc.alive && npc.locationId === state.currentLocationId).slice(0, 4);
-  const nearestScar = state.scars.find((scar) => !scar.collapsed && scar.discovered);
+  const nearestScar = state.scars.find((scar) => isScarAccessible(scar) && scar.discovered);
   return <aside className="right-rail">
     <section className="signal-card panel-card"><div className="signal-head"><div><div className="section-overline">SEÑAL DE UMBRAL</div><b>{nearestScar?.name ?? 'Sin lectura activa'}</b></div><div className={`signal-icon ${nearestScar && nearestScar.instability > 65 ? 'hot' : ''}`}><Radio size={16} /></div></div>{nearestScar ? <><div className="signal-line"><span>INESTABILIDAD</span><b>{nearestScar.instability}%</b></div><div className="mini-meter"><i style={{ width: `${nearestScar.instability}%` }} /></div><span className="signal-sub">{nearestScar.dimension} · {nearestScar.state}</span><button className="text-link" onClick={() => onPanel('cicatrices')}>ABRIR INFORME <ChevronRight size={12} /></button></> : <><p className="signal-empty">No hay lecturas verificadas en tu registro.</p><button className="text-link" onClick={() => act({ type: 'scan' })}>ESCANEAR SECTOR <ChevronRight size={12} /></button></>}</section>
     <section className="right-card panel-card"><div className="section-overline">SECTOR ACTUAL <span>2184</span></div><h3>{location?.name ?? 'Sin coordenadas'}</h3><p>{location?.description ?? 'El registro del sector no está disponible.'}</p><div className="terrain-details"><span><MapPin size={13} />{location?.environment ?? 'desconocido'}</span><span><Activity size={13} />riesgo {location?.danger ?? 0}/10</span></div><button className="sector-link" onClick={() => onPanel('mapa')}>Abrir mapa <ChevronRight size={13} /></button></section>

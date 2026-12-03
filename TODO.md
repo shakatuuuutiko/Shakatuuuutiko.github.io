@@ -49,6 +49,7 @@ Cada resultado conserva cláusulas de aceptación del encargo y del plan aprobad
 - [ ] Las Cicatrices son distintas entre sí y no simples mazmorras con habitaciones repetidas; hay exploración, descubrimiento, recolección y extracción.
 - [x] La inestabilidad puede aumentar y provocar consecuencias reales, especialmente sobre extracción y pérdida de botín.
 - [x] Las entidades Apex son extraordinarias y peligrosas, no enemigos comunes.
+- [x] El paso del tiempo puede disipar autónomamente Cicatrices activas sin una orden manual; los registros disipados permanecen en el historial y no permiten nuevos cruces, las expediciones en curso no quedan varadas por la disipación pasiva y el estado se conserva al guardar y migrar partidas anteriores.
 
 ## 8. Facciones, poblaciones, asentamientos y economía
 - [ ] El mundo genera corporaciones, organizaciones militares, sindicatos criminales, grupos de cazadores, comunidades independientes, organizaciones científicas y grupos dedicados a investigar Cicatrices.

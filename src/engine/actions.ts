@@ -4,6 +4,7 @@ import { generateCreature, generateEncounter, generateFaction, generateItem, gen
 import { advanceWorld, getMarketPrice, getPlayerMarketRelationship } from '../world/simulation';
 import { missionIsReady, recordMissionProgress, recordRecoveredMissionProgress } from './missions';
 import { learnableSkills, SKILL_UNLOCK_COST } from './character';
+import { isScarAccessible } from './scars';
 
 export type GameAction =
   | { type: 'wait' }
@@ -315,7 +316,7 @@ export function resolveCommand(state: GameState, text: string): GameAction {
     return destination.entry ? { type: 'travel', locationId: destination.entry.id } : { type: 'invalidCommand', text };
   }
   if (command.includes('entrar') || command.includes('cruzar') || command.includes('atravesar')) {
-    const discovered = state.scars.filter((entry) => entry.discovered && !entry.collapsed);
+    const discovered = state.scars.filter((entry) => entry.discovered && isScarAccessible(entry));
     const match = findNamed(discovered, (entry) => entry.name);
     if (match.entry) return { type: 'enterScar', scarId: match.entry.id };
     const targetText = command.replace(/\b(entrar|cruzar|atravesar|a|al|la|el|una|un|cicatriz|cicatrices|umbral|portal|portales)\b/g, '').trim();
@@ -468,7 +469,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
     }
     case 'scan': {
       if (state.expedition) return fail(state, 'El lector externo no puede rastrear otro umbral mientras sigues dentro de una Cicatriz. Extrae primero.');
-      const scar = generateScar(forkSeed(state.seed, `scan:${state.tick}`), env, location?.biomeId);
+      const scar = generateScar(forkSeed(state.seed, `scan:${state.tick}`), env, location?.biomeId, state.tick + 1);
       scar.originLocationId = state.currentLocationId;
       const residents = generateEncounter(forkSeed(state.seed, `scan-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId)
         .map((creature) => ({ ...creature, discovered: false }));
@@ -484,7 +485,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
     }
     case 'enterScar': {
       const scar = state.scars.find((candidate) => candidate.id === action.scarId);
-      if (!scar || scar.collapsed || scar.state === 'sellada') return fail(state, 'No hay un umbral accesible con ese registro.');
+      if (!scar || !isScarAccessible(scar)) return fail(state, 'Ese fenómeno ya no conserva un umbral cruzable; su lectura permanece en el registro histórico.');
       if (state.expedition) return fail(state, 'Ya estás dentro de otra Cicatriz; extrae antes de cruzar un segundo umbral.');
       const stealthBonus = Math.min(3, Math.floor(getSkill(state, ['sigilo', 'espionaje']) / 2));
       state.expedition = { scarId: scar.id, turns: 0, collected: [], discovered: [], extractionWindow: Math.max(2, Math.floor((100 - scar.instability) / 15)) + stealthBonus, apexAwakened: Boolean(scar.apexId || scar.apexDefeated) };
@@ -494,7 +495,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
     case 'exploreScar': {
       if (!state.expedition) return fail(state, 'No estás dentro de una Cicatriz. Usa el lector para localizar una y decide si cruzas.');
       const scar = state.scars.find((candidate) => candidate.id === state.expedition?.scarId);
-      if (!scar || scar.collapsed) return fail(state, 'El enlace colapsó; la extracción inmediata es la única opción.');
+      if (!scar || !isScarAccessible(scar)) return fail(state, 'El enlace ya no está activo; la extracción inmediata es la única opción.');
       const huntWeapon = action.mode === 'hunt' ? state.player.inventory.find((item) => item.id === state.player.equipped.arma) : undefined;
       const huntAmmoKey = action.mode === 'hunt' ? weaponAmmoKey(huntWeapon) : undefined;
       if (huntAmmoKey && itemCount(state.player.inventory, huntAmmoKey) < 1) return fail(state, `El arma ${huntWeapon?.name ?? ''} está descargada. Compra o fabrica munición compatible antes de cazar.`);
@@ -596,7 +597,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
       }
       if (scar.instability >= 100) {
         scar.collapsed = true;
-        scar.state = 'colapsando';
+        scar.state = 'sellada';
         specific.push({ id: makeId(state, 'evt-collapse'), tick: state.tick + 1, title: 'Cicatriz colapsada', description: `${scar.name} pierde la ventana estable; todo botín aún no extraído queda en riesgo.`, kind: 'cicatriz' });
       }
       if (!state.expedition.apexAwakened && !scar.apexDefeated && !scar.collapsed && scar.instability >= 70 && rng() > 0.82) {
@@ -629,7 +630,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
       const routePenalty = extractionConditionPenalty(scar.extraction);
       const extractionTarget = Math.max(8, Math.floor(scar.instability * 0.62) + 8 + routePenalty + (expedition.extractionWindow <= 0 ? 15 : 0));
       const roll = rollCheck(state, 'extraction', 'sintonia', ['cicatriz', 'sintonia', 'dimensional'], extractionTarget);
-      const success = roll.success && !scar.collapsed;
+      const success = roll.success && isScarAccessible(scar);
       let narrative: string;
       let actualRecovered: Item[] = [];
       let collapseEvent: WorldEvent | undefined;

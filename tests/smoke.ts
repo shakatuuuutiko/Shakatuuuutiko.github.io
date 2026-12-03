@@ -1,5 +1,6 @@
 import { createCharacter, learnableSkills, SKILL_UNLOCK_COST } from '../src/engine/character';
 import { performAction, resolveCommand } from '../src/engine/actions';
+import { isScarAccessible } from '../src/engine/scars';
 import { createInitialWorld, generateCreature, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
 import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
 import { ANATOMY_PART_CATALOG, ANATOMY_SUBPART_CATALOG } from '../src/generation/catalog-fragments/anatomy';
@@ -18,7 +19,7 @@ function assert(condition: unknown, message: string): asserts condition {
 const seed = 'smoke-2184-773';
 const state = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
 const repeated = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
-assert(state.schemaVersion === 2, 'new saves must use the current schema version');
+assert(state.schemaVersion === 3, 'new saves must use the current schema version');
 const legacy = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
 legacy.schemaVersion = 1;
 const legacyPlayer = legacy.player as Record<string, unknown>;
@@ -35,6 +36,8 @@ assert(legacyScar, 'the legacy fixture must include a Scar');
 delete legacyScar.originLocationId;
 delete legacyScar.residentCreatureIds;
 delete legacyScar.apexDefeated;
+delete legacyScar.createdAtTick;
+delete legacyScar.dissipatedAtTick;
 const legacyMissions = legacy.missions as Array<Record<string, unknown>>;
 const legacyMission = legacyMissions[0];
 assert(legacyMission, 'the legacy fixture must include a mission');
@@ -42,7 +45,7 @@ delete legacyMission.objectiveType;
 delete legacyMission.progress;
 delete legacyMission.required;
 const migrated = migrateGameState(legacy);
-assert(migrated.schemaVersion === 2 && migrated.scars[0]?.residentCreatureIds?.length, 'legacy saves must migrate provenance and Scar residents');
+assert(migrated.schemaVersion === 3 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 0, 'legacy saves must migrate provenance, residents and Scar lifetime metadata');
 assert(migrated.missions[0]?.objectiveType === 'visit' && migrated.player.installedCyberware.length === 0, 'legacy saves must receive compatible defaults');
 const inconsistentCollapseSave = structuredClone(state);
 inconsistentCollapseSave.scars[0]!.instability = 100;
@@ -131,7 +134,7 @@ for (const settlement of oldBiomeSave.settlements) { delete settlement.biomeId; 
 for (const scar of oldBiomeSave.scars) { delete scar.biomeId; delete scar.biomeName; delete scar.originBiomeId; delete scar.originBiomeName; delete scar.originEnvironment; }
 for (const item of [...oldBiomeSave.player.inventory, ...oldBiomeSave.player.installedCyberware]) { delete item.contextBiomeId; delete item.contextBiomeName; }
 for (const npc of oldBiomeSave.npcs) for (const item of npc.inventory) { delete item.contextBiomeId; delete item.contextBiomeName; }
-assert(migrateGameState(oldBiomeSave).schemaVersion === 2, 'legacy saves without new biome and anatomy metadata must remain loadable');
+assert(migrateGameState(oldBiomeSave).schemaVersion === 3, 'legacy saves without new biome and anatomy metadata must remain loadable');
 
 const malformedAnatomySave = structuredClone(state);
 malformedAnatomySave.creatures[0]!.anatomy = [{ id: 'broken-part', name: 'Parte rota', function: 'inválida', quantity: -1, children: [] }];
@@ -293,12 +296,87 @@ assert(scan.state.scars.length === state.scars.length + 1, 'scanning must discov
 const scarId = scan.state.scars[0]?.id;
 assert(scarId, 'the scan must create an accessible Scar');
 assert(scan.state.scars[0]?.originLocationId === state.currentLocationId, 'each discovered Scar must retain its surface origin');
+assert(scan.state.scars[0]?.createdAtTick === scan.state.tick, 'a scanned Scar must begin its autonomous lifetime at discovery time');
 assert(scan.state.scars[0]?.residentCreatureIds?.length, 'each scanned Scar must spawn context-appropriate fauna');
 const scannedScar = scan.state.scars[0];
 const scannedResidents = scan.state.creatures.filter((creature) => creature.locationId === scannedScar?.id);
 assert(scannedScar?.creatures.length && scannedResidents.length > 0 && scannedResidents.every((creature) => creature.environment === scannedScar.environment), 'a generated Scar must store its true internal biome and resident species');
 const scanEvent = scan.events.find((event) => event.title === 'Lectura de Cicatriz');
 assert(scanEvent && scan.state.events.some((event) => event.id === scanEvent.id), 'action-specific discoveries must persist in the world event state');
+
+const makeScarClock = (clockSeed: string) => {
+  const clock = createInitialWorld(clockSeed, createCharacter('Nara Voss', 'Cazador de Cicatrices', clockSeed));
+  const clockScar = clock.scars[0];
+  assert(clockScar, 'autonomous-dissipation fixture needs a generated Scar');
+  clock.scars = [structuredClone(clockScar)];
+  clock.creatures = [];
+  clock.npcs = [];
+  clock.factions = [];
+  clock.settlements = [];
+  clock.events = [];
+  return clock;
+};
+let dissipationClock = makeScarClock('scar-dissipation-seed');
+let repeatedDissipationClock = makeScarClock('scar-dissipation-seed');
+const dissipationScarId = dissipationClock.scars[0]!.id;
+dissipationClock = advanceWorld(dissipationClock).state;
+repeatedDissipationClock = advanceWorld(repeatedDissipationClock).state;
+assert(dissipationClock.scars[0]?.state !== 'disipada', 'a newly generated Scar must receive a short grace period before autonomous dissipation can begin');
+let dissipationSteps = 0;
+while (dissipationClock.scars[0]?.state !== 'disipada' && dissipationSteps < 500) {
+  dissipationClock = advanceWorld(dissipationClock).state;
+  repeatedDissipationClock = advanceWorld(repeatedDissipationClock).state;
+  dissipationSteps += 1;
+}
+const dissipationEvent = dissipationClock.events.find((event) => event.title === 'Disipación de Cicatriz');
+assert(dissipationClock.scars[0]?.state === 'disipada' && dissipationClock.scars[0]?.dissipatedAtTick === dissipationEvent?.tick, 'world-time simulation must autonomously dissipate an unoccupied Scar and timestamp the event');
+assert(repeatedDissipationClock.scars[0]?.state === 'disipada' && repeatedDissipationClock.scars[0]?.dissipatedAtTick === dissipationClock.scars[0]?.dissipatedAtTick, 'identical world seeds and ticks must reproduce the same autonomous dissipation event');
+assert(dissipationClock.scars.length === 1 && dissipationClock.scars[0]?.id === dissipationScarId && !dissipationClock.scars[0]?.collapsed && !isScarAccessible(dissipationClock.scars[0]), 'dissipation must preserve an inaccessible historical Scar record rather than deleting or sealing it');
+const persistedDissipation = migrateGameState(JSON.parse(JSON.stringify(dissipationClock)));
+assert(persistedDissipation.scars[0]?.state === 'disipada' && persistedDissipation.scars[0]?.dissipatedAtTick === dissipationClock.scars[0]?.dissipatedAtTick, 'saving and migrating a dissipated Scar must preserve its historical timestamp');
+const blockedDissipatedEntry = performAction(persistedDissipation, { type: 'enterScar', scarId: dissipationScarId });
+assert(blockedDissipatedEntry.state.tick === persistedDissipation.tick && !blockedDissipatedEntry.state.expedition, 'a dissipated historical record must not allow a new crossing or consume time');
+const blockedDissipatedCommand = resolveCommand(persistedDissipation, `cruzar ${persistedDissipation.scars[0]!.name}`);
+assert(blockedDissipatedCommand.type === 'invalidCommand', 'text commands must not resolve a dissipated historical record as a crossable portal');
+let protectedClock = makeScarClock('scar-expedition-protection-seed');
+const protectedScar = protectedClock.scars[0]!;
+protectedClock.expedition = { scarId: protectedScar.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
+for (let step = 0; step < 100; step += 1) protectedClock = advanceWorld(protectedClock).state;
+assert(isScarAccessible(protectedClock.scars[0]!), 'the active expedition portal must be protected from passive dissipation while the player is inside');
+protectedClock.expedition = undefined;
+let resumedDissipationSteps = 0;
+while (protectedClock.scars[0]?.state !== 'disipada' && resumedDissipationSteps < 500) {
+  protectedClock = advanceWorld(protectedClock).state;
+  resumedDissipationSteps += 1;
+}
+assert(protectedClock.scars[0]?.state === 'disipada', 'passive dissipation must resume after the active expedition ends');
+let terminalClock = makeScarClock('scar-terminal-state-seed');
+const terminalSealedScar = terminalClock.scars[0]!;
+terminalSealedScar.state = 'sellada';
+terminalSealedScar.collapsed = true;
+terminalSealedScar.instability = 100;
+const archivedScar = { ...terminalSealedScar, id: `${terminalSealedScar.id}-archived`, state: 'disipada' as const, collapsed: false, dissipatedAtTick: 0 };
+terminalClock.scars = [terminalSealedScar, archivedScar];
+for (let step = 0; step < 100; step += 1) terminalClock = advanceWorld(terminalClock).state;
+assert(terminalClock.scars[0]?.state === 'sellada' && terminalClock.scars[0]?.collapsed && terminalClock.scars[1]?.state === 'disipada' && terminalClock.scars[1]?.dissipatedAtTick === 0, 'sealed and dissipated terminal Scar states must not be reconsidered by later world ticks');
+const preDissipationSave = structuredClone(state);
+preDissipationSave.schemaVersion = 2;
+for (const scar of preDissipationSave.scars) {
+  const legacyScar = scar as Partial<typeof scar>;
+  delete legacyScar.createdAtTick;
+  delete legacyScar.dissipatedAtTick;
+}
+const migratedV2Save = migrateGameState(preDissipationSave);
+assert(migratedV2Save.schemaVersion === 3 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
+const invalidTemporalSave = structuredClone(state);
+invalidTemporalSave.scars[0]!.createdAtTick = invalidTemporalSave.tick + 1;
+let rejectedFutureScarTick = false;
+try {
+  migrateGameState(invalidTemporalSave);
+} catch {
+  rejectedFutureScarTick = true;
+}
+assert(rejectedFutureScarTick, 'save validation must reject Scar creation timestamps later than the world tick');
 const entered = performAction(scan.state, { type: 'enterScar', scarId });
 assert(entered.state.expedition, 'the player must be able to enter a live Scar');
 const startingInstability = entered.state.scars.find((scar) => scar.id === scarId)?.instability ?? 0;
@@ -620,4 +698,4 @@ assert(migrateGameState(fatalAttack.state).player.health === 0, 'a terminal char
 const afterDeath = performAction(fatalAttack.state, { type: 'wait' });
 assert(afterDeath.state.tick === fatalAttack.state.tick && afterDeath.state.player.health === 0, 'a dead character must not take further world turns or recover');
 
-console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; ecology migration/merging; scout fauna; fact-grounded narration; canon NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing.');
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, deterministic timing, expedition protection and history persistence; ecology migration/merging; scout fauna; fact-grounded narration; canon NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing.');

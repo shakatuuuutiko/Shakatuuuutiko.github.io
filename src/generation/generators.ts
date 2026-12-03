@@ -141,7 +141,7 @@ export function generateCreature(seed: string | number, environment: Environment
   };
 }
 
-export function generateScar(seed: string | number, environment: Environment = 'cicatriz', originBiomeId?: string): Scar {
+export function generateScar(seed: string | number, environment: Environment = 'cicatriz', originBiomeId?: string, createdAtTick = 0): Scar {
   const rng = createRng(seed);
   const template = pick(rng, ALL_SCAR_TEMPLATES);
   const scarEnvironment: Environment = 'cicatriz';
@@ -151,7 +151,7 @@ export function generateScar(seed: string | number, environment: Environment = '
   const state: ScarState = instability > 82 ? 'colapsando' : instability > 60 ? 'volatil' : instability > 35 ? 'latente' : 'estable';
   const details = ENVIRONMENT_DETAILS[scarEnvironment];
   return {
-    id: idFor('scar', seed), seed: asSeed(seed), originEnvironment: environment,
+    id: idFor('scar', seed), seed: asSeed(seed), createdAtTick, originEnvironment: environment,
     ...(originBiome?.environment === environment ? { originBiomeId: originBiome.id, originBiomeName: originBiome.name } : {}), biomeId: biome.id, biomeName: biome.name,
     name: `${pick(rng, ['Cicatriz', 'Fisura', 'Nudo', 'Brecha', 'Herida'])} ${pick(rng, ['K-9', 'de Sal', 'Vitrina', 'Cero', 'Tercera', 'de Retorno', 'Cénit'])}`,
     dimension: template.dimension, environment: scarEnvironment, instability, state, anomaly: `${template.anomaly} ${generateAnomaly(forkSeed(seed, 'anomaly'), scarEnvironment)}`,

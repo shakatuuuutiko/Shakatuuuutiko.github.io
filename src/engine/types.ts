@@ -4,10 +4,10 @@ export type Environment = 'neon' | 'paramo' | 'ruinas' | 'cicatriz' | 'marisma' 
 export type FactionKind = 'corporacion' | 'militar' | 'sindicato' | 'cazadores' | 'comunidad' | 'ciencia' | 'portal';
 export type ItemCategory = 'arma' | 'armadura' | 'ciberware' | 'herramienta' | 'material' | 'dispositivo' | 'reliquia' | 'consumible';
 export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_portales';
-export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada';
+export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada' | 'disipada';
 export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
 export type MissionObjectiveType = 'visit' | 'scan' | 'survey' | 'recover' | 'hunt';
-export const GAME_SCHEMA_VERSION = 2;
+export const GAME_SCHEMA_VERSION = 3;
 
 export interface Attributes {
   fuerza: number;
@@ -213,6 +213,8 @@ export interface MarketListing {
 export interface Scar {
   id: string;
   seed: string;
+  createdAtTick: number;
+  dissipatedAtTick?: number;
   originLocationId?: string;
   originEnvironment?: Environment;
   originBiomeId?: string;

@@ -164,7 +164,15 @@ export function migrateGameState(value: unknown): GameState {
       mission.progress ??= 0;
       mission.required ??= 1;
     }
-    state.schemaVersion = GAME_SCHEMA_VERSION;
+  }
+
+  // v2 → v3: preserve Scar history while adding autonomous lifetime timestamps.
+  if (version < 3) {
+    const migrationTick = Number.isInteger(state.tick) && typeof state.tick === 'number' ? Math.max(0, state.tick) : 0;
+    for (const scar of scars) {
+      scar.createdAtTick ??= migrationTick;
+      if (scar.state === 'disipada') scar.dissipatedAtTick ??= migrationTick;
+    }
   }
 
   for (const scar of scars) {
@@ -305,6 +313,16 @@ export function migrateGameState(value: unknown): GameState {
     optionalBiomeField(scar, 'originBiomeId', `scars[${index}]`, scar.originEnvironment);
     optionalStringField(scar, 'originBiomeName', `scars[${index}]`);
     boundedNumberField(scar, 'instability', `scars[${index}]`, 0, 100);
+    numberField(scar, 'createdAtTick', `scars[${index}]`, 0);
+    if (!Number.isInteger(scar.createdAtTick)) throw new Error(`scars[${index}].createdAtTick debe ser un tick entero.`);
+    if (scar.dissipatedAtTick !== undefined) {
+      numberField(scar, 'dissipatedAtTick', `scars[${index}]`, 0);
+      if (!Number.isInteger(scar.dissipatedAtTick)) throw new Error(`scars[${index}].dissipatedAtTick debe ser un tick entero.`);
+    }
+    if (!['latente', 'estable', 'volatil', 'colapsando', 'sellada', 'disipada'].includes(String(scar.state))) throw new Error(`scars[${index}].state no es compatible.`);
+    if (scar.state === 'disipada' && scar.dissipatedAtTick === undefined) scar.dissipatedAtTick = scar.createdAtTick;
+    if (scar.state !== 'disipada' && scar.dissipatedAtTick !== undefined) throw new Error(`scars[${index}] conserva una fecha de disipación sin estar disipada.`);
+    if (scar.dissipatedAtTick !== undefined && (scar.dissipatedAtTick as number) < (scar.createdAtTick as number)) throw new Error(`scars[${index}] se disipó antes de ser creada.`);
     booleanField(scar, 'discovered', `scars[${index}]`);
     booleanField(scar, 'collapsed', `scars[${index}]`);
     stringArray(scar.creatures, `scars[${index}].creatures`);
@@ -339,6 +357,11 @@ export function migrateGameState(value: unknown): GameState {
   stringArray(state.discoveries, 'discoveries');
   stringArray(state.knownCreatureIds, 'knownCreatureIds');
   for (const key of ['tick', 'day', 'hour'] as const) numberField(state, key, 'state', 0);
+  for (const [index, scar] of scars.entries()) {
+    if ((scar.createdAtTick as number) > (state.tick as number) || (scar.dissipatedAtTick !== undefined && (scar.dissipatedAtTick as number) > (state.tick as number))) {
+      throw new Error(`scars[${index}] contiene un tick futuro respecto de la partida.`);
+    }
+  }
   if (!['mundo', 'inventario', 'mapa', 'bestiario', 'facciones', 'mercado', 'misiones', 'cicatrices', 'progresion'].includes(String(state.selectedPanel))) {
     throw new Error('El panel activo no es compatible con esta versión.');
   }

@@ -5,6 +5,7 @@ import type {
   Location,
   MarketListing,
   Npc,
+  Scar,
   Settlement,
   WorldEvent,
 } from '../engine/types';
@@ -12,9 +13,15 @@ import { createRng, forkSeed } from '../engine/random';
 import { generateItem } from '../generation/generators';
 import { getCreatureArchetypes } from '../generation/catalogs';
 import { canonicalEconomyKey } from '../generation/datasets';
+import { isScarAccessible } from '../engine/scars';
 
 const MAX_EVENT_HISTORY = 100;
 const MAX_MARKET_VALUE = 1_000_000;
+const SCAR_DISSIPATION_GRACE_TICKS = 2;
+const SCAR_DISSIPATION_BASE_CHANCE = 0.025;
+const SCAR_DISSIPATION_INSTABILITY_FACTOR = 0.055;
+const SCAR_DISSIPATION_AGE_FACTOR = 0.0012;
+const SCAR_DISSIPATION_MAX_CHANCE = 0.22;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min));
@@ -50,6 +57,36 @@ function emitEvent(
     ...(locationId ? { locationId } : {}),
   };
   events.push(event);
+}
+
+function advanceScars(
+  scars: readonly Scar[],
+  seed: string,
+  tick: number,
+  expeditionScarId: string | undefined,
+  events: WorldEvent[],
+): Scar[] {
+  return scars.map((scar) => {
+    if (!isScarAccessible(scar) || scar.id === expeditionScarId) return scar;
+    const age = Math.max(0, tick - scar.createdAtTick);
+    if (age < SCAR_DISSIPATION_GRACE_TICKS) return scar;
+    const instabilityPressure = clamp(scar.instability, 0, 100) / 100;
+    const chanceThisTick = Math.min(
+      SCAR_DISSIPATION_MAX_CHANCE,
+      SCAR_DISSIPATION_BASE_CHANCE + instabilityPressure * SCAR_DISSIPATION_INSTABILITY_FACTOR + age * SCAR_DISSIPATION_AGE_FACTOR,
+    );
+    const rng = createRng(forkSeed(seed, `scar-dissipation:${scar.id}:${tick}`));
+    if (!chance(rng, chanceThisTick)) return scar;
+    emitEvent(
+      events,
+      tick,
+      'cicatriz',
+      'Disipación de Cicatriz',
+      `${scar.name} pierde su vínculo con el territorio y deja de ser cruzable. La lectura y sus consecuencias quedan en el registro.`,
+      scar.originLocationId,
+    );
+    return { ...scar, state: 'disipada', dissipatedAtTick: tick };
+  });
 }
 
 function priceRisk(location: Location): number {
@@ -258,12 +295,13 @@ function advanceCreatures(
 ): Creature[] {
   type Habitat = { id: string; name: string; environment: Creature['environment']; biomeId?: string; biomeName?: string; danger: number; connections: string[] };
   const byId = new Map(locations.map((location) => [location.id, location]));
+  const closedScarIds = new Set(scars.filter((scar) => !isScarAccessible(scar)).map((scar) => scar.id));
   const habitats = new Map<string, Habitat>(locations.map((location) => [location.id, {
     id: location.id, name: location.name, environment: location.environment, biomeId: location.biomeId,
     biomeName: location.biomeName, danger: location.danger, connections: [...location.connections],
   }]));
   for (const scar of scars) {
-    if (scar.collapsed || scar.state === 'sellada') continue;
+    if (!isScarAccessible(scar)) continue;
     const connections = scar.originLocationId && habitats.has(scar.originLocationId) ? [scar.originLocationId] : [];
     habitats.set(scar.id, {
       id: scar.id, name: scar.name, environment: scar.environment, biomeId: scar.biomeId,
@@ -274,6 +312,7 @@ function advanceCreatures(
   }
   const next = creatures.map((creature) => {
     const population = Math.max(0, creature.population);
+    if (closedScarIds.has(creature.locationId)) return { ...creature, preySpecies: [...(creature.preySpecies ?? [])] };
     const habitat = habitats.get(creature.locationId);
     const habitatFit = habitat?.environment === creature.environment
       && (!habitat.biomeId || !creature.biomeId || habitat.biomeId === creature.biomeId);
@@ -286,7 +325,7 @@ function advanceCreatures(
   // Local food webs are tied to co-located, compatible species instead of a fixed encounter list.
   for (let predatorIndex = 0; predatorIndex < next.length; predatorIndex += 1) {
     const predator = next[predatorIndex];
-    if (!predator || (predator.foodChain !== 'depredador' && predator.foodChain !== 'apex') || predator.population <= 0 || !chance(rng, 0.08)) continue;
+    if (!predator || !habitats.has(predator.locationId) || (predator.foodChain !== 'depredador' && predator.foodChain !== 'apex') || predator.population <= 0 || !chance(rng, 0.08)) continue;
     const preferred = new Set(predator.preySpecies ?? []);
     const preyIndex = next.findIndex((candidate, index) => index !== predatorIndex
       && candidate.locationId === predator.locationId
@@ -440,7 +479,8 @@ export function advanceWorld(state: GameState): { state: GameState; events: Worl
   const events: WorldEvent[] = [];
   let factions = advanceFactions(state.factions, tick, rng, events);
   const settlements = advanceSettlements(state.settlements, state.locations, tick, rng, events);
-  const creatures = advanceCreatures(state.creatures, state.locations, state.scars, tick, rng, events);
+  const scars = advanceScars(state.scars, state.seed, tick, state.expedition?.scarId, events);
+  const creatures = advanceCreatures(state.creatures, state.locations, scars, tick, rng, events);
   const npcs = advanceNpcMarkets(state.npcs, settlements, state.locations, tick, rng, events);
   factions = advanceFactionMarkets(factions, settlements, tick, rng, events);
 
@@ -454,6 +494,7 @@ export function advanceWorld(state: GameState): { state: GameState; events: Worl
     hour,
     factions,
     settlements,
+    scars,
     creatures,
     npcs,
     events: [...state.events, ...events].slice(-MAX_EVENT_HISTORY),
