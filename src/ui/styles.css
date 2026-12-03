@@ -583,7 +583,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   .creation-copy h1 { font-size: clamp(54px, 8vw, 82px); }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 760px) {
   .creation-header { height: 70px; padding: 0 18px; }
   .creation-header .brand-lockup b { font-size: 18px; }
   .creation-header .brand-lockup img { width: 32px; height: 32px; }
@@ -687,6 +687,53 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
   .settings-modal { padding: 17px; }
   .settings-bottom { align-items: start; }
   .last-roll { padding: 7px; }
+}
+
+@media (max-width: 900px) and (min-width: 761px) {
+  .topbar { gap: clamp(7px, 1.3vw, 14px); padding-right: clamp(12px, 2vw, 20px); padding-left: clamp(12px, 2vw, 20px); }
+  .brand-lockup.compact { min-width: 160px; }
+  .top-location { min-width: 0; flex: 1; }
+  .top-location b { max-width: clamp(120px, 20vw, 220px); }
+  .top-status { gap: clamp(8px, 1.5vw, 16px); }
+  .top-region, .save-status { display: none; }
+  .creation-footer { gap: 14px; padding-right: 24px; padding-left: 24px; letter-spacing: .08em; }
+  .creation-footer span { font-size: 10px; }
+  .creation-footer span:nth-child(2) { display: none; }
+}
+
+@media (max-width: 760px) {
+  .game-shell { padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  .topbar { height: 60px; }
+  .game-layout, .main-column { min-height: calc(100dvh - 124px); }
+  .main-column, .main-panel, .content-panel, .game-layout { min-width: 0; }
+  .mobile-bottom-nav { height: auto; min-height: calc(64px + env(safe-area-inset-bottom, 0px)); padding: 4px 4px max(4px, env(safe-area-inset-bottom, 0px)); }
+  .mobile-bottom-nav button { min-height: 48px; scroll-snap-align: start; }
+  .mobile-bottom-nav { scroll-snap-type: x proximity; }
+  .command-dock { bottom: calc(63px + env(safe-area-inset-bottom, 0px)); }
+  .command-dock input { min-height: 40px; }
+  .command-dock form button, .topbar .top-icon { min-height: 40px; height: 40px; }
+  .topbar .top-icon { width: 40px; flex-basis: 40px; }
+  .quick-actions button, .action-button, .secondary-button, .buy-button, .sell-row button, .target-button { min-height: 40px; }
+  .quick-actions { gap: 7px; }
+  .market-row { grid-template-columns: minmax(0, 1fr) 30px 50px 64px; }
+  .market-row.market-head { grid-template-columns: minmax(0, 1fr) 30px 50px 64px; }
+  .settings-modal { max-height: calc(100dvh - 24px); }
+  .toast-message { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
+}
+
+@media (max-width: 420px) {
+  .creation-content { padding-top: 24px; }
+  .creation-copy > p { display: -webkit-box; overflow: hidden; margin: 12px 0 14px; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .opening-note { display: none; }
+  .topbar { padding-right: 7px; padding-left: 9px; gap: 7px; }
+  .brand-lockup.compact div, .top-location .location-mark, .top-location small, .time-status svg { display: none; }
+  .top-location { gap: 3px; }
+  .top-location b { max-width: clamp(84px, 32vw, 130px); font-size: 12px; }
+  .time-status { font-size: 10px; letter-spacing: 0; white-space: nowrap; }
+  .top-status { gap: 0; }
+  .main-column { padding-right: 10px; padding-left: 10px; }
+  .market-row, .market-row.market-head { grid-template-columns: minmax(0, 1fr) 25px 46px 58px; gap: 3px; padding-right: 4px; padding-left: 4px; }
+  .market-row:not(.market-head) { padding-bottom: 31px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
