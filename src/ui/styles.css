@@ -723,7 +723,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 
 @media (max-width: 420px) {
   .creation-content { padding-top: 24px; }
-  .creation-copy > p { display: -webkit-box; overflow: hidden; margin: 12px 0 14px; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  .creation-copy > p { margin: 12px 0 14px; font-size: 11px; line-height: 1.7; }
   .opening-note { display: none; }
   .topbar { padding-right: 7px; padding-left: 9px; gap: 7px; }
   .brand-lockup.compact div, .top-location .location-mark, .top-location small, .time-status svg { display: none; }
