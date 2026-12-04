@@ -372,15 +372,30 @@ for (const scar of preDissipationSave.scars) {
 }
 const migratedV2Save = migrateGameState(preDissipationSave);
 assert(migratedV2Save.schemaVersion === 3 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
-const invalidTemporalSave = structuredClone(state);
-invalidTemporalSave.scars[0]!.createdAtTick = invalidTemporalSave.tick + 1;
-let rejectedFutureScarTick = false;
-try {
-  migrateGameState(invalidTemporalSave);
-} catch {
-  rejectedFutureScarTick = true;
+const malformedScarTimestampCases: Array<[string, (scar: typeof state.scars[number]) => void]> = [
+  ['missing creation tick', (scar) => { delete (scar as Partial<typeof scar>).createdAtTick; }],
+  ['non-numeric creation tick', (scar) => { (scar as unknown as Record<string, unknown>).createdAtTick = 'inicio'; }],
+  ['fractional creation tick', (scar) => { scar.createdAtTick = 1.5; }],
+  ['negative creation tick', (scar) => { scar.createdAtTick = -1; }],
+  ['creation tick in the future', (scar) => { scar.createdAtTick = state.tick + 1; }],
+  ['fractional dissipation tick', (scar) => { scar.state = 'disipada'; scar.dissipatedAtTick = 0.5; }],
+  ['non-numeric dissipation tick', (scar) => { scar.state = 'disipada'; (scar as unknown as Record<string, unknown>).dissipatedAtTick = 'ayer'; }],
+  ['negative dissipation tick', (scar) => { scar.state = 'disipada'; scar.dissipatedAtTick = -1; }],
+  ['dissipation before creation', (scar) => { scar.state = 'disipada'; scar.createdAtTick = 1; scar.dissipatedAtTick = 0; }],
+  ['dissipation tick in the future', (scar) => { scar.state = 'disipada'; scar.dissipatedAtTick = state.tick + 1; }],
+  ['dissipation timestamp on an active Scar', (scar) => { scar.dissipatedAtTick = 0; }],
+];
+for (const [label, corruptTimestamp] of malformedScarTimestampCases) {
+  const invalidTemporalSave = structuredClone(state);
+  corruptTimestamp(invalidTemporalSave.scars[0]!);
+  let rejected = false;
+  try {
+    migrateGameState(invalidTemporalSave);
+  } catch {
+    rejected = true;
+  }
+  assert(rejected, `save validation must reject malformed Scar timestamp case: ${label}`);
 }
-assert(rejectedFutureScarTick, 'save validation must reject Scar creation timestamps later than the world tick');
 const entered = performAction(scan.state, { type: 'enterScar', scarId });
 assert(entered.state.expedition, 'the player must be able to enter a live Scar');
 const startingInstability = entered.state.scars.find((scar) => scar.id === scarId)?.instability ?? 0;
