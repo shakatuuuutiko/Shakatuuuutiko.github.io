@@ -83,6 +83,7 @@ Cada resultado conserva cláusulas de aceptación del encargo y del plan aprobad
 - [x] Aplicación web modular con motor separado de la interfaz, ejecutable localmente y preparada para despliegue web posterior.
 - [x] Usar React, TypeScript, Node.js y persistencia de datos según corresponda; usar C++ para generación solo si aporta ventajas reales; no mezclar tecnologías innecesariamente.
 - [x] Evitar dependencias de pago obligatorias.
+- [ ] El sitio público `Shakatuuuutiko.github.io` compila la aplicación Vite y publica el artefacto de producción `dist/` con una ruta base coherente con el dominio raíz; nunca sirve `/src/main.tsx` como módulo de producción.
 
 ## 14. Construcción y entrega jugable
 - [x] La entrega es código y un videojuego web funcional llamado **Cazadores de Cicatrices**, que puede abrirse y jugarse en navegador; no solo un documento de diseño ni una demostración visual.
