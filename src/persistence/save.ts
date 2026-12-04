@@ -1,5 +1,5 @@
 import { GAME_SCHEMA_VERSION, type GameState } from '../engine/types';
-import { getBiomeById } from '../generation/catalogs';
+import { getBiomeEnvironmentById } from '../generation/biome-index';
 
 const DB_NAME = 'cazadores-cicatrices';
 const DB_VERSION = 2;
@@ -63,10 +63,10 @@ function optionalStringField(value: Record<string, unknown>, key: string, path: 
 function optionalBiomeField(value: Record<string, unknown>, key: string, path: string, environment?: unknown): void {
   if (value[key] === undefined) return;
   optionalStringField(value, key, path);
-  const biome = getBiomeById(value[key] as string);
-  if (!biome) throw new Error(`El bioma ${String(value[key])} de ${path}.${key} no existe en el catálogo.`);
-  if (environment !== undefined && biome.environment !== environment) {
-    throw new Error(`El bioma ${biome.name} de ${path}.${key} no corresponde al entorno ${String(environment)}.`);
+  const biomeEnvironment = getBiomeEnvironmentById(value[key] as string);
+  if (!biomeEnvironment) throw new Error(`El bioma ${String(value[key])} de ${path}.${key} no existe en el catálogo.`);
+  if (environment !== undefined && biomeEnvironment !== environment) {
+    throw new Error(`El bioma ${String(value[key])} de ${path}.${key} no corresponde al entorno ${String(environment)}.`);
   }
 }
 

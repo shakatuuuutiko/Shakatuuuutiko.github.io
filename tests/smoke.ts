@@ -3,6 +3,7 @@ import { performAction, resolveCommand } from '../src/engine/actions';
 import { isScarAccessible } from '../src/engine/scars';
 import { createInitialWorld, generateCreature, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
 import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
+import { getBiomeEnvironmentById, getBiomeIndexIds } from '../src/generation/biome-index';
 import { ANATOMY_PART_CATALOG, ANATOMY_SUBPART_CATALOG } from '../src/generation/catalog-fragments/anatomy';
 import { ITEM_COMPONENT_CATALOG, MATERIAL_CATALOG } from '../src/generation/catalog-fragments/items';
 import { LOCATION_VARIANTS, MISSION_CONTRACTS, NPC_BEHAVIOR_CATALOG, NPC_ROLE_CATALOG, NPC_TRAIT_CATALOG, WORLD_EVENT_CATALOG } from '../src/generation/catalog-fragments/worldContent';
@@ -111,6 +112,10 @@ const catalogRecords = [
 const catalogIds = catalogRecords.flatMap((entry) => typeof entry.id === 'string' ? [entry.id] : []);
 assert(catalogIds.length > 2000 && new Set(catalogIds).size === catalogIds.length, 'all present procedural catalog record IDs must be unique');
 assert(new Set(BIOME_CATALOG.map((biome) => biome.id)).size === BIOME_CATALOG.length, 'biome catalog IDs must be unique');
+const catalogBiomeIds = new Set(BIOME_CATALOG.map((biome) => biome.id));
+const indexedBiomeIds = [...getBiomeIndexIds()];
+assert(indexedBiomeIds.length === catalogBiomeIds.size && indexedBiomeIds.every((id) => catalogBiomeIds.has(id)), 'the lightweight save-validation index must contain exactly the current biome IDs');
+assert(BIOME_CATALOG.every((biome) => getBiomeEnvironmentById(biome.id) === biome.environment), 'the lightweight save-validation index must map every biome to its current environment');
 const dimensionalParents = ['neon', 'paramo', 'marisma', 'ruinas', 'orbital', 'subterraneo'] as const;
 for (const parentEnvironment of dimensionalParents) {
   const profile = getScarBiome(`scar-parent:${parentEnvironment}`, parentEnvironment);

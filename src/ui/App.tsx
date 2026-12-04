@@ -8,12 +8,10 @@ import {
 } from 'lucide-react';
 import type { ActionOutcome, GameState, Item } from '../engine/types';
 import type { GameAction } from '../engine/actions';
-import { performAction } from '../engine/actions';
 import { createCharacter, learnableSkills, professions, SKILL_UNLOCK_COST } from '../engine/character';
-import { createInitialWorld } from '../generation/generators';
 import { loadGame, saveGame, deleteGame, exportGame, importGame } from '../persistence/save';
 import { narrateOutcome } from '../narrative/narrator';
-import { getMarketPrice, getPlayerMarketRelationship } from '../world/simulation';
+import { getMarketPrice, getPlayerMarketRelationship } from '../engine/market';
 import { missionIsReady, missionProgress, missionRequired } from '../engine/missions';
 import { isScarAccessible } from '../engine/scars';
 
@@ -68,11 +66,12 @@ function ActionButton({ children, onClick, icon: Icon, tone = '', disabled = fal
   </button>;
 }
 
-function CreationScreen({ onCreate, onImport, savedExists, error }: {
+function CreationScreen({ onCreate, onImport, savedExists, error, creating }: {
   onCreate: (name: string, profession: string, seed: string) => void;
   onImport: () => void;
   savedExists: boolean;
   error: string;
+  creating: boolean;
 }) {
   const [name, setName] = useState('');
   const [profession, setProfession] = useState('Cazador de Cicatrices');
@@ -99,19 +98,19 @@ function CreationScreen({ onCreate, onImport, savedExists, error }: {
         <div className="card-kicker">NUEVO REGISTRO <span>01 / 04</span></div>
         <h2>Identificación de campo</h2>
         <label className="field-label" htmlFor="pc-name">Nombre o alias</label>
-        <input id="pc-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={28} placeholder="Ej. Vanta" autoComplete="off" />
+        <input id="pc-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={28} placeholder="Ej. Vanta" autoComplete="off" disabled={creating} />
         <label className="field-label" htmlFor="pc-profession">Punto de partida <small>El oficio define tus primeras aptitudes.</small></label>
-        <select id="pc-profession" value={profession} onChange={(event) => setProfession(event.target.value)}>
+        <select id="pc-profession" value={profession} onChange={(event) => setProfession(event.target.value)} disabled={creating}>
           {professions.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
         </select>
         <label className="field-label seed-label" htmlFor="world-seed">Semilla del mundo <small>Guárdala para reproducir esta generación.</small></label>
-        <div className="seed-field"><input id="world-seed" value={seed} onChange={(event) => setSeed(event.target.value)} maxLength={36} /><button title="Crear una semilla nueva" onClick={() => setSeed(freshSeed())}><Activity size={15} /></button></div>
+        <div className="seed-field"><input id="world-seed" value={seed} onChange={(event) => setSeed(event.target.value)} maxLength={36} disabled={creating} /><button title="Crear una semilla nueva" onClick={() => setSeed(freshSeed())} disabled={creating}><Activity size={15} /></button></div>
         {error && <p className="inline-error">{error}</p>}
-        <button className="primary-cta" onClick={() => onCreate(name, profession, seed)} disabled={!seed.trim()}>
-          INICIAR PARTIDA <ChevronRight size={17} />
+        <button className="primary-cta" onClick={() => onCreate(name, profession, seed)} disabled={!seed.trim() || creating}>
+          {creating ? 'GENERANDO MUNDO…' : 'INICIAR PARTIDA'} {creating ? <Activity size={17} className="spin" /> : <ChevronRight size={17} />}
         </button>
         {savedExists && <div className="saved-hint"><Shield size={14} /> Se detectó una partida guardada en este navegador.</div>}
-        <button className="secondary-button create-import" onClick={onImport}><Upload size={14} /> Importar respaldo JSON</button>
+        <button className="secondary-button create-import" onClick={onImport} disabled={creating}><Upload size={14} /> Importar respaldo JSON</button>
         <div className="local-save-note"><span className="save-led" /> Guardado automático local · IndexedDB</div>
       </section>
     </main>
@@ -440,10 +439,12 @@ function PanelView({ state, act }: { state: GameState; act: (action: GameAction)
 export function App() {
   const [game, setGame] = useState<GameState | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const creationLockRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [toast, setToast] = useState('');
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [saveState, setSaveState] = useState<'loading' | 'saved' | 'saving' | 'error'>('loading');
   const [savedExists, setSavedExists] = useState(false);
@@ -488,9 +489,13 @@ export function App() {
     setGame((current) => current ? { ...current, selectedPanel } : current);
   }, []);
 
-  const createNew = useCallback((name: string, profession: string, seed: string) => {
+  const createNew = useCallback(async (name: string, profession: string, seed: string) => {
+    if (creationLockRef.current) return;
+    creationLockRef.current = true;
+    setCreating(true);
     try {
       const character = createCharacter(name, profession, seed.trim());
+      const { createInitialWorld } = await import('../generation/generators');
       const created = createInitialWorld(seed.trim(), character);
       if (!created.journal.length) created.journal = [{ id: 'opening', tick: 0, timeLabel: `Día ${created.day} · ${String(created.hour).padStart(2, '0')}:00`, kind: 'narracion', text: `${created.player.name} revisa el cierre del equipo en ${created.locations.find((entry) => entry.id === created.currentLocationId)?.name ?? 'el refugio'}. Una lectura de Cicatriz llega con dos coordenadas incompletas.`, tags: ['Inicio de partida'] }];
       setGame(created);
@@ -498,6 +503,9 @@ export function App() {
       setToast('Partida iniciada. El mundo guardará cada cambio localmente.');
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : 'No se pudo crear el mundo.');
+    } finally {
+      creationLockRef.current = false;
+      setCreating(false);
     }
   }, []);
 
@@ -505,6 +513,7 @@ export function App() {
     if (!game || busy || game.player.health <= 0) return;
     setBusy(true);
     try {
+      const { performAction } = await import('../engine/actions');
       const outcome = performAction(game, action);
       setLastRoll(outcome.roll);
       let next = outcome.state;
@@ -546,7 +555,7 @@ export function App() {
   const openBackupPicker = () => backupInputRef.current?.click();
 
   if (loading) return <div className="boot-screen"><div className="boot-symbol"><img src="/scar-mark.svg" alt="" /></div><span>RECUPERANDO ESTADO LOCAL</span><div className="boot-line"><i /></div></div>;
-  if (!game) return <>{backupPicker}<CreationScreen onCreate={createNew} onImport={openBackupPicker} savedExists={savedExists} error={loadError} /></>;
+  if (!game) return <>{backupPicker}<CreationScreen onCreate={createNew} onImport={openBackupPicker} savedExists={savedExists} error={loadError} creating={creating} /></>;
   if (game.player.health <= 0) return <>{backupPicker}<div className="death-screen"><img src="/scar-mark.svg" alt="" /><div className="eyebrow">SEÑAL BIOMÉTRICA // SIN RESPUESTA</div><h1>El umbral<br /><em>cobró su precio.</em></h1><p>{game.player.name} llegó a integridad cero. La última acción y el registro de muerte quedaron guardados localmente.</p><div className="death-actions"><ActionButton icon={Download} onClick={() => exportGame(game)}>Exportar registro</ActionButton><ActionButton icon={Upload} onClick={openBackupPicker}>Importar respaldo</ActionButton><ActionButton icon={Plus} tone="primary" onClick={newGame}>Iniciar otra partida</ActionButton></div></div></>;
 
   return <div className="game-shell">
