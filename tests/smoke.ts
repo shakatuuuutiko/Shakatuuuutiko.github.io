@@ -7,7 +7,7 @@ import { ANATOMY_PART_CATALOG, ANATOMY_SUBPART_CATALOG } from '../src/generation
 import { ITEM_COMPONENT_CATALOG, MATERIAL_CATALOG } from '../src/generation/catalog-fragments/items';
 import { LOCATION_VARIANTS, MISSION_CONTRACTS, NPC_BEHAVIOR_CATALOG, NPC_ROLE_CATALOG, NPC_TRAIT_CATALOG, WORLD_EVENT_CATALOG } from '../src/generation/catalog-fragments/worldContent';
 import { ANOMALY_CATALOG, DIMENSIONAL_SCAR_TEMPLATES, FACTION_PROFILE_CATALOG } from '../src/generation/catalog-fragments/scarsAndFactions';
-import { advanceWorld, getMarketPrice, getPlayerMarketRelationship } from '../src/world/simulation';
+import { advanceWorld, calculateScarDissipationChance, getMarketPrice, getPlayerMarketRelationship } from '../src/world/simulation';
 import { canonicalEconomyKey } from '../src/generation/datasets';
 import { isGroundedNarrativeExcerpt, isSafeNarrativeFlavor } from '../src/narrative/lmstudio';
 import { migrateGameState } from '../src/persistence/save';
@@ -316,6 +316,10 @@ const makeScarClock = (clockSeed: string) => {
   clock.events = [];
   return clock;
 };
+assert(calculateScarDissipationChance(100, 1) === 0, 'the dissipation grace period must suppress passive risk for the first tick');
+assert(calculateScarDissipationChance(10, 40) > calculateScarDissipationChance(10, 10), 'dissipation risk must increase with Scar age when instability is held constant');
+assert(calculateScarDissipationChance(90, 20) > calculateScarDissipationChance(10, 20), 'dissipation risk must increase with instability when age is held constant');
+assert(calculateScarDissipationChance(100, 10000) === 0.22, 'dissipation risk must remain bounded by its configured maximum');
 let dissipationClock = makeScarClock('scar-dissipation-seed');
 let repeatedDissipationClock = makeScarClock('scar-dissipation-seed');
 const dissipationScarId = dissipationClock.scars[0]!.id;
@@ -698,4 +702,4 @@ assert(migrateGameState(fatalAttack.state).player.health === 0, 'a terminal char
 const afterDeath = performAction(fatalAttack.state, { type: 'wait' });
 assert(afterDeath.state.tick === fatalAttack.state.tick && afterDeath.state.player.health === 0, 'a dead character must not take further world turns or recover');
 
-console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, deterministic timing, expedition protection and history persistence; ecology migration/merging; scout fauna; fact-grounded narration; canon NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing.');
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; scout fauna; fact-grounded narration; canon NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing.');

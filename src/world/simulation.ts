@@ -23,6 +23,16 @@ const SCAR_DISSIPATION_INSTABILITY_FACTOR = 0.055;
 const SCAR_DISSIPATION_AGE_FACTOR = 0.0012;
 const SCAR_DISSIPATION_MAX_CHANCE = 0.22;
 
+export function calculateScarDissipationChance(instability: number, ageTicks: number): number {
+  const age = Math.max(0, Math.floor(Number.isFinite(ageTicks) ? ageTicks : 0));
+  if (age < SCAR_DISSIPATION_GRACE_TICKS) return 0;
+  const instabilityPressure = clamp(instability, 0, 100) / 100;
+  return Math.min(
+    SCAR_DISSIPATION_MAX_CHANCE,
+    SCAR_DISSIPATION_BASE_CHANCE + instabilityPressure * SCAR_DISSIPATION_INSTABILITY_FACTOR + age * SCAR_DISSIPATION_AGE_FACTOR,
+  );
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Number.isFinite(value) ? value : min));
 }
@@ -69,12 +79,8 @@ function advanceScars(
   return scars.map((scar) => {
     if (!isScarAccessible(scar) || scar.id === expeditionScarId) return scar;
     const age = Math.max(0, tick - scar.createdAtTick);
-    if (age < SCAR_DISSIPATION_GRACE_TICKS) return scar;
-    const instabilityPressure = clamp(scar.instability, 0, 100) / 100;
-    const chanceThisTick = Math.min(
-      SCAR_DISSIPATION_MAX_CHANCE,
-      SCAR_DISSIPATION_BASE_CHANCE + instabilityPressure * SCAR_DISSIPATION_INSTABILITY_FACTOR + age * SCAR_DISSIPATION_AGE_FACTOR,
-    );
+    const chanceThisTick = calculateScarDissipationChance(scar.instability, age);
+    if (chanceThisTick <= 0) return scar;
     const rng = createRng(forkSeed(seed, `scar-dissipation:${scar.id}:${tick}`));
     if (!chance(rng, chanceThisTick)) return scar;
     emitEvent(
