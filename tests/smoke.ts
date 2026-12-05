@@ -1,5 +1,7 @@
 import { createCharacter, learnableSkills, SKILL_UNLOCK_COST } from '../src/engine/character';
 import { performAction, resolveCommand } from '../src/engine/actions';
+import type { FieldActionPorts } from '../src/engine/fieldActionPorts';
+import { performGameAction, productionFieldActionPorts } from '../src/application/actions';
 import { isScarAccessible } from '../src/engine/scars';
 import { createInitialWorld, generateCreature, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
 import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
@@ -200,12 +202,38 @@ for (let attempt = 0; attempt < 24 && !scoutedFaunaContextVerified; attempt += 1
   scoutFixture.creatures.forEach((creature) => { creature.migrationTendency = 0; });
   const oldLocationIds = new Set(scoutFixture.locations.map((entry) => entry.id));
   const oldCreatureIds = new Set(scoutFixture.creatures.map((entry) => entry.id));
-  const scouted = performAction(scoutFixture, { type: 'scout' }).state;
+  const scouted = performGameAction(scoutFixture, { type: 'scout' }).state;
   const newLocation = scouted.locations.find((entry) => !oldLocationIds.has(entry.id));
   const resident = newLocation && scouted.creatures.find((creature) => !oldCreatureIds.has(creature.id) && creature.locationId === newLocation.id);
   scoutedFaunaContextVerified = Boolean(newLocation && resident && resident.biomeId === newLocation.biomeId);
 }
 assert(scoutedFaunaContextVerified, 'frontier scouting must generate its resident fauna with the newly generated location biome');
+
+const fieldPortCalls = { location: 0, scar: 0, encounter: 0, advance: 0 };
+const observedFieldPorts: FieldActionPorts = {
+  ...productionFieldActionPorts,
+  generateLocation: (...args) => { fieldPortCalls.location += 1; return productionFieldActionPorts.generateLocation(...args); },
+  generateScar: (...args) => { fieldPortCalls.scar += 1; return productionFieldActionPorts.generateScar(...args); },
+  generateEncounter: (...args) => { fieldPortCalls.encounter += 1; return productionFieldActionPorts.generateEncounter(...args); },
+  advanceWorld: (nextState) => { fieldPortCalls.advance += 1; return advanceWorld(nextState); },
+};
+const reproducibleScoutA = performGameAction(structuredClone(state), { type: 'scout' });
+const reproducibleScoutB = performGameAction(structuredClone(state), { type: 'scout' });
+assert(JSON.stringify(reproducibleScoutA.state) === JSON.stringify(reproducibleScoutB.state), 'scouting with the same world seed and tick must reproduce the same state');
+fieldPortCalls.location = 0;
+fieldPortCalls.advance = 0;
+const observedScout = performGameAction(structuredClone(state), { type: 'scout' }, observedFieldPorts);
+assert(observedScout.state.tick === state.tick + 1 && fieldPortCalls.location === 1 && fieldPortCalls.advance === 1, 'a valid scout must call its location generator once and advance the world exactly once');
+const blockedFieldState = structuredClone(state);
+blockedFieldState.expedition = { scarId: blockedFieldState.scars[0]!.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
+fieldPortCalls.location = 0;
+fieldPortCalls.scar = 0;
+fieldPortCalls.encounter = 0;
+fieldPortCalls.advance = 0;
+const blockedScout = performGameAction(blockedFieldState, { type: 'scout' }, observedFieldPorts);
+const blockedScan = performGameAction(blockedFieldState, { type: 'scan' }, observedFieldPorts);
+assert(blockedScout.state.tick === blockedFieldState.tick && blockedScan.state.tick === blockedFieldState.tick, 'blocked field actions must not consume a tick');
+assert(fieldPortCalls.location === 0 && fieldPortCalls.scar === 0 && fieldPortCalls.encounter === 0 && fieldPortCalls.advance === 0, 'blocked field actions must not call generation or world-advance ports');
 
 const sourceLocation = structuredClone(state.locations[0]!);
 const destinationLocation = structuredClone(state.locations[1]!);
@@ -317,8 +345,24 @@ const wait = performAction(state, { type: 'wait' });
 assert(wait.state.tick === initialTick + 1, 'a valid action must advance the world');
 const forage = performAction(state, { type: 'forage' });
 assert(forage.state.tick === initialTick + 1, 'foraging must advance the world');
-const scan = performAction(state, { type: 'scan' });
+const scanA = performGameAction(structuredClone(state), { type: 'scan' });
+const scanB = performGameAction(structuredClone(state), { type: 'scan' });
+assert(JSON.stringify(scanA.state) === JSON.stringify(scanB.state), 'scanning with the same world seed and tick must reproduce the same state');
+fieldPortCalls.scar = 0;
+fieldPortCalls.encounter = 0;
+fieldPortCalls.advance = 0;
+const scan = performGameAction(state, { type: 'scan' }, observedFieldPorts);
+assert(scan.state.tick === state.tick + 1 && fieldPortCalls.scar === 1 && fieldPortCalls.encounter === 1 && fieldPortCalls.advance === 1, 'a valid scan must call each generation port once and advance the world exactly once');
 assert(scan.state.scars.length === state.scars.length + 1, 'scanning must discover a generated Scar');
+fieldPortCalls.location = 0;
+fieldPortCalls.advance = 0;
+const commandedScout = performGameAction(state, { type: 'command', text: 'explorar ruta' }, observedFieldPorts);
+assert(commandedScout.state.tick === state.tick + 1 && fieldPortCalls.location === 1 && fieldPortCalls.advance === 1, 'text commands resolving to scout must preserve their ports and advance exactly once');
+fieldPortCalls.scar = 0;
+fieldPortCalls.encounter = 0;
+fieldPortCalls.advance = 0;
+const commandedScan = performGameAction(state, { type: 'command', text: 'rastrear Cicatriz' }, observedFieldPorts);
+assert(commandedScan.state.tick === state.tick + 1 && fieldPortCalls.scar === 1 && fieldPortCalls.encounter === 1 && fieldPortCalls.advance === 1, 'text commands resolving to scan must preserve their ports and advance exactly once');
 const scarId = scan.state.scars[0]?.id;
 assert(scarId, 'the scan must create an accessible Scar');
 assert(scan.state.scars[0]?.originLocationId === state.currentLocationId, 'each discovered Scar must retain its surface origin');
@@ -496,7 +540,7 @@ mission.required = 1;
 const accepted = performAction(missionState, { type: 'acceptMission', missionId: mission.id });
 const prematureClaim = performAction(accepted.state, { type: 'completeMission', missionId: mission.id });
 assert(prematureClaim.state.tick === accepted.state.tick && prematureClaim.state.missions.find((entry) => entry.id === mission.id)?.status === 'activa', 'an incomplete objective must not be paid or consume a turn');
-const completedScan = performAction(accepted.state, { type: 'scan' });
+const completedScan = performGameAction(accepted.state, { type: 'scan' });
 assert(completedScan.state.missions.find((entry) => entry.id === mission.id)?.progress === 1, 'a real scan at the target must complete a scan objective');
 const paidMission = performAction(completedScan.state, { type: 'completeMission', missionId: mission.id });
 assert(paidMission.state.missions.find((entry) => entry.id === mission.id)?.status === 'completada', 'verified objectives must be claimable');

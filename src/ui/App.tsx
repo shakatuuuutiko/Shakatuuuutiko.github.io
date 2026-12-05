@@ -535,8 +535,8 @@ export function App() {
     if (!game || busy || game.player.health <= 0) return;
     setBusy(true);
     try {
-      const { performAction } = await import('../engine/actions');
-      const outcome = performAction(game, action);
+      const { performGameAction } = await import('../application/actions');
+      const outcome = performGameAction(game, action);
       setLastRoll(outcome.roll);
       const next = outcome.state;
       if (next.tick === game.tick) {
