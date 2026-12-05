@@ -11,11 +11,13 @@ import type { GameAction } from '../engine/actions';
 import { createCharacter, learnableSkills, professions, SKILL_UNLOCK_COST } from '../engine/character';
 import { loadGame, saveGame, deleteGame, exportGame, importGame } from '../persistence/save';
 import { narrateOutcome } from '../narrative/narrator';
+import { parsePanelNavigation } from './commands';
+import { createDefaultPresentationState, readPresentationPreferences, restoreLegacyPresentation, writePresentationPreferences, type PanelId, type PresentationState } from './preferences';
 import { getMarketPrice, getPlayerMarketRelationship } from '../engine/market';
 import { missionIsReady, missionProgress, missionRequired } from '../engine/missions';
 import { isScarAccessible } from '../engine/scars';
 
-const panels: Array<{ id: GameState['selectedPanel']; label: string; icon: LucideIcon }> = [
+const panels: Array<{ id: PanelId; label: string; icon: LucideIcon }> = [
   { id: 'mundo', label: 'Registro', icon: FileText },
   { id: 'inventario', label: 'Carga', icon: Backpack },
   { id: 'mapa', label: 'Cartografía', icon: MapIcon },
@@ -27,7 +29,7 @@ const panels: Array<{ id: GameState['selectedPanel']; label: string; icon: Lucid
   { id: 'progresion', label: 'Implantes / saber', icon: Cpu },
 ];
 
-const panelTitles: Record<GameState['selectedPanel'], string> = {
+const panelTitles: Record<PanelId, string> = {
   mundo: 'Registro de campo', inventario: 'Carga recuperada', mapa: 'Cartografía sectorial',
   bestiario: 'Índice de fauna', facciones: 'Redes y jurisdicciones', mercado: 'Intercambio local',
   misiones: 'Contratos abiertos', cicatrices: 'Lecturas dimensionales', progresion: 'Ficha operativa',
@@ -118,7 +120,7 @@ function CreationScreen({ onCreate, onImport, savedExists, error, creating }: {
   </div>;
 }
 
-function PlayerRail({ state, onPanel }: { state: GameState; onPanel: (panel: GameState['selectedPanel']) => void }) {
+function PlayerRail({ state, selectedPanel, onPanel }: { state: GameState; selectedPanel: PanelId; onPanel: (panel: PanelId) => void }) {
   const player = state.player;
   const location = state.locations.find((entry) => entry.id === state.currentLocationId);
   const weapon = player.inventory.find((entry) => entry.id === player.equipped.arma);
@@ -144,8 +146,8 @@ function PlayerRail({ state, onPanel }: { state: GameState; onPanel: (panel: Gam
     </section>
     <nav className="main-nav" aria-label="Sistemas del juego">
       <div className="nav-label">SISTEMAS</div>
-      {panels.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-item ${state.selectedPanel === id ? 'active' : ''}`} onClick={() => onPanel(id)}>
-        <Icon size={16} strokeWidth={1.8} /><span>{label}</span>{state.selectedPanel === id && <ChevronRight size={13} className="nav-caret" />}
+      {panels.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-item ${selectedPanel === id ? 'active' : ''}`} onClick={() => onPanel(id)}>
+        <Icon size={16} strokeWidth={1.8} /><span>{label}</span>{selectedPanel === id && <ChevronRight size={13} className="nav-caret" />}
       </button>)}
     </nav>
     <div className="rail-foot"><span className="rail-seed">SEED · {state.seed.slice(0, 12)}</span><span>PROTOCOLO UMBRAL / 2184</span></div>
@@ -369,7 +371,7 @@ function ProgressionPanel({ state, act }: { state: GameState; act: (action: Game
   </div>;
 }
 
-function RightRail({ state, onPanel, act }: { state: GameState; onPanel: (panel: GameState['selectedPanel']) => void; act: (action: GameAction) => void }) {
+function RightRail({ state, onPanel, act }: { state: GameState; onPanel: (panel: PanelId) => void; act: (action: GameAction) => void }) {
   const location = state.locations.find((entry) => entry.id === state.currentLocationId);
   const recentEvents = [...state.events].slice(-4).reverse();
   const contacts = state.npcs.filter((npc) => npc.alive && npc.locationId === state.currentLocationId).slice(0, 4);
@@ -383,13 +385,13 @@ function RightRail({ state, onPanel, act }: { state: GameState; onPanel: (panel:
   </aside>;
 }
 
-function SettingsModal({ state, onClose, onUpdate, onNew, onExport, onImport }: {
-  state: GameState; onClose: () => void; onUpdate: (settings: GameState['narratorSettings']) => void; onNew: () => void; onExport: () => void; onImport: (file: File) => void;
+function SettingsModal({ state, presentation, onClose, onUpdate, onNew, onExport, onImport }: {
+  state: GameState; presentation: PresentationState; onClose: () => void; onUpdate: (settings: PresentationState['narratorSettings']) => void; onNew: () => void; onExport: () => void; onImport: (file: File) => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [testStatus, setTestStatus] = useState('');
-  const settings = state.narratorSettings;
-  const update = (patch: Partial<GameState['narratorSettings']>) => onUpdate({ ...settings, ...patch });
+  const settings = presentation.narratorSettings;
+  const update = (patch: Partial<PresentationState['narratorSettings']>) => onUpdate({ ...settings, ...patch });
   const checkEndpoint = async () => {
     setTestStatus('Consultando servidor local…');
     try {
@@ -410,20 +412,20 @@ function SettingsModal({ state, onClose, onUpdate, onNew, onExport, onImport }: 
   </section></div>;
 }
 
-function CommandDock({ act, busy }: { act: (action: GameAction) => void; busy: boolean }) {
+function CommandDock({ onSubmit, busy }: { onSubmit: (text: string) => void; busy: boolean }) {
   const [command, setCommand] = useState('');
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
     const text = command.trim();
     if (!text || busy) return;
-    act({ type: 'command', text });
+    onSubmit(text);
     setCommand('');
   };
   return <div className="command-dock"><div className="command-hint"><Terminal size={14} /><span>COMANDO / INTENCIÓN</span><small>El motor valida toda consecuencia</small></div><form onSubmit={submit}><span className="prompt-symbol">&gt;_</span><input value={command} onChange={(event) => setCommand(event.target.value)} placeholder="Escribe: escanear, explorar, extraer, descansar…" aria-label="Comando del juego" disabled={busy} /><button type="submit" disabled={!command.trim() || busy}>{busy ? <Activity size={16} className="spin" /> : <ChevronRight size={17} />}<span>EJECUTAR</span></button></form></div>;
 }
 
-function PanelView({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
-  switch (state.selectedPanel) {
+function PanelView({ state, selectedPanel, act }: { state: GameState; selectedPanel: PanelId; act: (action: GameAction) => void }) {
+  switch (selectedPanel) {
     case 'mundo': return <WorldPanel state={state} />;
     case 'inventario': return <InventoryPanel state={state} act={act} />;
     case 'mapa': return <MapPanel state={state} act={act} />;
@@ -438,9 +440,12 @@ function PanelView({ state, act }: { state: GameState; act: (action: GameAction)
 
 export function App() {
   const [game, setGame] = useState<GameState | null>(null);
+  const [presentation, setPresentation] = useState<PresentationState>(() => createDefaultPresentationState());
   const backupInputRef = useRef<HTMLInputElement>(null);
   const creationLockRef = useRef(false);
+  const presentationStoredRef = useRef(false);
   const [loading, setLoading] = useState(true);
+  const [presentationReady, setPresentationReady] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [toast, setToast] = useState('');
   const [busy, setBusy] = useState(false);
@@ -453,19 +458,35 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void loadGame().then((saved) => {
+    const storedPreferences = readPresentationPreferences();
+    setPresentation(storedPreferences.value);
+    presentationStoredRef.current = storedPreferences.hasStored;
+    void loadGame().then((loaded) => {
       if (!active) return;
-      setGame(saved);
-      setSavedExists(Boolean(saved));
+      let nextPresentation = storedPreferences.value;
+      if (!storedPreferences.hasStored && loaded?.legacyPresentation) {
+        nextPresentation = restoreLegacyPresentation(loaded.legacyPresentation);
+        presentationStoredRef.current = true;
+      }
+      setPresentation(nextPresentation);
+      setPresentationReady(true);
+      setGame(loaded?.state ?? null);
+      setSavedExists(Boolean(loaded));
       setLoading(false);
-      setSaveState(saved ? 'saved' : 'loading');
+      setSaveState(loaded ? 'saved' : 'loading');
     }).catch((error: unknown) => {
       if (!active) return;
+      setPresentationReady(true);
       setLoadError(error instanceof Error ? error.message : 'No se pudo abrir el guardado local.');
       setLoading(false);
     });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!presentationReady || !presentationStoredRef.current) return;
+    writePresentationPreferences(presentation);
+  }, [presentation, presentationReady]);
 
   useEffect(() => {
     if (!game) return;
@@ -485,8 +506,9 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const changePanel = useCallback((selectedPanel: GameState['selectedPanel']) => {
-    setGame((current) => current ? { ...current, selectedPanel } : current);
+  const changePanel = useCallback((selectedPanel: PanelId) => {
+    presentationStoredRef.current = true;
+    setPresentation((current) => ({ ...current, selectedPanel }));
   }, []);
 
   const createNew = useCallback(async (name: string, profession: string, seed: string) => {
@@ -516,15 +538,14 @@ export function App() {
       const { performAction } = await import('../engine/actions');
       const outcome = performAction(game, action);
       setLastRoll(outcome.roll);
-      let next = outcome.state;
+      const next = outcome.state;
       if (next.tick === game.tick) {
-        if (next.selectedPanel !== game.selectedPanel) setGame(next);
         if (outcome.heading === 'Acción bloqueada') setToast(outcome.narrative);
         return;
       }
       // Commit deterministic mechanics first: the autosave effect runs before any remote narration await.
       setGame(next);
-      const narration = await narrateOutcome(outcome, next);
+      const narration = await narrateOutcome(outcome, next, presentation.narratorSettings);
       if (narration.source === 'lmstudio') {
         setGame((current) => {
           if (!current || current.tick !== next.tick) return current;
@@ -540,7 +561,21 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [game, busy]);
+  }, [game, busy, presentation.narratorSettings]);
+
+  const submitCommand = useCallback((text: string) => {
+    const panel = parsePanelNavigation(text);
+    if (panel) {
+      changePanel(panel);
+      return;
+    }
+    void act({ type: 'command', text });
+  }, [act, changePanel]);
+
+  const updateNarratorSettings = useCallback((narratorSettings: PresentationState['narratorSettings']) => {
+    presentationStoredRef.current = true;
+    setPresentation((current) => ({ ...current, narratorSettings }));
+  }, []);
 
   const newGame = useCallback(() => {
     if (!window.confirm('Esto reemplazará la partida local actual. Exporta un respaldo si quieres conservarla. ¿Continuar?')) return;
@@ -548,7 +583,16 @@ export function App() {
   }, []);
 
   const importFile = useCallback((file: File) => {
-    void importGame(file).then((loaded) => { setGame(loaded); setSavedExists(true); setSettingsOpen(false); setToast('Respaldo importado y guardado en este navegador.'); }).catch((error: unknown) => setToast(error instanceof Error ? error.message : 'No se pudo importar el respaldo.'));
+    void importGame(file).then((loaded) => {
+      setGame(loaded.state);
+      if (!presentationStoredRef.current && loaded.legacyPresentation) {
+        presentationStoredRef.current = true;
+        setPresentation(restoreLegacyPresentation(loaded.legacyPresentation));
+      }
+      setSavedExists(true);
+      setSettingsOpen(false);
+      setToast('Respaldo importado y guardado en este navegador.');
+    }).catch((error: unknown) => setToast(error instanceof Error ? error.message : 'No se pudo importar el respaldo.'));
   }, []);
 
   const backupPicker = <input ref={backupInputRef} type="file" accept="application/json,.json" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importFile(file); event.currentTarget.value = ''; }} />;
@@ -568,19 +612,19 @@ export function App() {
       <button className="icon-button top-icon" title="Configuración y respaldos" onClick={() => setSettingsOpen(true)}><Settings size={17} /></button>
     </header>
     <div className="game-layout">
-      <PlayerRail state={game} onPanel={changePanel} />
+      <PlayerRail state={game} selectedPanel={presentation.selectedPanel} onPanel={changePanel} />
       <main className="main-column">
-        <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> SISTEMA DE CAMPO // {String(game.tick).padStart(4, '0')}</div><h1>{panelTitles[game.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{game.player.profession}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
-        <div className="main-panel"><PanelView state={game} act={(action) => void act(action)} /></div>
+        <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> SISTEMA DE CAMPO // {String(game.tick).padStart(4, '0')}</div><h1>{panelTitles[presentation.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{game.player.profession}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
+        <div className="main-panel"><PanelView state={game} selectedPanel={presentation.selectedPanel} act={(action) => void act(action)} /></div>
         {lastRoll && <div className={`last-roll ${lastRoll.success ? 'success' : 'failure'}`}><div className="roll-icon"><Crosshair size={15} /></div><div><small>RESOLUCIÓN DEL MOTOR · {lastRoll.label}</small><b>{lastRoll.total} <i>vs</i> {lastRoll.target} <span>{lastRoll.success ? 'ÉXITO' : 'FALLO'}</span></b></div><button onClick={() => setLastRoll(undefined)} aria-label="Cerrar resultado"><X size={14} /></button></div>}
         <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear Cicatriz</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
-        <CommandDock act={(action) => void act(action)} busy={busy} />
+        <CommandDock onSubmit={submitCommand} busy={busy} />
         <footer className="main-footer"><span>EL MOTOR RESUELVE · EL NARRADOR DESCRIBE</span><span>SEMILLA {game.seed} // GUARDADO LOCAL</span></footer>
       </main>
       <RightRail state={game} onPanel={changePanel} act={(action) => void act(action)} />
     </div>
-    {settingsOpen && <SettingsModal state={game} onClose={() => setSettingsOpen(false)} onUpdate={(narratorSettings) => setGame((current) => current ? { ...current, narratorSettings } : current)} onNew={newGame} onExport={() => exportGame(game)} onImport={importFile} />}
+    {settingsOpen && <SettingsModal state={game} presentation={presentation} onClose={() => setSettingsOpen(false)} onUpdate={updateNarratorSettings} onNew={newGame} onExport={() => exportGame(game)} onImport={importFile} />}
     {toast && <div className="toast-message" role="status"><Bell size={15} /><span>{toast}</span><button onClick={() => setToast('')} aria-label="Cerrar aviso"><X size={14} /></button></div>}
-    <nav className="mobile-bottom-nav" aria-label="Sistemas del juego">{panels.map(({ id, label, icon: Icon }) => <button key={id} title={label} aria-label={label} onClick={() => changePanel(id)} className={game.selectedPanel === id ? 'active' : ''}><Icon size={17} /><span>{label}</span></button>)}</nav>
+    <nav className="mobile-bottom-nav" aria-label="Sistemas del juego">{panels.map(({ id, label, icon: Icon }) => <button key={id} title={label} aria-label={label} onClick={() => changePanel(id)} className={presentation.selectedPanel === id ? 'active' : ''}><Icon size={17} /><span>{label}</span></button>)}</nav>
   </div>;
 }

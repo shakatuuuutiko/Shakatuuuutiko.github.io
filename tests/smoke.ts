@@ -12,6 +12,8 @@ import { advanceWorld, calculateScarDissipationChance, getMarketPrice, getPlayer
 import { canonicalEconomyKey } from '../src/generation/datasets';
 import { isGroundedNarrativeExcerpt, isSafeNarrativeFlavor } from '../src/narrative/lmstudio';
 import { migrateGameState } from '../src/persistence/save';
+import { parsePanelNavigation } from '../src/ui/commands';
+import { restoreLegacyPresentation } from '../src/ui/preferences';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`Smoke test failed: ${message}`);
@@ -20,9 +22,12 @@ function assert(condition: unknown, message: string): asserts condition {
 const seed = 'smoke-2184-773';
 const state = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
 const repeated = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
-assert(state.schemaVersion === 3, 'new saves must use the current schema version');
+assert(state.schemaVersion === 4, 'new saves must use the current schema version');
+assert(!('selectedPanel' in state) && !('narratorSettings' in state), 'new mechanical game states must not contain presentation settings');
 const legacy = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
 legacy.schemaVersion = 1;
+legacy.selectedPanel = 'cicatrices';
+legacy.narratorSettings = { mode: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', model: 'local-model', enabled: true };
 const legacyPlayer = legacy.player as Record<string, unknown>;
 delete legacyPlayer.installedCyberware;
 delete legacyPlayer.memberFactionIds;
@@ -46,8 +51,24 @@ delete legacyMission.objectiveType;
 delete legacyMission.progress;
 delete legacyMission.required;
 const migrated = migrateGameState(legacy);
-assert(migrated.schemaVersion === 3 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 0, 'legacy saves must migrate provenance, residents and Scar lifetime metadata');
+assert(migrated.schemaVersion === 4 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 0, 'legacy saves must migrate provenance, residents and Scar lifetime metadata');
 assert(migrated.missions[0]?.objectiveType === 'visit' && migrated.player.installedCyberware.length === 0, 'legacy saves must receive compatible defaults');
+assert(!('selectedPanel' in migrated) && !('narratorSettings' in migrated), 'migrated mechanical saves must exclude presentation settings');
+const migratedPresentation = restoreLegacyPresentation(legacy);
+assert(migratedPresentation.selectedPanel === 'cicatrices' && migratedPresentation.narratorSettings.enabled && migratedPresentation.narratorSettings.model === 'local-model', 'legacy presentation preferences must remain recoverable outside the migrated save');
+const v3Save = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
+v3Save.schemaVersion = 3;
+v3Save.selectedPanel = 'mercado';
+v3Save.narratorSettings = { mode: 'lmstudio', baseUrl: 'http://localhost:1234/v1', model: 'v3-model', enabled: true };
+const migratedV3 = migrateGameState(v3Save);
+const v3Presentation = restoreLegacyPresentation(v3Save);
+assert(migratedV3.schemaVersion === 4 && !('selectedPanel' in migratedV3) && !('narratorSettings' in migratedV3), 'v3 saves must migrate to a mechanical-only v4 state');
+assert(v3Presentation.selectedPanel === 'mercado' && v3Presentation.narratorSettings.model === 'v3-model', 'v3 panel and narrator preferences must be transferable to local presentation settings');
+assert(parsePanelNavigation('Abrir el mapa') === 'mapa', 'panel navigation text must resolve in the presentation layer');
+const navigationIntent = resolveCommand(state, 'Abrir el mapa');
+assert(navigationIntent.type === 'invalidCommand', 'the mechanical action resolver must not return presentation navigation actions');
+const navigationOutcome = performAction(state, navigationIntent);
+assert(navigationOutcome.state.tick === state.tick && JSON.stringify(navigationOutcome.state) === JSON.stringify(state), 'a navigation phrase submitted to the domain must neither mutate the world nor consume a tick');
 const inconsistentCollapseSave = structuredClone(state);
 inconsistentCollapseSave.scars[0]!.instability = 100;
 inconsistentCollapseSave.scars[0]!.collapsed = false;
@@ -139,7 +160,7 @@ for (const settlement of oldBiomeSave.settlements) { delete settlement.biomeId; 
 for (const scar of oldBiomeSave.scars) { delete scar.biomeId; delete scar.biomeName; delete scar.originBiomeId; delete scar.originBiomeName; delete scar.originEnvironment; }
 for (const item of [...oldBiomeSave.player.inventory, ...oldBiomeSave.player.installedCyberware]) { delete item.contextBiomeId; delete item.contextBiomeName; }
 for (const npc of oldBiomeSave.npcs) for (const item of npc.inventory) { delete item.contextBiomeId; delete item.contextBiomeName; }
-assert(migrateGameState(oldBiomeSave).schemaVersion === 3, 'legacy saves without new biome and anatomy metadata must remain loadable');
+assert(migrateGameState(oldBiomeSave).schemaVersion === 4, 'legacy saves without new biome and anatomy metadata must remain loadable');
 
 const malformedAnatomySave = structuredClone(state);
 malformedAnatomySave.creatures[0]!.anatomy = [{ id: 'broken-part', name: 'Parte rota', function: 'inválida', quantity: -1, children: [] }];
@@ -376,7 +397,7 @@ for (const scar of preDissipationSave.scars) {
   delete legacyScar.dissipatedAtTick;
 }
 const migratedV2Save = migrateGameState(preDissipationSave);
-assert(migratedV2Save.schemaVersion === 3 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
+assert(migratedV2Save.schemaVersion === 4 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
 const malformedScarTimestampCases: Array<[string, (scar: typeof state.scars[number]) => void]> = [
   ['missing creation tick', (scar) => { delete (scar as Partial<typeof scar>).createdAtTick; }],
   ['non-numeric creation tick', (scar) => { (scar as unknown as Record<string, unknown>).createdAtTick = 'inicio'; }],

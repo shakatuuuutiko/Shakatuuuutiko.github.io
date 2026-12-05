@@ -9,12 +9,14 @@
 - `src/narrative/narrator.ts` y `lmstudio.ts` producen prosa a partir de resultados; `src/persistence/save.ts` valida, migra y guarda; `src/ui/App.tsx` coordina el flujo visible.
 - `tests/architecture.mjs` verifica fronteras de imports seleccionadas, carga diferida y el orden resolver → estado → narrador. `src/engine/market.ts` concentra cálculos puros de precio; la UI no importa la simulación solo para cotizar. La persistencia usa el índice ligero `src/generation/biome-index.ts`, no el catálogo completo.
 - `narrateOutcome()` degrada errores a narración local. `App.act()` instala el estado mecánico resuelto antes de esperar la respuesta remota. El adaptador LM Studio recibe hechos del resultado y devuelve texto, no un `GameState`.
+- `GameState` ya no incluye `selectedPanel` ni `narratorSettings`. `src/ui/preferences.ts` mantiene ambas preferencias fuera de la partida en una clave independiente de `localStorage`; `src/ui/commands.ts` resuelve la navegación textual en la UI, no en `GameAction`.
+- La migración v3→v4 conserva los ajustes antiguos en un snapshot de transición para la UI, los elimina del guardado mecánico y reescribe el save. Tests de smoke cubren migraciones v1/v2/v3, normalización/restauración de preferencias legacy y que «Abrir el mapa» no cambia estado ni tick al llegar por error al motor; los tests arquitectónicos comprueban estáticamente el uso del extractor y las fronteras de tipo/auto-guardado. El flujo UI→carga/importación→preferencias almacenadas aún no tiene prueba integrada.
 
 Esto demuestra una base modular útil y varias garantías, pero no el aislamiento integral de capas.
 
-## Brechas observables
+## Brechas observables y estado de resolución
 
-1. **Estado de partida y presentación están mezclados.** `GameState` incluye `selectedPanel` y `narratorSettings`. `App.changePanel()` y el modal de configuración alteran ese mismo objeto, que también activa el guardado automático. `navigate` figura como acción y pasa por el resolvedor aunque no deba representar una transición mecánica. No se afirma que esto ya haya corrompido partidas; la brecha es que una decisión de presentación queda dentro del estado autoritativo y de su persistencia.
+1. **Resuelta en esta iteración: estado de partida y presentación.** `GameState` ya no contiene `selectedPanel`/`narratorSettings`; panel y preferencias se actualizan y guardan aparte, `navigate` se retiró de `GameAction`, y la navegación escrita se intercepta en la UI. La compatibilidad de saves anteriores está cubierta por migración a esquema 4. La prueba asegura que enviar por error una frase de navegación al dominio no muta el estado ni avanza el tick; los tests estáticos exigen que `changePanel` use `setPresentation` y que `saveGame(game)` solo dependa de cambios mecánicos. Falta todavía la prueba UI→carga/guardado integrada enumerada en la brecha 6.
 
 2. **El resolvedor coordina generación y simulación.** `src/engine/actions.ts` importa generadores concretos y `advanceWorld()`. Acciones como `scout` y `scan` generan contenido; el helper de avance llama al simulador y combina sus eventos con el resultado. Es una orquestación funcional, pero el motor depende de implementaciones concretas de otras capas.
 
@@ -46,4 +48,4 @@ Los imports, campos y llamadas citados son observables. No se encontró evidenci
 - Pruebas negativas rechazan cada referencia persistida rota que el contrato declare; round-trip y migración preservan invariantes.
 - `pnpm test`, `pnpm typecheck`, `pnpm build` y flujos de integración relevantes pasan sobre la versión que se pretende cerrar.
 
-La siguiente mejora recomendada es separar selección de panel y configuración narrativa de `GameState`, con migración compatible y una prueba que asegure que esos cambios no modifican el tick ni el guardado autoritativo. Después se desacoplan el resolvedor y la simulación en cambios pequeños.
+La separación de presentación de la fase 2 ya está implementada, pero el criterio 62 sigue **parcial**. La siguiente mejora es la fase 3: introducir una frontera de aplicación/puertos para `scout` y `scan`, inyectando generación y simulación con semillas reproducibles y exactamente un avance mundial por acción que consume tiempo. Después se desacopla la fábrica procedural del mercado; el criterio no debe marcarse completo hasta cerrar las pruebas narrativas, referencias y flujos integrados.

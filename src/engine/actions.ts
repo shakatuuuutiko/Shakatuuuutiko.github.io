@@ -32,7 +32,6 @@ export type GameAction =
   | { type: 'train'; skillId: string }
   | { type: 'acceptMission'; missionId: string }
   | { type: 'completeMission'; missionId: string }
-  | { type: 'navigate'; panel: GameState['selectedPanel'] }
   | { type: 'invalidCommand'; text: string }
   | { type: 'command'; text: string };
 
@@ -301,14 +300,6 @@ export function resolveCommand(state: GameState, text: string): GameAction {
     });
     return { entry: matches.length === 1 ? matches[0] : undefined, count: matches.length };
   };
-  const panelCommands: Array<[RegExp, GameState['selectedPanel']]> = [
-    [/\b(inventario|carga|equipo)\b/, 'inventario'], [/\b(mapa|cartografia|rutas)\b/, 'mapa'],
-    [/\b(bestiario|fauna|criaturas)\b/, 'bestiario'], [/\b(facciones|alianzas|organizaciones)\b/, 'facciones'],
-    [/\b(mercado|comercio|precios)\b/, 'mercado'], [/\b(misiones|contratos)\b/, 'misiones'],
-    [/\b(cicatrices|portales|anomalias)\b/, 'cicatrices'], [/\b(progresion|habilidades|implantes)\b/, 'progresion'],
-    [/\b(registro|bitacora|mundo)\b/, 'mundo'],
-  ];
-  for (const [pattern, panel] of panelCommands) if (pattern.test(command)) return { type: 'navigate', panel };
   if (command.includes('extraer') || command.includes('evacuar')) return { type: 'extract' };
   if (/\b(explorar|reconocer|cartografiar)\b/.test(command) && /(ruta|territorio|frontera|sector)/.test(command)) return { type: 'scout' };
   if (/\b(viajar|ir a|desplazarme|moverme)\b/.test(command)) {
@@ -400,7 +391,7 @@ export function resolveCommand(state: GameState, text: string): GameAction {
 export function performAction(initial: GameState, requested: GameAction): ActionOutcome {
   let state = structuredClone(initial);
   const action = requested.type === 'command' ? resolveCommand(state, requested.text) : requested;
-  if (state.player.health <= 0 && action.type !== 'navigate') return fail(state, 'La señal biométrica se extinguió. Esta partida terminó; inicia una nueva para volver al campo.');
+  if (state.player.health <= 0) return fail(state, 'La señal biométrica se extinguió. Esta partida terminó; inicia una nueva para volver al campo.');
   const env = currentEnvironment(state);
   const location = state.locations.find((candidate) => candidate.id === state.currentLocationId);
   const rng = createRng(forkSeed(state.seed, `${state.tick}:${action.type}`));
@@ -948,10 +939,6 @@ export function performAction(initial: GameState, requested: GameAction): Action
       const levels = awardCharacterExperience(state, 24 + mission.rewardRep * 2);
       const reputation = faction ? `La reputación mejora en ${mission.rewardRep} con ${mission.source}.` : `${mission.source} no es una facción; la recompensa queda en créditos y experiencia.`;
       return advance(state, `Contrato cerrado · ${mission.title}`, `Objetivo verificado. Cobras ${mission.rewardCredits} créditos. ${reputation}${levels ? ` Alcanzas el nivel ${state.player.level}.` : ''}`, undefined, 'descubrimiento');
-    }
-    case 'navigate': {
-      state.selectedPanel = action.panel;
-      return { state, heading: `Panel · ${action.panel}`, narrative: 'La vista cambia sin adelantar el tiempo del mundo.', events: [] };
     }
     case 'invalidCommand':
       return fail(state, `No se reconoce «${action.text}». El tiempo no avanza. Prueba una acción contextual como «buscar recursos», «explorar ruta» o «rastrear Cicatriz».`);
