@@ -15,12 +15,23 @@ interface SaveEnvelope {
 
 interface LoadedSave extends SaveEnvelope {
   needsRewrite: boolean;
+  legacyPresentation?: unknown;
+}
+
+export interface LoadedGame {
+  state: GameState;
+  legacyPresentation?: unknown;
 }
 
 let pendingWrite: Promise<void> = Promise.resolve();
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function legacyPresentationSnapshot(value: unknown): unknown | undefined {
+  if (!isRecord(value) || (!('selectedPanel' in value) && !('narratorSettings' in value))) return undefined;
+  return { selectedPanel: value.selectedPanel, narratorSettings: value.narratorSettings };
 }
 
 function record(value: unknown, path: string): Record<string, unknown> {
@@ -175,6 +186,10 @@ export function migrateGameState(value: unknown): GameState {
     }
   }
 
+  // v3 → v4: presentation settings are device-local configuration, not authoritative world state.
+  delete state.selectedPanel;
+  delete state.narratorSettings;
+
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;
@@ -193,14 +208,6 @@ export function migrateGameState(value: unknown): GameState {
   if (!Array.isArray(state.journal)) state.journal = [];
   if (!Array.isArray(state.discoveries)) state.discoveries = [];
   if (!Array.isArray(state.knownCreatureIds)) state.knownCreatureIds = [];
-  if (!isRecord(state.narratorSettings)) state.narratorSettings = { mode: 'local', baseUrl: 'http://localhost:1234/v1', model: '', enabled: false };
-  if (!['local', 'lmstudio'].includes(String((state.narratorSettings as Record<string, unknown>).mode))) {
-    (state.narratorSettings as Record<string, unknown>).mode = 'local';
-  }
-  if (typeof (state.narratorSettings as Record<string, unknown>).baseUrl !== 'string') (state.narratorSettings as Record<string, unknown>).baseUrl = 'http://localhost:1234/v1';
-  if (typeof (state.narratorSettings as Record<string, unknown>).model !== 'string') (state.narratorSettings as Record<string, unknown>).model = '';
-  if (typeof (state.narratorSettings as Record<string, unknown>).enabled !== 'boolean') (state.narratorSettings as Record<string, unknown>).enabled = false;
-  if (typeof state.selectedPanel !== 'string') state.selectedPanel = 'mundo';
   state.schemaVersion = GAME_SCHEMA_VERSION;
 
   const playerPath = 'player';
@@ -362,13 +369,6 @@ export function migrateGameState(value: unknown): GameState {
       throw new Error(`scars[${index}] contiene un tick futuro respecto de la partida.`);
     }
   }
-  if (!['mundo', 'inventario', 'mapa', 'bestiario', 'facciones', 'mercado', 'misiones', 'cicatrices', 'progresion'].includes(String(state.selectedPanel))) {
-    throw new Error('El panel activo no es compatible con esta versión.');
-  }
-  const narratorSettings = record(state.narratorSettings, 'narratorSettings');
-  stringField(narratorSettings, 'baseUrl', 'narratorSettings');
-  if (typeof narratorSettings.model !== 'string') throw new Error('La configuración del narrador tiene un modelo inválido.');
-  booleanField(narratorSettings, 'enabled', 'narratorSettings');
   if (state.expedition !== undefined) {
     const expedition = record(state.expedition, 'expedition');
     stringField(expedition, 'scarId', 'expedition');
@@ -415,7 +415,12 @@ function readEmergencyBackup(): LoadedSave | null {
     const parsed: unknown = JSON.parse(raw);
     if (!isRecord(parsed) || !isRecord(parsed.state)) return null;
     const savedAt = typeof parsed.savedAt === 'number' && Number.isFinite(parsed.savedAt) ? parsed.savedAt : 0;
-    return { savedAt, state: migrateGameState(parsed.state), needsRewrite: false };
+    return {
+      savedAt,
+      state: migrateGameState(parsed.state),
+      needsRewrite: false,
+      legacyPresentation: legacyPresentationSnapshot(parsed.state),
+    };
   } catch {
     return null;
   }
@@ -463,12 +468,17 @@ async function readDatabaseSave(): Promise<LoadedSave | null> {
     const sourceState = stored.state;
     const migrated = migrateGameState(sourceState);
     const sourceVersion = isRecord(sourceState) ? sourceState.schemaVersion : undefined;
-    return { savedAt, state: migrated, needsRewrite: sourceVersion !== GAME_SCHEMA_VERSION };
+    return {
+      savedAt,
+      state: migrated,
+      needsRewrite: sourceVersion !== GAME_SCHEMA_VERSION,
+      legacyPresentation: legacyPresentationSnapshot(sourceState),
+    };
   }
-  return { savedAt: 0, state: migrateGameState(stored), needsRewrite: true };
+  return { savedAt: 0, state: migrateGameState(stored), needsRewrite: true, legacyPresentation: legacyPresentationSnapshot(stored) };
 }
 
-export async function loadGame(): Promise<GameState | null> {
+export async function loadGame(): Promise<LoadedGame | null> {
   await pendingWrite;
   let databaseSave: LoadedSave | null = null;
   let databaseError: unknown;
@@ -486,7 +496,7 @@ export async function loadGame(): Promise<GameState | null> {
   if (chosen.needsRewrite || chosen === emergencySave) {
     try { await saveGame(chosen.state); } catch { /* The emergency snapshot still restores the game without IndexedDB. */ }
   }
-  return chosen.state;
+  return { state: chosen.state, legacyPresentation: chosen.legacyPresentation };
 }
 
 export async function deleteGame(): Promise<void> {
@@ -517,7 +527,7 @@ export function exportGame(state: GameState): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function importGame(file: File): Promise<GameState> {
+export async function importGame(file: File): Promise<LoadedGame> {
   if (file.size > MAX_IMPORT_BYTES) throw new Error('El respaldo supera el límite de 8 MB.');
   let parsed: unknown;
   try {
@@ -525,7 +535,8 @@ export async function importGame(file: File): Promise<GameState> {
   } catch {
     throw new Error('El respaldo no contiene JSON válido.');
   }
-  const validated = migrateGameState(parsed);
-  await saveGame(validated);
-  return validated;
+  const legacyPresentation = legacyPresentationSnapshot(parsed);
+  const state = migrateGameState(parsed);
+  await saveGame(state);
+  return { state, legacyPresentation };
 }

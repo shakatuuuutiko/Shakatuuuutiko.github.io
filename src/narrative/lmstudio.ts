@@ -1,13 +1,9 @@
 import type { ActionOutcome, GameState } from '../engine/types';
+import type { NarratorSettings } from './settings';
 
 const REQUEST_TIMEOUT_MS = 12_000;
 const MAX_NARRATION_LENGTH = 320;
 const SAFE_ATMOSPHERE_WORDS = new Set(`a al bajo con de del el en entre la las los mientras o pero sin sobre tras y un una unos unas vibracion neon hormigon estatica ciudad metal luz luces sombra sombras ruido silencio vapor humo polvo aire eco ecos senal frecuencia pulso reticula lluvia lluvia acida tenue intermitente irregular humedo humeda mojado mojada oscuro oscura frio fria calido calida denso densa pesado pesada antiguo antigua quebrado quebrada recorre recorren vibra vibran cruje crujen flota flotan ondula ondulan reverbera reverberan persiste late laten cae caen filtra filtran apaga apagan mastica se`.split(' '));
-
-interface NarratorSettings {
-  baseUrl: GameState['narratorSettings']['baseUrl'];
-  model: GameState['narratorSettings']['model'];
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;

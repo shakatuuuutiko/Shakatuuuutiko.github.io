@@ -7,7 +7,7 @@ export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_p
 export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada' | 'disipada';
 export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
 export type MissionObjectiveType = 'visit' | 'scan' | 'survey' | 'recover' | 'hunt';
-export const GAME_SCHEMA_VERSION = 3;
+export const GAME_SCHEMA_VERSION = 4;
 
 export interface Attributes {
   fuerza: number;
@@ -307,8 +307,6 @@ export interface GameState {
   discoveries: string[];
   knownCreatureIds: string[];
   expedition?: Expedition;
-  selectedPanel: 'mundo' | 'inventario' | 'mapa' | 'bestiario' | 'facciones' | 'mercado' | 'misiones' | 'cicatrices' | 'progresion';
-  narratorSettings: { mode: 'local' | 'lmstudio'; baseUrl: string; model: string; enabled: boolean };
 }
 
 export interface ActionOutcome {

@@ -413,8 +413,7 @@ export function createInitialWorld(seed: string | number, player: Character): Ga
       generateWorldEvent(forkSeed(seed, 'event-scar'), 0, scarOrigin, 'cicatriz'),
     ],
     journal: [{ id: idFor('journal', forkSeed(seed, 'journal-opening')), tick: 0, timeLabel: `Día 1 · ${String(openingHour).padStart(2, '0')}:00`, kind: 'sistema', text: `Registro abierto en ${startingLocation.name}, ${startingLocation.region}. ${itemsForIntro ? 'El equipo inicial está disponible.' : 'El equipo de salida requiere revisión.'} ${openingFaction ? `${openingFaction.name} mantiene presencia en el sector.` : 'Las rutas locales siguen abiertas.'} Rutas, mercado, contactos y lector de umbral disponibles; ningún contrato es obligatorio.`, tags: ['inicio', startingLocation.region] }],
-    discoveries: [startId], knownCreatureIds: startingCreature ? [startingCreature.id] : [], selectedPanel: 'mundo',
-    narratorSettings: { mode: 'local', baseUrl: 'http://localhost:1234/v1', model: '', enabled: false },
+    discoveries: [startId], knownCreatureIds: startingCreature ? [startingCreature.id] : [],
   };
 }
 

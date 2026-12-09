@@ -1,6 +1,7 @@
 import type { ActionOutcome, Creature, Environment, GameState, Item, JournalEntry, MarketListing, WorldEvent } from './types';
+import type { FieldActionPorts } from './fieldActionPorts';
 import { createRng, forkSeed, intBetween } from './random';
-import { generateCreature, generateEncounter, generateFaction, generateItem, generateLocation, generateMission, generateNpc, generateResource, generateScar, generateSettlement, generateTechnology } from '../generation/generators';
+import { generateCreature, generateEncounter, generateFaction, generateItem, generateResource, generateTechnology } from '../generation/generators';
 import { advanceWorld, getMarketPrice, getPlayerMarketRelationship } from '../world/simulation';
 import { missionIsReady, recordMissionProgress, recordRecoveredMissionProgress } from './missions';
 import { learnableSkills, SKILL_UNLOCK_COST } from './character';
@@ -32,7 +33,6 @@ export type GameAction =
   | { type: 'train'; skillId: string }
   | { type: 'acceptMission'; missionId: string }
   | { type: 'completeMission'; missionId: string }
-  | { type: 'navigate'; panel: GameState['selectedPanel'] }
   | { type: 'invalidCommand'; text: string }
   | { type: 'command'; text: string };
 
@@ -196,7 +196,16 @@ function addJournal(state: GameState, tick: number, kind: JournalEntry['kind'], 
   return { ...state, journal: [...state.journal, { id: makeId(state, 'log'), tick, timeLabel, kind, text, tags }].slice(-180) };
 }
 
-function advance(state: GameState, heading: string, narrative: string, roll?: ActionOutcome['roll'], kind: JournalEntry['kind'] = 'accion', specificEvents: WorldEvent[] = [], consequence?: string): ActionOutcome {
+function advance(
+  state: GameState,
+  heading: string,
+  narrative: string,
+  roll?: ActionOutcome['roll'],
+  kind: JournalEntry['kind'] = 'accion',
+  specificEvents: WorldEvent[] = [],
+  consequence?: string,
+  runWorldAdvance: FieldActionPorts['advanceWorld'] = advanceWorld,
+): ActionOutcome {
   let prepared = state;
   const alreadyCharged = ['Lectura de campo', 'Recuperación', 'Contacto hostil'].includes(heading);
   if (state.expedition && !alreadyCharged && !heading.startsWith('Cruce ·') && !heading.startsWith('Extracción')) {
@@ -208,7 +217,7 @@ function advance(state: GameState, heading: string, narrative: string, roll?: Ac
       specificEvents = [...specificEvents, { id: makeId(prepared, 'evt-collapse'), tick: prepared.tick + 1, title: 'Cicatriz colapsada', description: `${currentScar.name} pierde estabilidad mientras realizabas otra acción; el botín en campo queda en riesgo.`, kind: 'cicatriz' }];
     }
   }
-  const advanced = advanceWorld(prepared);
+  const advanced = runWorldAdvance(prepared);
   const events = [...specificEvents, ...advanced.events];
   const persistedEventIds = new Set(advanced.state.events.map((event) => event.id));
   const missingPersistedEvents = events.filter((event) => {
@@ -301,14 +310,6 @@ export function resolveCommand(state: GameState, text: string): GameAction {
     });
     return { entry: matches.length === 1 ? matches[0] : undefined, count: matches.length };
   };
-  const panelCommands: Array<[RegExp, GameState['selectedPanel']]> = [
-    [/\b(inventario|carga|equipo)\b/, 'inventario'], [/\b(mapa|cartografia|rutas)\b/, 'mapa'],
-    [/\b(bestiario|fauna|criaturas)\b/, 'bestiario'], [/\b(facciones|alianzas|organizaciones)\b/, 'facciones'],
-    [/\b(mercado|comercio|precios)\b/, 'mercado'], [/\b(misiones|contratos)\b/, 'misiones'],
-    [/\b(cicatrices|portales|anomalias)\b/, 'cicatrices'], [/\b(progresion|habilidades|implantes)\b/, 'progresion'],
-    [/\b(registro|bitacora|mundo)\b/, 'mundo'],
-  ];
-  for (const [pattern, panel] of panelCommands) if (pattern.test(command)) return { type: 'navigate', panel };
   if (command.includes('extraer') || command.includes('evacuar')) return { type: 'extract' };
   if (/\b(explorar|reconocer|cartografiar)\b/.test(command) && /(ruta|territorio|frontera|sector)/.test(command)) return { type: 'scout' };
   if (/\b(viajar|ir a|desplazarme|moverme)\b/.test(command)) {
@@ -397,10 +398,10 @@ export function resolveCommand(state: GameState, text: string): GameAction {
   return { type: 'invalidCommand', text };
 }
 
-export function performAction(initial: GameState, requested: GameAction): ActionOutcome {
+export function performAction(initial: GameState, requested: GameAction, fieldPorts?: FieldActionPorts): ActionOutcome {
   let state = structuredClone(initial);
   const action = requested.type === 'command' ? resolveCommand(state, requested.text) : requested;
-  if (state.player.health <= 0 && action.type !== 'navigate') return fail(state, 'La señal biométrica se extinguió. Esta partida terminó; inicia una nueva para volver al campo.');
+  if (state.player.health <= 0) return fail(state, 'La señal biométrica se extinguió. Esta partida terminó; inicia una nueva para volver al campo.');
   const env = currentEnvironment(state);
   const location = state.locations.find((candidate) => candidate.id === state.currentLocationId);
   const rng = createRng(forkSeed(state.seed, `${state.tick}:${action.type}`));
@@ -432,10 +433,11 @@ export function performAction(initial: GameState, requested: GameAction): Action
       return advance(state, `Tránsito · ${destination.name}`, `Cruzas hasta ${destination.name}, en ${destination.region}. El riesgo local figura en ${destination.danger}/10.${evidence}`, undefined, 'accion');
     }
     case 'scout': {
+      if (!fieldPorts) return fail(state, 'La exploración requiere los servicios de generación de frontera.');
       if (state.expedition) return fail(state, 'La expedición bloquea la exploración de frontera; extrae primero.');
       if (!location) return fail(state, 'No hay una posición registrada desde la que abrir una ruta.');
       const seed = forkSeed(state.seed, `scout:${state.tick}:${location.id}`);
-      const newLocation = generateLocation(seed, undefined, env);
+      const newLocation = fieldPorts.generateLocation(seed, undefined, env);
       if (state.locations.some((candidate) => candidate.id === newLocation.id)) return fail(state, 'Esta semilla ya produjo una coordenada idéntica; avanza el tiempo y vuelve a explorar.');
       if (state.locations.some((candidate) => candidate.name === newLocation.name)) newLocation.name = `${newLocation.name} · ${state.locations.length + 1}`;
       newLocation.discovered = true;
@@ -443,35 +445,36 @@ export function performAction(initial: GameState, requested: GameAction): Action
       location.connections = Array.from(new Set([...location.connections, newLocation.id]));
 
       if (rng() < 0.34) {
-        const faction = generateFaction(forkSeed(seed, 'emergent-faction'), undefined, [newLocation.id]);
+        const faction = fieldPorts.generateFaction(forkSeed(seed, 'emergent-faction'), undefined, [newLocation.id]);
         faction.relations = Object.fromEntries(state.factions.map((existing) => [existing.id, -5]));
         for (const existing of state.factions) existing.relations[faction.id] = -5;
         state.factions.push(faction);
         newLocation.factionControl = faction.name;
       }
       if (newLocation.population > 55 && rng() < 0.58) {
-        const settlement = generateSettlement(forkSeed(seed, 'emergent-settlement'), newLocation.id, state.factions, newLocation.biomeId);
+        const settlement = fieldPorts.generateSettlement(forkSeed(seed, 'emergent-settlement'), newLocation.id, state.factions, newLocation.biomeId);
         newLocation.population = settlement.population;
         newLocation.settlementId = settlement.id;
         state.settlements.push(settlement);
       }
-      const creature = generateCreature(forkSeed(seed, 'resident-fauna'), newLocation.environment, newLocation.id, newLocation.biomeId);
+      const creature = fieldPorts.generateCreature(forkSeed(seed, 'resident-fauna'), newLocation.environment, newLocation.id, newLocation.biomeId);
       creature.discovered = true;
-      const contacts = [generateNpc(forkSeed(seed, 'contact-a'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId)];
-      if (newLocation.settlementId && rng() < 0.75) contacts.push(generateNpc(forkSeed(seed, 'contact-b'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId));
+      const contacts = [fieldPorts.generateNpc(forkSeed(seed, 'contact-a'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId)];
+      if (newLocation.settlementId && rng() < 0.75) contacts.push(fieldPorts.generateNpc(forkSeed(seed, 'contact-b'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId));
       state.locations.push(newLocation);
       state.creatures.push(creature);
       state.npcs.push(...contacts);
       state.discoveries = Array.from(new Set([...state.discoveries, newLocation.id, creature.id]));
-      if (state.missions.length < 12) state.missions.push(generateMission(forkSeed(seed, 'new-contract'), state.locations, state.factions));
+      if (state.missions.length < 12) state.missions.push(fieldPorts.generateMission(forkSeed(seed, 'new-contract'), state.locations, state.factions));
       const event: WorldEvent = { id: makeId(state, 'evt-frontier'), tick: state.tick + 1, title: 'Nueva ruta cartografiada', description: `Se registra ${newLocation.name} en ${newLocation.region}. Una especie local y ${contacts.length} contacto(s) quedan en el registro; el sector entra a la red de rutas.`, kind: 'jugador', locationId: newLocation.id };
-      return advance(state, `Frontera · ${newLocation.name}`, `${newLocation.description} Marcas una conexión de regreso a ${location.name}; la ruta queda abierta para exploración futura.`, undefined, 'descubrimiento', [event]);
+      return advance(state, `Frontera · ${newLocation.name}`, `${newLocation.description} Marcas una conexión de regreso a ${location.name}; la ruta queda abierta para exploración futura.`, undefined, 'descubrimiento', [event], undefined, fieldPorts.advanceWorld);
     }
     case 'scan': {
+      if (!fieldPorts) return fail(state, 'La lectura requiere los servicios de generación de Cicatrices.');
       if (state.expedition) return fail(state, 'El lector externo no puede rastrear otro umbral mientras sigues dentro de una Cicatriz. Extrae primero.');
-      const scar = generateScar(forkSeed(state.seed, `scan:${state.tick}`), env, location?.biomeId, state.tick + 1);
+      const scar = fieldPorts.generateScar(forkSeed(state.seed, `scan:${state.tick}`), env, location?.biomeId, state.tick + 1);
       scar.originLocationId = state.currentLocationId;
-      const residents = generateEncounter(forkSeed(state.seed, `scan-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId)
+      const residents = fieldPorts.generateEncounter(forkSeed(state.seed, `scan-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId)
         .map((creature) => ({ ...creature, discovered: false }));
       scar.residentCreatureIds = residents.map((creature) => creature.id);
       scar.creatures = Array.from(new Set(residents.map((creature) => creature.species)));
@@ -481,7 +484,7 @@ export function performAction(initial: GameState, requested: GameAction): Action
       const completed = recordMissionProgress(state, 'scan', state.currentLocationId);
       const event: WorldEvent = { id: makeId(state, 'evt-scan'), tick: state.tick + 1, title: 'Lectura de Cicatriz', description: `${scar.name}: ${scar.anomaly}. Inestabilidad inicial ${scar.instability}%. Extracción: ${scar.extraction}.`, kind: 'cicatriz', locationId: state.currentLocationId };
       const evidence = completed.length ? ` Evidencia de escaneo registrada para: ${completed.map((mission) => mission.title).join(', ')}.` : '';
-      return advance(state, `Lectura dimensional · ${scar.name}`, `El lector encuentra una Cicatriz en ${scar.dimension}. ${scar.anomaly} Condición de extracción: ${scar.extraction}.${evidence}`, undefined, 'descubrimiento', [event]);
+      return advance(state, `Lectura dimensional · ${scar.name}`, `El lector encuentra una Cicatriz en ${scar.dimension}. ${scar.anomaly} Condición de extracción: ${scar.extraction}.${evidence}`, undefined, 'descubrimiento', [event], undefined, fieldPorts.advanceWorld);
     }
     case 'enterScar': {
       const scar = state.scars.find((candidate) => candidate.id === action.scarId);
@@ -949,13 +952,9 @@ export function performAction(initial: GameState, requested: GameAction): Action
       const reputation = faction ? `La reputación mejora en ${mission.rewardRep} con ${mission.source}.` : `${mission.source} no es una facción; la recompensa queda en créditos y experiencia.`;
       return advance(state, `Contrato cerrado · ${mission.title}`, `Objetivo verificado. Cobras ${mission.rewardCredits} créditos. ${reputation}${levels ? ` Alcanzas el nivel ${state.player.level}.` : ''}`, undefined, 'descubrimiento');
     }
-    case 'navigate': {
-      state.selectedPanel = action.panel;
-      return { state, heading: `Panel · ${action.panel}`, narrative: 'La vista cambia sin adelantar el tiempo del mundo.', events: [] };
-    }
     case 'invalidCommand':
       return fail(state, `No se reconoce «${action.text}». El tiempo no avanza. Prueba una acción contextual como «buscar recursos», «explorar ruta» o «rastrear Cicatriz».`);
     case 'command':
-      return performAction(state, resolveCommand(state, action.text));
+      return performAction(state, resolveCommand(state, action.text), fieldPorts);
   }
 }

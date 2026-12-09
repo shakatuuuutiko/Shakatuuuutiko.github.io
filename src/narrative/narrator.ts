@@ -1,5 +1,6 @@
 import type { ActionOutcome, GameState } from '../engine/types';
 import { narrateWithLmStudio } from './lmstudio';
+import type { NarratorSettings } from './settings';
 
 export interface NarrationResult {
   text: string;
@@ -47,9 +48,9 @@ export function narrateLocally(outcome: ActionOutcome): string {
 export async function narrateOutcome(
   outcome: ActionOutcome,
   state: GameState,
+  settings: NarratorSettings,
 ): Promise<NarrationResult> {
   const localText = narrateLocally(outcome);
-  const settings = state.narratorSettings;
 
   if (settings.mode !== 'lmstudio') {
     return { text: localText, source: 'local' };
