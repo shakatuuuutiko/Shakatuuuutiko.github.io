@@ -3,7 +3,7 @@ import { performAction, resolveCommand } from '../src/engine/actions';
 import type { FieldActionPorts } from '../src/engine/fieldActionPorts';
 import { performGameAction, productionFieldActionPorts } from '../src/application/actions';
 import { isScarAccessible } from '../src/engine/scars';
-import { createInitialWorld, generateCreature, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
+import { createInitialWorld, generateCreature, generateCreatureVariant, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
 import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
 import { getBiomeEnvironmentById, getBiomeIndexIds } from '../src/generation/biome-index';
 import { ANATOMY_PART_CATALOG, ANATOMY_SUBPART_CATALOG } from '../src/generation/catalog-fragments/anatomy';
@@ -11,6 +11,8 @@ import { ITEM_COMPONENT_CATALOG, MATERIAL_CATALOG } from '../src/generation/cata
 import { LOCATION_VARIANTS, MISSION_CONTRACTS, NPC_BEHAVIOR_CATALOG, NPC_ROLE_CATALOG, NPC_TRAIT_CATALOG, WORLD_EVENT_CATALOG } from '../src/generation/catalog-fragments/worldContent';
 import { ANOMALY_CATALOG, DIMENSIONAL_SCAR_TEMPLATES, FACTION_PROFILE_CATALOG } from '../src/generation/catalog-fragments/scarsAndFactions';
 import { advanceWorld, calculateScarDissipationChance, getMarketPrice, getPlayerMarketRelationship } from '../src/world/simulation';
+import { advanceInactiveWorldChunk, createWorldChunkState } from '../src/world/chunkState';
+import { getAdjacentChunkCoordinates, getChunkId, getChunkNeighborhoodIds, LEGACY_CHUNK_ID } from '../src/world/chunkCoordinates';
 import { getElapsedGameHours, REAL_MILLISECONDS_PER_GAME_HOUR } from '../src/world/clock';
 import { canonicalEconomyKey } from '../src/generation/datasets';
 import { isGroundedNarrativeExcerpt, isSafeNarrativeFlavor } from '../src/narrative/lmstudio';
@@ -25,7 +27,7 @@ function assert(condition: unknown, message: string): asserts condition {
 const seed = 'smoke-2184-773';
 const state = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
 const repeated = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
-assert(state.schemaVersion === 5 && state.worldTick === 0 && state.actionCount === 0, 'new saves must separate world time from player actions');
+assert(state.schemaVersion === 8 && state.worldTick === 0 && state.actionCount === 0, 'new saves must separate world time from player actions');
 assert(REAL_MILLISECONDS_PER_GAME_HOUR === 5 * 60 * 1000 && getElapsedGameHours(1_000, 301_000) === 1 && getElapsedGameHours(1_000, 300_999) === 0, 'the proposed world cadence must be one game hour per five real minutes');
 assert(!('selectedPanel' in state) && !('narratorSettings' in state), 'new mechanical game states must not contain presentation settings');
 const legacy = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
@@ -56,9 +58,25 @@ delete legacyMission.objectiveType;
 delete legacyMission.progress;
 delete legacyMission.required;
 const migrated = migrateGameState(legacy);
-assert(migrated.schemaVersion === 5 && migrated.worldTick === 7 && migrated.actionCount === 7 && migrated.tick === 14 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 7, 'legacy saves must preserve elapsed world time and action history while migrating Scar lifetime metadata');
+assert(migrated.schemaVersion === 8 && migrated.worldTick === 7 && migrated.actionCount === 7 && migrated.tick === 14 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 7, 'legacy saves must preserve elapsed world time and action history while migrating Scar lifetime metadata');
 assert(migrated.missions[0]?.objectiveType === 'visit' && migrated.player.installedCyberware.length === 0, 'legacy saves must receive compatible defaults');
 assert(!('selectedPanel' in migrated) && !('narratorSettings' in migrated), 'migrated mechanical saves must exclude presentation settings');
+const legacyChunkSave = structuredClone(state) as unknown as Record<string, unknown>;
+legacyChunkSave.schemaVersion = 5;
+for (const location of legacyChunkSave.locations as Array<Record<string, unknown>>) {
+  delete location.chunkId;
+  delete location.chunkX;
+  delete location.chunkY;
+}
+delete legacyChunkSave.loadedChunkIds;
+const migratedChunkSave = migrateGameState(legacyChunkSave);
+assert(migratedChunkSave.loadedChunkIds?.[0] === 'legacy' && migratedChunkSave.locations.every((location) => location.chunkId === 'legacy'), 'v5 maps must migrate intact into the legacy chunk');
+assert(getChunkNeighborhoodIds(LEGACY_CHUNK_ID).includes(getChunkId(1, 0)), 'legacy maps must load adjacent procedural chunks as they expand');
+const invalidChunkCoordinateSave = structuredClone(state);
+invalidChunkCoordinateSave.locations[0]!.chunkX! += 1;
+let invalidChunkCoordinatesRejected = false;
+try { migrateGameState(invalidChunkCoordinateSave); } catch { invalidChunkCoordinatesRejected = true; }
+assert(invalidChunkCoordinatesRejected, 'imported chunk IDs must match their safe integer coordinates');
 const migratedPresentation = restoreLegacyPresentation(legacy);
 assert(migratedPresentation.selectedPanel === 'cicatrices' && migratedPresentation.narratorSettings.enabled && migratedPresentation.narratorSettings.model === 'local-model', 'legacy presentation preferences must remain recoverable outside the migrated save');
 const v3Save = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
@@ -67,7 +85,7 @@ v3Save.selectedPanel = 'mercado';
 v3Save.narratorSettings = { mode: 'lmstudio', baseUrl: 'http://localhost:1234/v1', model: 'v3-model', enabled: true };
 const migratedV3 = migrateGameState(v3Save);
 const v3Presentation = restoreLegacyPresentation(v3Save);
-assert(migratedV3.schemaVersion === 5 && !('selectedPanel' in migratedV3) && !('narratorSettings' in migratedV3), 'v3 saves must migrate to a mechanical-only current state');
+assert(migratedV3.schemaVersion === 8 && !('selectedPanel' in migratedV3) && !('narratorSettings' in migratedV3), 'v3 saves must migrate to a mechanical-only current state');
 assert(v3Presentation.selectedPanel === 'mercado' && v3Presentation.narratorSettings.model === 'v3-model', 'v3 panel and narrator preferences must be transferable to local presentation settings');
 assert(parsePanelNavigation('Abrir el mapa') === 'mapa', 'panel navigation text must resolve in the presentation layer');
 const navigationIntent = resolveCommand(state, 'Abrir el mapa');
@@ -108,11 +126,35 @@ assert(!isSafeNarrativeFlavor('Una patrulla corporativa te sigue por el corredor
 assert(!isSafeNarrativeFlavor('Recuperas 3 objetos y ganas 20 créditos.'), 'AI flavor must reject invented item counts and credits');
 assert(!isSafeNarrativeFlavor('Pierdes 8 de integridad al caer.'), 'AI flavor must reject invented health changes');
 assert(JSON.stringify(state.locations) === JSON.stringify(repeated.locations), 'a fixed seed must reproduce the map');
+assert(state.loadedChunkIds?.length >= 5 && state.loadedChunkIds.length <= 8 && new Set(state.locations.map((location) => location.chunkId)).size === state.loadedChunkIds.length, 'new worlds must start with five to eight coordinate chunks');
+assert(state.locations.every((location) => Number.isSafeInteger(location.chunkX) && Number.isSafeInteger(location.chunkY) && location.chunkId === getChunkId(location.chunkX!, location.chunkY!)), 'generated locations must carry canonical chunk coordinates');
+const otherSeedWorld = createInitialWorld('different-procedural-world', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'different-procedural-world'));
+assert(JSON.stringify(state.locations.map((location) => [location.chunkX, location.chunkY])) !== JSON.stringify(otherSeedWorld.locations.map((location) => [location.chunkX, location.chunkY])), 'different seeds must generate different chunk layouts');
+const startingLocation = state.locations.find((location) => location.id === state.currentLocationId)!;
+const oldChunkIds = new Set(state.loadedChunkIds);
+const scoutWithChunk = performGameAction(structuredClone(state), { type: 'scout' }).state;
+const scoutedLocation = scoutWithChunk.locations.find((location) => !state.locations.some((existing) => existing.id === location.id));
+assert(Boolean(scoutedLocation?.chunkId && !oldChunkIds.has(scoutedLocation.chunkId) && getAdjacentChunkCoordinates({ x: startingLocation.chunkX!, y: startingLocation.chunkY! }).some(({ x, y }) => x === scoutedLocation.chunkX && y === scoutedLocation.chunkY)), 'scouting must allocate a connected, previously unused neighboring chunk');
+const chunkId = state.locations[0]!.chunkId!;
+const testChunk = createWorldChunkState({
+  id: chunkId,
+  x: state.locations[0]!.chunkX!,
+  y: state.locations[0]!.chunkY!,
+  lastSimulatedWorldTick: state.worldTick,
+  locations: state.locations.filter((location) => location.chunkId === chunkId),
+  creatures: state.creatures.filter((creature) => state.locations.find((location) => location.id === creature.locationId)?.chunkId === chunkId),
+  npcs: state.npcs.filter((npc) => state.locations.find((location) => location.id === npc.locationId)?.chunkId === chunkId),
+  settlements: state.settlements.filter((settlement) => state.locations.find((location) => location.id === settlement.locationId)?.chunkId === chunkId),
+  scars: [],
+});
+const caughtUpChunk = advanceInactiveWorldChunk(testChunk, state.seed, 8);
+assert(caughtUpChunk.lastSimulatedWorldTick === 8 && JSON.stringify(caughtUpChunk) === JSON.stringify(advanceInactiveWorldChunk(testChunk, state.seed, 8)), 'inactive chunk catch-up must advance its cursor and reproduce the same result for a fixed seed and interval');
+assert(JSON.stringify(advanceInactiveWorldChunk(caughtUpChunk, state.seed, 8)) === JSON.stringify(caughtUpChunk), 'inactive chunk catch-up must be idempotent at the same world tick');
 assert(state.currentLocationId === repeated.currentLocationId, 'a fixed seed and profession must reproduce the opening location');
 assert(state.locations.every((location) => location.buildings.length >= 2), 'generated locations must include buildings');
 assert(state.npcs.some((npc) => npc.special), 'the world must generate notable NPCs');
-const canonNames = ['Iria Voss', 'Raúl Quilla', 'Sena Kade', 'Noem Ketz', 'Yara Marea'];
-assert(canonNames.every((name) => state.npcs.some((npc) => npc.name === name)), 'all named Voyage NPCs must be present alongside generated contacts');
+const canonNames = new Set(['Iria Voss', 'Raúl Quilla', 'Sena Kade', 'Noem Ketz', 'Yara Marea']);
+assert(state.npcs.every((npc) => !canonNames.has(npc.name)) && JSON.stringify(state.npcs.map((npc) => npc.name)) !== JSON.stringify(otherSeedWorld.npcs.map((npc) => npc.name)), 'worlds must use seed-specific generated NPC identities instead of fixed named characters');
 assert(state.scars[0]?.residentCreatureIds?.length, 'the initial Scar must contain generated resident fauna');
 assert(state.creatures.some((creature) => creature.locationId === state.scars[0]?.id), 'Scar fauna must exist in the world state');
 assert(state.scars[0]?.creatures.length && state.creatures.filter((creature) => creature.locationId === state.scars[0]?.id).every((creature) => creature.environment === state.scars[0]?.environment), 'the initial Scar must record real resident species and its internal biome');
@@ -155,17 +197,92 @@ for (const [label, entries] of Object.entries({ locations: state.locations, crea
 const anatomyDepth = (nodes: NonNullable<(typeof state.creatures)[number]['anatomy']>, depth = 1): number => nodes.reduce((maximum, node) => Math.max(maximum, node.children.length ? anatomyDepth(node.children, depth + 1) : depth), depth - 1);
 assert(state.creatures.every((creature) => (creature.anatomy?.length ?? 0) >= 4), 'generated creatures must receive a compositional anatomy');
 assert(state.creatures.some((creature) => anatomyDepth(creature.anatomy ?? []) >= 3), 'generated anatomy must include multiple nested subpart levels');
+assert(state.creatures.every((creature) => creature.traits.length >= 3 && Boolean(creature.lineage) && creature.threat >= 1 && creature.threat <= 10), 'new creatures must carry traits, lineage and a bounded power scale');
+assert(state.creatures.every((creature) => ['inferior', 'intermedio', 'superior'].includes(creature.lineageTier) && typeof creature.lineageEvolvable === 'boolean' && creature.lineageXp === 0 && !creature.lineageBondRewarded && !creature.powerExtracted), 'generated creatures must have a stable bloodline rank and evolution state');
+assert(state.player.beastPowers.length === 0, 'new characters must start without inherited beast powers');
+const morphologySample = Array.from({ length: 400 }, (_, index) => generateCreature(`morphology-frequency-${index}`, 'neon', 'morphology-test'));
+const variantRate = morphologySample.filter((creature) => creature.variant !== 'fenotipo basal').length / morphologySample.length;
+const subvariantRate = morphologySample.filter((creature) => creature.subvariant).length / morphologySample.length;
+const tertiaryRate = morphologySample.filter((creature) => creature.tertiaryVariant).length / morphologySample.length;
+assert(variantRate >= 0.6 && variantRate <= 0.95, 'main creature variants must be common but not universal');
+assert(subvariantRate >= 0.1 && subvariantRate <= 0.22, 'creature subvariants must remain uncommon');
+assert(tertiaryRate >= 0.01 && tertiaryRate <= 0.06 && morphologySample.every((creature) => !creature.tertiaryVariant || Boolean(creature.subvariant)), 'tertiary variants must be rare and require a subvariant');
+assert(morphologySample.every((creature) => new Set(creature.preySpecies).size === creature.preySpecies.length && !creature.preySpecies.includes(creature.species)), 'predator prey lists must contain unique species and exclude the predator species');
+const encounterVariant = generateCreatureVariant('phenotype-encounter-variant', morphologySample[0]!);
+assert(encounterVariant.species === morphologySample[0]!.species && encounterVariant.traits.length > morphologySample[0]!.traits.length && encounterVariant.abilities.length > morphologySample[0]!.abilities.length && (!encounterVariant.tertiaryVariant || Boolean(encounterVariant.subvariant)), 'encounter variants must preserve species identity and expose their added traits and abilities');
+const bondState = structuredClone(state);
+const bondTarget = bondState.creatures.find((creature) => creature.locationId === bondState.currentLocationId && creature.health > 0)!;
+assert(bondTarget, 'the bonding test needs fauna in the starting sector');
+bondTarget.health = 1;
+for (const member of bondState.creatures.filter((creature) => creature.lineage === bondTarget.lineage)) {
+  member.lineageTier = 'inferior';
+  member.lineageEvolvable = true;
+  member.lineageXp = 2;
+}
+bondState.player.attributes.sintonia = 100;
+const tamedState = performAction(bondState, { type: 'bondCreature', targetId: bondTarget.id, method: 'domar' }).state;
+const tamedCreature = tamedState.creatures.find((creature) => creature.id === bondTarget.id)!;
+assert(tamedCreature.bond?.kind === 'domada' && tamedCreature.bond.loyalty === 75 && tamedCreature.lineageTier === 'intermedio', 'domestication must establish a loyal bond and evolve a lineage at its threshold');
+const releasedState = performAction(tamedState, { type: 'releaseCreature', targetId: bondTarget.id }).state;
+const reboundState = performAction(releasedState, { type: 'bondCreature', targetId: bondTarget.id, method: 'domar' }).state;
+assert(reboundState.creatures.find((creature) => creature.id === bondTarget.id)?.lineageXp === tamedCreature.lineageXp, 'rebonding one creature must not farm repeated lineage experience');
+const absorbedPowerState = performAction(tamedState, { type: 'extractCreaturePower', targetId: bondTarget.id }).state;
+assert(absorbedPowerState.player.beastPowers.length === 1 && absorbedPowerState.player.beastPowers[0]?.bonus === 2 && absorbedPowerState.creatures.find((creature) => creature.id === bondTarget.id)?.powerExtracted, 'absorbing a bonded creature must grant a lineage-scaled mechanical power exactly once');
+assert(migrateGameState(absorbedPowerState).player.beastPowers.length === 1, 'beast powers and their creature provenance must survive save validation');
+const unpoweredCheck = performAction(state, { type: 'forage' });
+const poweredCheckState = structuredClone(state);
+poweredCheckState.player.beastPowers = [{ id: 'test-beast-power', name: 'lectura de entorno', sourceCreatureId: state.creatures[0]!.id, sourceSpecies: state.creatures[0]!.species, lineage: state.creatures[0]!.lineage, lineageTier: 'intermedio', attribute: 'ingenio', bonus: 2, acquiredTick: 0 }];
+const poweredCheck = performAction(poweredCheckState, { type: 'forage' });
+assert((poweredCheck.roll?.total ?? 0) - (unpoweredCheck.roll?.total ?? 0) === 4, 'inherited powers must change compatible checks rather than remain cosmetic');
+const travelState = structuredClone(tamedState);
+const travelFrom = travelState.locations.find((location) => location.id === travelState.currentLocationId)!;
+const travelDestination = travelState.locations.find((location) => location.id === travelFrom.connections[0])!;
+assert(travelDestination, 'the companion travel test needs a connected destination');
+const traveledWithBond = performAction(travelState, { type: 'travel', locationId: travelDestination.id }).state;
+assert(traveledWithBond.creatures.find((creature) => creature.id === bondTarget.id)?.locationId === travelDestination.id, 'bonded creatures must follow their owner between sectors');
+const enslaveState = structuredClone(state);
+const enslaveTarget = enslaveState.creatures.find((creature) => creature.locationId === enslaveState.currentLocationId && creature.health > 0)!;
+enslaveTarget.health = 1;
+enslaveState.player.attributes.fuerza = 100;
+const enslavedState = performAction(enslaveState, { type: 'bondCreature', targetId: enslaveTarget.id, method: 'esclavizar' }).state;
+const enslavedCreature = enslavedState.creatures.find((creature) => creature.id === enslaveTarget.id)!;
+assert(enslavedCreature.bond?.kind === 'esclavizada' && enslavedCreature.bond.loyalty === 25, 'enslavement must create a distinct, low-loyalty bond');
+let rebellionState = enslavedState;
+for (let hour = 0; hour < 25; hour += 1) rebellionState = advanceWorld(rebellionState).state;
+assert(!rebellionState.creatures.find((creature) => creature.id === enslaveTarget.id)?.bond && rebellionState.events.some((event) => event.title === 'Criatura liberada'), 'enslaved creatures must eventually break free if loyalty is neglected');
+const lineageTrainingState = structuredClone(state);
+const lineageTarget = lineageTrainingState.creatures.find((creature) => creature.locationId === lineageTrainingState.currentLocationId)!;
+for (const member of lineageTrainingState.creatures.filter((creature) => creature.lineage === lineageTarget.lineage)) {
+  member.lineageTier = 'inferior';
+  member.lineageEvolvable = true;
+  member.lineageXp = 2;
+}
+lineageTarget.bond = { kind: 'domada', ownerId: lineageTrainingState.player.id, loyalty: 75, bondedAtTick: 0 };
+const trainedLineage = performAction(lineageTrainingState, { type: 'trainBloodline', targetId: lineageTarget.id }).state;
+assert(trainedLineage.creatures.find((creature) => creature.id === lineageTarget.id)?.lineageTier === 'intermedio' && trainedLineage.player.credits === lineageTrainingState.player.credits - 25, 'paid lineage training must advance shared evolvable bloodlines');
 assert(state.player.inventory.every((item) => item.contextBiomeId === state.locations.find((location) => location.id === state.currentLocationId)?.biomeId), 'starting equipment must retain the current location biome context');
 
 const oldBiomeSave = structuredClone(state);
 oldBiomeSave.schemaVersion = 1;
 for (const location of oldBiomeSave.locations) { delete location.biomeId; delete location.biomeName; }
-for (const creature of oldBiomeSave.creatures) { delete creature.biomeId; delete creature.biomeName; delete creature.archetypeId; delete creature.bodyPlan; delete creature.origin; delete creature.anatomy; }
+for (const creature of oldBiomeSave.creatures) { delete creature.biomeId; delete creature.biomeName; delete creature.archetypeId; delete creature.bodyPlan; delete creature.origin; delete creature.anatomy; delete creature.traits; delete creature.lineage; delete creature.lineageTier; delete creature.lineageEvolvable; delete creature.lineageXp; delete creature.lineageBondRewarded; delete creature.powerExtracted; delete creature.bond; delete creature.subvariant; delete creature.tertiaryVariant; }
+delete oldBiomeSave.player.beastPowers;
 for (const settlement of oldBiomeSave.settlements) { delete settlement.biomeId; delete settlement.biomeName; }
 for (const scar of oldBiomeSave.scars) { delete scar.biomeId; delete scar.biomeName; delete scar.originBiomeId; delete scar.originBiomeName; delete scar.originEnvironment; }
 for (const item of [...oldBiomeSave.player.inventory, ...oldBiomeSave.player.installedCyberware]) { delete item.contextBiomeId; delete item.contextBiomeName; }
 for (const npc of oldBiomeSave.npcs) for (const item of npc.inventory) { delete item.contextBiomeId; delete item.contextBiomeName; }
-assert(migrateGameState(oldBiomeSave).schemaVersion === 5, 'legacy saves without new biome and anatomy metadata must remain loadable');
+const migratedOldBiomeSave = migrateGameState(oldBiomeSave);
+assert(migratedOldBiomeSave.schemaVersion === 8 && migratedOldBiomeSave.creatures.every((creature) => creature.traits.length > 0 && Boolean(creature.lineage) && Boolean(creature.lineageTier) && !creature.powerExtracted) && migratedOldBiomeSave.player.beastPowers.length === 0, 'legacy creature records and characters must receive compatible bloodline defaults');
+const legacyCreaturePowerSave = structuredClone(state);
+legacyCreaturePowerSave.schemaVersion = 6;
+legacyCreaturePowerSave.creatures[0]!.threat = 13;
+assert(migrateGameState(legacyCreaturePowerSave).creatures[0]?.threat === 10, 'legacy creature power values must fit the current 0–10 scale');
+const malformedPhenotypeSave = structuredClone(state);
+malformedPhenotypeSave.creatures[0]!.subvariant = undefined;
+malformedPhenotypeSave.creatures[0]!.tertiaryVariant = 'de anatomía recursiva';
+let malformedPhenotypeRejected = false;
+try { migrateGameState(malformedPhenotypeSave); } catch { malformedPhenotypeRejected = true; }
+assert(malformedPhenotypeRejected, 'a tertiary phenotype without its required subvariant must be rejected');
 
 const malformedAnatomySave = structuredClone(state);
 malformedAnatomySave.creatures[0]!.anatomy = [{ id: 'broken-part', name: 'Parte rota', function: 'inválida', quantity: -1, children: [] }];
@@ -451,7 +568,7 @@ for (const scar of preDissipationSave.scars) {
   delete legacyScar.dissipatedAtTick;
 }
 const migratedV2Save = migrateGameState(preDissipationSave);
-assert(migratedV2Save.schemaVersion === 5 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
+assert(migratedV2Save.schemaVersion === 8 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
 const malformedScarTimestampCases: Array<[string, (scar: typeof state.scars[number]) => void]> = [
   ['missing creation tick', (scar) => { delete (scar as Partial<typeof scar>).createdAtTick; }],
   ['non-numeric creation tick', (scar) => { (scar as unknown as Record<string, unknown>).createdAtTick = 'inicio'; }],
@@ -761,14 +878,15 @@ const boughtAmmunition = ammunitionPurchase.state.player.inventory.find((item) =
 assert(boughtAmmunition?.category === 'material' && !boughtAmmunition.slot, 'purchased ammunition must not become an equippable weapon');
 
 const dialogueState = createInitialWorld('canon-dialogue-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'canon-dialogue-seed'));
-const ira = dialogueState.npcs.find((npc) => npc.name === 'Iria Voss');
-assert(ira, 'Iria Voss must be generated');
-ira.disposition = 100;
-dialogueState.currentLocationId = ira.locationId;
+const contact = dialogueState.npcs.find((npc) => npc.locationId === dialogueState.currentLocationId);
+assert(contact, 'the opening location must contain a generated contact');
+contact.basicInfo = 'Una ruta local cambia con la marea de ceniza.';
+contact.hiddenInfo = 'El corredor norte evita el peaje de la facción.';
+contact.disposition = 100;
 dialogueState.player.attributes.ingenio = 10;
-const dialogue = performAction(dialogueState, { type: 'interactNpc', npcId: ira.id, approach: 'conversar' });
-assert(dialogue.narrative.includes('bestias y tecnología'), 'successful conversation must use the canonical public information');
-assert(dialogue.narrative.includes('modelos predictivos'), 'hidden information must require a successful high-trust conversation');
+const dialogue = performAction(dialogueState, { type: 'interactNpc', npcId: contact.id, approach: 'conversar' });
+assert(dialogue.narrative.includes('Una ruta local cambia con la marea de ceniza'), 'successful conversation must use the contact public information');
+assert(dialogue.narrative.includes('El corredor norte evita el peaje'), 'hidden information must require a successful high-trust conversation');
 
 const apexState = createInitialWorld('apex-uniqueness-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'apex-uniqueness-seed'));
 const apexScar = apexState.scars[0];
@@ -786,7 +904,7 @@ assert(lethalCreature, 'the death fixture needs a generated enemy');
 lethalCreature.locationId = deathState.currentLocationId;
 lethalCreature.health = 500;
 lethalCreature.maxHealth = 500;
-lethalCreature.threat = 100;
+lethalCreature.threat = 10;
 lethalCreature.aggression = 10;
 lethalCreature.behavior = 'defiende su territorio y persigue intrusos';
 lethalCreature.abilities = ['mordida de presión'];
@@ -797,4 +915,4 @@ assert(migrateGameState(fatalAttack.state).player.health === 0, 'a terminal char
 const afterDeath = performAction(fatalAttack.state, { type: 'wait' });
 assert(afterDeath.state.tick === fatalAttack.state.tick && afterDeath.state.player.health === 0, 'a dead character must not take further world turns or recover');
 
-console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; scout fauna; fact-grounded narration; canon NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing.');
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing.');

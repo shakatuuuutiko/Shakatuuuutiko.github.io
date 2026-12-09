@@ -84,6 +84,7 @@ export function createCharacter(name: string, profession: string, seed: string):
     credits: 145,
     inventory: [],
     installedCyberware: [],
+    beastPowers: [],
     equipped: {},
     cyberwareLoad: 0,
     cyberwareLimit: 3,
