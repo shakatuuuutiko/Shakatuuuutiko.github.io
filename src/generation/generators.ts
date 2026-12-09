@@ -405,7 +405,7 @@ export function createInitialWorld(seed: string | number, player: Character): Ga
   const itemsForIntro = initialInventory.length;
   const openingHour = intBetween(createRng(forkSeed(seed, 'opening-hour')), 16, 22);
   return {
-    schemaVersion: GAME_SCHEMA_VERSION, seed: rootSeed, tick: 0, day: 1, hour: openingHour, player: safePlayer,
+    schemaVersion: GAME_SCHEMA_VERSION, seed: rootSeed, tick: 0, worldTick: 0, actionCount: 0, day: 1, hour: openingHour, player: safePlayer,
     currentLocationId: startId, locations: readyLocations,
     creatures: [...creatures, ...scarResidents], npcs, factions, settlements, scars: [scar], missions,
     events: [

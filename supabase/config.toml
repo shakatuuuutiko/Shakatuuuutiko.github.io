@@ -1,0 +1,5 @@
+[functions.world-api]
+verify_jwt = true
+
+[functions.advance-world]
+verify_jwt = false

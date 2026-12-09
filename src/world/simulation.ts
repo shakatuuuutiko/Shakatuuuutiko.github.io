@@ -76,11 +76,11 @@ function advanceScars(
   scars: readonly Scar[],
   seed: string,
   tick: number,
-  expeditionScarId: string | undefined,
+  protectedScarIds: ReadonlySet<string>,
   events: WorldEvent[],
 ): Scar[] {
   return scars.map((scar) => {
-    if (!isScarAccessible(scar) || scar.id === expeditionScarId) return scar;
+    if (!isScarAccessible(scar) || protectedScarIds.has(scar.id)) return scar;
     const age = Math.max(0, tick - scar.createdAtTick);
     const chanceThisTick = calculateScarDissipationChance(scar.instability, age);
     if (chanceThisTick <= 0) return scar;
@@ -433,13 +433,13 @@ function advanceFactionMarkets(
 }
 
 /** Advances one deterministic world hour and returns a new, immutable game state. */
-export function advanceWorld(state: GameState): { state: GameState; events: WorldEvent[] } {
-  const tick = state.tick + 1;
+export function advanceWorld(state: GameState, protectedScarIds: ReadonlySet<string> = new Set(state.expedition ? [state.expedition.scarId] : [])): { state: GameState; events: WorldEvent[] } {
+  const tick = state.worldTick + 1;
   const rng = createRng(`${state.seed}:${tick}`);
   const events: WorldEvent[] = [];
   let factions = advanceFactions(state.factions, tick, rng, events);
   const settlements = advanceSettlements(state.settlements, state.locations, tick, rng, events);
-  const scars = advanceScars(state.scars, state.seed, tick, state.expedition?.scarId, events);
+  const scars = advanceScars(state.scars, state.seed, tick, protectedScarIds, events);
   const creatures = advanceCreatures(state.creatures, state.locations, scars, tick, rng, events);
   const npcs = advanceNpcMarkets(state.npcs, settlements, state.locations, tick, rng, events);
   factions = advanceFactionMarkets(factions, settlements, tick, rng, events);
@@ -449,7 +449,8 @@ export function advanceWorld(state: GameState): { state: GameState; events: Worl
   const day = Math.max(0, Math.floor(Number.isFinite(state.day) ? state.day : 0)) + Math.floor(hourTotal / 24);
   const nextState: GameState = {
     ...state,
-    tick,
+    tick: state.tick + 1,
+    worldTick: tick,
     day,
     hour,
     factions,
