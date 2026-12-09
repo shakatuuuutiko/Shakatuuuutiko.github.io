@@ -1,11 +1,12 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import type { GameState } from '../../../src/engine/types.ts';
+import type { GameState, WorldChunkState } from '../../../src/engine/types.ts';
 import { advanceWorld } from '../../../src/world/simulation.ts';
 import type { CharacterState } from '../shared/state.ts';
 import { composeGameState, splitGameState, type WorldState } from '../shared/state.ts';
 
 const MAX_HOURS_PER_WORLD_PER_RUN = 24;
 const MAX_WORLDS_PER_RUN = 100;
+const ACTIVE_CHUNK_PRESENCE_MILLISECONDS = 2 * 60 * 1000;
 
 function requiredEnv(name: string): string {
   const value = Deno.env.get(name);
@@ -42,28 +43,40 @@ Deno.serve(async (request) => {
       if (dueHours < 1) continue;
 
       const { data: characters, error: characterError } = await client.from('characters')
-        .select('state,status').eq('world_id', world.id);
+        .select('state,status,active_chunk_id,last_active_at').eq('world_id', world.id);
       if (characterError) throw characterError;
       if (!characters?.length) continue;
 
       const storedCharacters = characters.map((entry) => ({ state: entry.state as CharacterState, status: entry.status }));
       const activeCharacters = storedCharacters.filter((entry) => entry.status === 'alive').map((entry) => entry.state);
+      const activeSince = now.getTime() - ACTIVE_CHUNK_PRESENCE_MILLISECONDS;
+      const activeChunkIds = [...new Set((characters ?? [])
+        .filter((entry) => entry.status === 'alive' && entry.active_chunk_id && Date.parse(entry.last_active_at ?? '') >= activeSince)
+        .map((entry) => entry.active_chunk_id as string))];
       const protectedScarIds = new Set(activeCharacters
         .map((character) => character.expedition?.scarId)
         .filter((scarId): scarId is string => Boolean(scarId)));
       const seedCharacter = storedCharacters[0]?.state;
       if (!seedCharacter) continue;
 
-      let simulated: GameState = composeGameState(state, seedCharacter);
+      const { data: storedChunks, error: chunkError } = activeChunkIds.length
+        ? await client.from('world_chunks').select('state').eq('world_id', world.id).in('chunk_id', activeChunkIds)
+        : { data: [], error: null };
+      if (chunkError) throw chunkError;
+      const activeChunks = (storedChunks ?? []).map((entry) => entry.state as WorldChunkState);
+      const legacyState = state as WorldState & Partial<Pick<GameState, 'locations' | 'creatures' | 'npcs' | 'settlements' | 'scars'>>;
+      const chunksForSimulation = activeChunks.length > 0 || !legacyState.locations?.length ? activeChunks : undefined;
+      let simulated: GameState = composeGameState(state, seedCharacter, chunksForSimulation);
       for (let hour = 0; hour < dueHours; hour += 1) {
         simulated = advanceWorld(simulated, protectedScarIds).state;
       }
       const split = splitGameState(simulated, state.startLocationId);
-      const { data: version, error: commitError } = await client.rpc('commit_world_clock', {
+      const { data: version, error: commitError } = await client.rpc('commit_world_clock_v2', {
         p_world_id: world.id,
         p_expected_version: world.version,
         p_world_state: split.world,
         p_last_simulated_at: new Date(lastSimulatedAt + dueHours * interval).toISOString(),
+        p_chunks: split.chunks,
       });
       if (commitError) throw commitError;
       if (version !== null) {

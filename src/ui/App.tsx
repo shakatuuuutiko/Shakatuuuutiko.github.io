@@ -27,6 +27,7 @@ interface MultiplayerGameSession {
   worldId: string;
   characterId: string;
   performAction: (action: GameAction) => Promise<ActionOutcome>;
+  heartbeat: () => Promise<{ lastActiveAt: string }>;
   onExitToLobby: () => void;
 }
 
@@ -189,6 +190,11 @@ function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
     return outcome;
   }, [api, selectedWorld, activeCharacter]);
 
+  const heartbeat = useCallback(async () => {
+    if (!api || !selectedWorld || !activeCharacter) throw new Error('No se pudo actualizar la presencia del personaje.');
+    return api.heartbeat(selectedWorld.id, activeCharacter.id);
+  }, [api, selectedWorld, activeCharacter]);
+
   const exitToLobby = useCallback(() => {
     setActiveCharacter(null);
     setRemoteGame(null);
@@ -205,6 +211,7 @@ function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
       worldId: selectedWorld.id,
       characterId: activeCharacter.id,
       performAction: performRemoteAction,
+      heartbeat,
       onExitToLobby: exitToLobby,
     }} />;
   }
@@ -936,6 +943,22 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
     }, 15_000);
     return () => window.clearInterval(timer);
   }, [game?.seed, multiplayer?.worldId]);
+
+  useEffect(() => {
+    if (!multiplayer) return;
+    let active = true;
+    const sendHeartbeat = () => {
+      void multiplayer.heartbeat().catch((error: unknown) => {
+        if (active) setToast(error instanceof Error ? `Presencia multijugador: ${error.message}` : 'No se pudo actualizar la presencia multijugador.');
+      });
+    };
+    sendHeartbeat();
+    const timer = window.setInterval(sendHeartbeat, 30_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [multiplayer?.worldId, multiplayer?.characterId, multiplayer?.heartbeat]);
 
   useEffect(() => {
     if (!presentationReady || !presentationStoredRef.current) return;

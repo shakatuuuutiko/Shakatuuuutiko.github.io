@@ -1,10 +1,12 @@
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { createCharacter, professions } from '../../../src/engine/character.ts';
 import type { GameAction } from '../../../src/engine/actions.ts';
-import type { Character, GameState } from '../../../src/engine/types.ts';
+import type { Character, GameState, WorldChunkState } from '../../../src/engine/types.ts';
 import { performGameAction } from '../../../src/application/actions.ts';
 import { createInitialWorld } from '../../../src/generation/generators.ts';
 import { migrateGameState } from '../../../src/persistence/gameStateMigration.ts';
+import { advanceInactiveWorldChunk } from '../../../src/world/chunkState.ts';
+import { getChunkNeighborhoodIds, LEGACY_CHUNK_ID } from '../../../src/world/chunkCoordinates.ts';
 import { composeGameState, newCharacterState, splitGameState, type CharacterState, type WorldState } from '../shared/state.ts';
 
 type JsonRecord = Record<string, unknown>;
@@ -14,6 +16,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 const MAX_ACTION_RETRIES = 3;
+const ACTIVE_CHUNK_PRESENCE_MILLISECONDS = 2 * 60 * 1000;
 
 class RequestError extends Error {
   constructor(message: string, readonly status: number) {
@@ -113,6 +116,28 @@ async function getCharacter(client: SupabaseClient, worldId: string, characterId
   return data as JsonRecord;
 }
 
+async function getActiveChunkIds(client: SupabaseClient, worldId: string, startChunkId: string): Promise<Set<string>> {
+  const activeSince = new Date(Date.now() - ACTIVE_CHUNK_PRESENCE_MILLISECONDS).toISOString();
+  const { data, error } = await client.from('characters').select('active_chunk_id')
+    .eq('world_id', worldId).eq('status', 'alive').gte('last_active_at', activeSince);
+  if (error) throw error;
+  return new Set((data ?? []).map((entry) => {
+    return entry.active_chunk_id ?? startChunkId;
+  }));
+}
+
+async function loadNeighborhoodChunks(
+  client: SupabaseClient,
+  worldId: string,
+  centerChunkId: string,
+): Promise<WorldChunkState[]> {
+  const chunkIds = getChunkNeighborhoodIds(centerChunkId);
+  const { data, error } = await client.from('world_chunks').select('state')
+    .eq('world_id', worldId).in('chunk_id', chunkIds);
+  if (error) throw error;
+  return (data ?? []).map((entry) => entry.state as WorldChunkState);
+}
+
 function summaryWorld(world: JsonRecord, role: 'owner' | 'player'): JsonRecord {
   return {
     id: world.id,
@@ -152,7 +177,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
     const joinCode = crypto.randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase();
     const startLocationId = state.currentLocationId;
     const split = splitGameState(state, startLocationId);
-    const { error } = await client.rpc('create_world_bundle', {
+    const { error } = await client.rpc('create_world_bundle_v2', {
       p_world_id: worldId,
       p_owner_id: userId,
       p_name: name,
@@ -163,6 +188,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
       p_character_name: character.name,
       p_profession: profession,
       p_character_state: split.character,
+      p_chunks: split.chunks,
       p_real_seconds_per_game_hour: 300,
     });
     if (error) throw error;
@@ -189,7 +215,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
     const joinCode = crypto.randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase();
     const dead = state.player.health <= 0;
     const split = splitGameState(state, state.currentLocationId);
-    const { error } = await client.rpc('create_world_bundle', {
+    const { error } = await client.rpc('create_world_bundle_v2', {
       p_world_id: worldId,
       p_owner_id: userId,
       p_name: name,
@@ -200,6 +226,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
       p_character_name: state.player.name,
       p_profession: state.player.profession,
       p_character_state: split.character,
+      p_chunks: split.chunks,
       p_character_status: dead ? 'dead' : 'alive',
       p_died_at: dead ? new Date().toISOString() : null,
       p_real_seconds_per_game_hour: 300,
@@ -251,17 +278,18 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
     const worldState = world.state as WorldState;
     const characterSeed = `${world.seed}:${userId}:${crypto.randomUUID()}`;
     const player: Character = createCharacter(name, profession, characterSeed);
-    const characterState = newCharacterState(player, worldState.startLocationId, worldState);
+    const characterState = newCharacterState(player, worldState.startLocationId, worldState, worldState.startChunkId);
     const characterId = crypto.randomUUID();
     const { error } = await client.from('characters').insert({
       id: characterId, world_id: worldId, owner_id: userId, name: player.name, profession, state: characterState,
+      active_chunk_id: characterState.currentChunkId, last_active_at: new Date().toISOString(),
     });
     if (error?.code === '23514') throw new RequestError('Ya tienes 3 personajes vivos en este mundo. Archiva uno antes de crear otro.', 409);
     if (error) throw error;
     return { id: characterId, name: player.name, profession, status: 'alive', diedAt: null, createdAt: new Date().toISOString() };
   }
 
-  if (operation === 'load_game') {
+  if (operation === 'heartbeat') {
     const worldId = text(body.worldId, 'El mundo', 64);
     const characterId = text(body.characterId, 'El personaje', 64);
     await assertMembership(client, worldId, userId);
@@ -269,8 +297,59 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
       getWorld(client, worldId),
       getCharacter(client, worldId, characterId, userId),
     ]);
-    if (character.status !== 'alive') throw new RequestError('Este personaje no está vivo. Puedes crear otro desde el selector.', 409);
-    return { state: composeGameState(world.state as WorldState, character.state as CharacterState) };
+    if (character.status !== 'alive') throw new RequestError('Este personaje ya no puede permanecer activo.', 409);
+    const characterState = character.state as CharacterState;
+    const activeChunkId = characterState.currentChunkId
+      ?? (world.state as WorldState).startChunkId
+      ?? LEGACY_CHUNK_ID;
+    const lastActiveAt = new Date().toISOString();
+    const { error } = await client.from('characters').update({
+      active_chunk_id: activeChunkId,
+      last_active_at: lastActiveAt,
+    }).eq('id', characterId).eq('world_id', worldId).eq('owner_id', userId);
+    if (error) throw error;
+    return { lastActiveAt };
+  }
+
+  if (operation === 'load_game') {
+    const worldId = text(body.worldId, 'El mundo', 64);
+    const characterId = text(body.characterId, 'El personaje', 64);
+    await assertMembership(client, worldId, userId);
+    for (let attempt = 0; attempt < MAX_ACTION_RETRIES; attempt += 1) {
+      const [world, character] = await Promise.all([
+        getWorld(client, worldId),
+        getCharacter(client, worldId, characterId, userId),
+      ]);
+      if (character.status !== 'alive') throw new RequestError('Este personaje no está vivo. Puedes crear otro desde el selector.', 409);
+      const worldState = world.state as WorldState;
+      const storedCharacterState = character.state as CharacterState;
+      const centerChunkId = storedCharacterState.currentChunkId ?? worldState.startChunkId ?? LEGACY_CHUNK_ID;
+      const characterState = { ...storedCharacterState, currentChunkId: centerChunkId };
+      const chunks = await loadNeighborhoodChunks(client, worldId, centerChunkId);
+      const activeChunkIds = await getActiveChunkIds(client, worldId, worldState.startChunkId ?? LEGACY_CHUNK_ID);
+      const protectedScarIds = new Set(characterState.expedition ? [characterState.expedition.scarId] : []);
+      const updatedChunks = chunks.map((chunk) => activeChunkIds.has(chunk.id)
+        ? chunk
+        : advanceInactiveWorldChunk(chunk, worldState.seed, worldState.worldTick, protectedScarIds));
+      const changedChunks = updatedChunks.filter((chunk) => chunk.lastSimulatedWorldTick < worldState.worldTick);
+      if (changedChunks.length > 0) {
+        const { data: version, error } = await client.rpc('commit_world_chunks_v2', {
+          p_world_id: worldId,
+          p_expected_version: world.version,
+          p_chunks: changedChunks,
+        });
+        if (error) throw error;
+        if (version === null) continue;
+        world.version = version;
+      }
+      const { error: presenceError } = await client.from('characters').update({
+        active_chunk_id: centerChunkId,
+        last_active_at: new Date().toISOString(),
+      }).eq('id', characterId).eq('world_id', worldId).eq('owner_id', userId);
+      if (presenceError) throw presenceError;
+      return { state: composeGameState(worldState, characterState, updatedChunks.length ? updatedChunks : undefined) };
+    }
+    throw new RequestError('El mundo cambió mientras se cargaba la zona. Vuelve a intentarlo.', 409);
   }
 
   if (operation === 'perform_action') {
@@ -285,20 +364,55 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
         getCharacter(client, worldId, characterId, userId),
       ]);
       if (character.status !== 'alive') throw new RequestError('Este personaje ya no puede actuar.', 409);
-      const state = composeGameState(world.state as WorldState, character.state as CharacterState);
+      const worldState = world.state as WorldState;
+      const storedCharacterState = character.state as CharacterState;
+      const centerChunkId = storedCharacterState.currentChunkId ?? worldState.startChunkId ?? LEGACY_CHUNK_ID;
+      const characterState = { ...storedCharacterState, currentChunkId: centerChunkId };
+      const chunks = await loadNeighborhoodChunks(client, worldId, centerChunkId);
+      const activeChunkIds = await getActiveChunkIds(client, worldId, worldState.startChunkId ?? LEGACY_CHUNK_ID);
+      const protectedScarIds = new Set(characterState.expedition ? [characterState.expedition.scarId] : []);
+      const updatedChunks = chunks.map((chunk) => activeChunkIds.has(chunk.id)
+        ? chunk
+        : advanceInactiveWorldChunk(chunk, worldState.seed, worldState.worldTick, protectedScarIds));
+      const changedChunks = updatedChunks.filter((chunk) => chunk.lastSimulatedWorldTick < worldState.worldTick);
+      if (changedChunks.length > 0) {
+        const { data: version, error } = await client.rpc('commit_world_chunks_v2', {
+          p_world_id: worldId,
+          p_expected_version: world.version,
+          p_chunks: changedChunks,
+        });
+        if (error) throw error;
+        if (version === null) continue;
+        world.version = version;
+      }
+      const presenceAt = new Date().toISOString();
+      const { error: presenceError } = await client.from('characters').update({
+        active_chunk_id: centerChunkId,
+        last_active_at: presenceAt,
+      }).eq('id', characterId).eq('world_id', worldId).eq('owner_id', userId);
+      if (presenceError) throw presenceError;
+
+      const state = composeGameState(worldState, characterState, updatedChunks.length ? updatedChunks : undefined);
       const outcome = performGameAction(state, action);
       if (outcome.state.actionCount === state.actionCount) return outcome;
-      const split = splitGameState(outcome.state, (world.state as WorldState).startLocationId);
-      const { data: version, error } = await client.rpc('commit_character_action', {
+      const split = splitGameState(outcome.state, worldState.startLocationId);
+      const { data: version, error } = await client.rpc('commit_character_action_v2', {
         p_world_id: worldId,
         p_character_id: characterId,
         p_owner_id: userId,
         p_expected_version: world.version,
         p_world_state: split.world,
         p_character_state: split.character,
+        p_chunks: split.chunks,
       });
       if (error) throw error;
-      if (version !== null) return outcome;
+      if (version !== null) {
+        const resultingChunks = await loadNeighborhoodChunks(client, worldId, split.character.currentChunkId);
+        return {
+          ...outcome,
+          state: composeGameState(split.world, split.character, resultingChunks),
+        };
+      }
     }
     throw new RequestError('El mundo cambió mientras se resolvía tu acción. Vuelve a intentarlo.', 409);
   }

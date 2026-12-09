@@ -71,6 +71,8 @@ export const loadCharacterGame = (worldId: string, characterId: string) =>
   request<{ state: GameState }>('load_game', { worldId, characterId });
 export const performRemoteAction = (worldId: string, characterId: string, action: GameAction) =>
   request<ActionOutcome>('perform_action', { worldId, characterId, action });
+export const heartbeat = (worldId: string, characterId: string) =>
+  request<{ lastActiveAt: string }>('heartbeat', { worldId, characterId });
 
 export function subscribeToWorld(worldId: string, characterId: string, onChange: () => void): () => void {
   const supabase = getSupabaseClient();

@@ -1,4 +1,5 @@
 import { GAME_SCHEMA_VERSION, type GameState } from '../engine/types';
+import { getChunkId, LEGACY_CHUNK_ID, parseChunkId } from '../world/chunkCoordinates';
 import { getBiomeEnvironmentById } from '../generation/biome-index';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,6 +46,12 @@ function optionalStringField(value: Record<string, unknown>, key: string, path: 
   if (value[key] !== undefined && (typeof value[key] !== 'string' || !value[key].trim())) {
     throw new Error(`El campo opcional ${path}.${key} debe ser un texto no vacío.`);
   }
+}
+
+function validChunkId(value: string): boolean {
+  if (value === LEGACY_CHUNK_ID) return true;
+  const coordinate = parseChunkId(value);
+  return Boolean(coordinate && getChunkId(coordinate.x, coordinate.y) === value);
 }
 
 function optionalBiomeField(value: Record<string, unknown>, key: string, path: string, environment?: unknown): void {
@@ -174,6 +181,32 @@ export function migrateGameState(value: unknown): GameState {
     state.tick = legacyTick * 2;
   }
 
+  // v5 → v6: preserve existing maps as one legacy chunk; new worlds use coordinate chunks.
+  if (version < 6) {
+    for (const location of locations) {
+      location.chunkId = LEGACY_CHUNK_ID;
+      location.chunkX = 0;
+      location.chunkY = 0;
+    }
+    state.loadedChunkIds = [LEGACY_CHUNK_ID];
+  }
+  for (const [index, location] of locations.entries()) {
+    const path = `locations[${index}]`;
+    if (typeof location.chunkId !== 'string') throw new Error(`Falta ${path}.chunkId.`);
+    numberField(location, 'chunkX', path);
+    numberField(location, 'chunkY', path);
+    const chunkX = location.chunkX;
+    const chunkY = location.chunkY;
+    if (typeof chunkX !== 'number' || typeof chunkY !== 'number' || !Number.isSafeInteger(chunkX) || !Number.isSafeInteger(chunkY)) {
+      throw new Error(`Las coordenadas de ${path} deben ser enteros seguros.`);
+    }
+    if (location.chunkId === LEGACY_CHUNK_ID) {
+      if (chunkX !== 0 || chunkY !== 0) throw new Error(`${path} no coincide con su chunk legado.`);
+    } else if (!parseChunkId(location.chunkId) || location.chunkId !== getChunkId(chunkX, chunkY)) {
+      throw new Error(`${path} no coincide con las coordenadas de su chunk.`);
+    }
+  }
+
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;
@@ -192,6 +225,14 @@ export function migrateGameState(value: unknown): GameState {
   if (!Array.isArray(state.journal)) state.journal = [];
   if (!Array.isArray(state.discoveries)) state.discoveries = [];
   if (!Array.isArray(state.knownCreatureIds)) state.knownCreatureIds = [];
+  if (!Array.isArray(state.loadedChunkIds)) {
+    state.loadedChunkIds = [...new Set(locations.map((location) => String(location.chunkId ?? LEGACY_CHUNK_ID)))];
+  } else {
+    if (state.loadedChunkIds.some((chunkId) => typeof chunkId !== 'string' || !validChunkId(chunkId))) {
+      throw new Error('La lista de chunks cargados contiene identificadores no válidos.');
+    }
+    state.loadedChunkIds = [...new Set(state.loadedChunkIds)];
+  }
   state.schemaVersion = GAME_SCHEMA_VERSION;
 
   const playerPath = 'player';
@@ -238,6 +279,12 @@ export function migrateGameState(value: unknown): GameState {
   const scarIds = new Set(scars.map((scar) => scar.id as string));
   if (!locationIds.has(state.currentLocationId)) throw new Error('La posición guardada no existe en el mapa.');
   for (const [index, location] of locations.entries()) {
+    stringField(location, 'chunkId', `locations[${index}]`);
+    numberField(location, 'chunkX', `locations[${index}]`);
+    numberField(location, 'chunkY', `locations[${index}]`);
+    if (!Number.isInteger(location.chunkX) || !Number.isInteger(location.chunkY)) {
+      throw new Error(`locations[${index}] debe tener coordenadas enteras de chunk.`);
+    }
     optionalBiomeField(location, 'biomeId', `locations[${index}]`, location.environment);
     optionalStringField(location, 'biomeName', `locations[${index}]`);
     for (const key of ['danger', 'population'] as const) numberField(location, key, `locations[${index}]`, 0);
@@ -347,6 +394,7 @@ export function migrateGameState(value: unknown): GameState {
   }
   stringArray(state.discoveries, 'discoveries');
   stringArray(state.knownCreatureIds, 'knownCreatureIds');
+  stringArray(state.loadedChunkIds, 'loadedChunkIds');
   for (const key of ['tick', 'worldTick', 'actionCount', 'day', 'hour'] as const) numberField(state, key, 'state', 0);
   for (const key of ['tick', 'worldTick', 'actionCount'] as const) {
     if (!Number.isInteger(state[key])) throw new Error(`state.${key} debe ser un contador entero.`);

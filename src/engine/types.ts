@@ -7,7 +7,7 @@ export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_p
 export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada' | 'disipada';
 export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
 export type MissionObjectiveType = 'visit' | 'scan' | 'survey' | 'recover' | 'hunt';
-export const GAME_SCHEMA_VERSION = 5;
+export const GAME_SCHEMA_VERSION = 6;
 
 export interface Attributes {
   fuerza: number;
@@ -154,6 +154,9 @@ export interface Faction {
 export interface Location {
   id: string;
   seed: string;
+  chunkId?: string;
+  chunkX?: number;
+  chunkY?: number;
   biomeId?: string;
   biomeName?: string;
   name: string;
@@ -300,6 +303,7 @@ export interface GameState {
   hour: number;
   player: Character;
   currentLocationId: string;
+  loadedChunkIds?: string[];
   locations: Location[];
   creatures: Creature[];
   npcs: Npc[];
@@ -312,6 +316,24 @@ export interface GameState {
   discoveries: string[];
   knownCreatureIds: string[];
   expedition?: Expedition;
+}
+
+export interface WorldChunkState {
+  id: string;
+  x: number;
+  y: number;
+  lastSimulatedWorldTick: number;
+  summary: {
+    population: number;
+    settlementCount: number;
+    averageStability: number;
+    activeScarCount: number;
+  };
+  locations: Location[];
+  creatures: Creature[];
+  npcs: Npc[];
+  settlements: Settlement[];
+  scars: Scar[];
 }
 
 export interface ActionOutcome {

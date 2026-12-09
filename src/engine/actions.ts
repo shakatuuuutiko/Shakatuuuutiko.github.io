@@ -6,6 +6,7 @@ import { getMarketPrice, getPlayerMarketRelationship } from '../world/simulation
 import { missionIsReady, recordMissionProgress, recordRecoveredMissionProgress } from './missions';
 import { learnableSkills, SKILL_UNLOCK_COST } from './character';
 import { isScarAccessible } from './scars';
+import { getAdjacentChunkCoordinates, getChunkId } from '../world/chunkCoordinates';
 
 export type GameAction =
   | { type: 'wait' }
@@ -448,6 +449,15 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       const newLocation = fieldPorts.generateLocation(seed, undefined, env);
       if (state.locations.some((candidate) => candidate.id === newLocation.id)) return fail(state, 'Esta semilla ya produjo una coordenada idéntica; avanza el tiempo y vuelve a explorar.');
       if (state.locations.some((candidate) => candidate.name === newLocation.name)) newLocation.name = `${newLocation.name} · ${state.locations.length + 1}`;
+      const originChunk = { x: location.chunkX ?? 0, y: location.chunkY ?? 0 };
+      const occupiedChunkIds = new Set(state.locations.map((candidate) => candidate.chunkId).filter((id): id is string => Boolean(id)));
+      const frontier = getAdjacentChunkCoordinates(originChunk)
+        .filter((coordinate) => !occupiedChunkIds.has(getChunkId(coordinate.x, coordinate.y)));
+      if (frontier.length === 0) return fail(state, 'No hay espacio en la frontera de este sector. Cruza a una ruta exterior antes de seguir explorando.');
+      const coordinate = frontier[intBetween(rng, 0, frontier.length - 1)]!;
+      newLocation.chunkId = getChunkId(coordinate.x, coordinate.y);
+      newLocation.chunkX = coordinate.x;
+      newLocation.chunkY = coordinate.y;
       newLocation.discovered = true;
       newLocation.connections = [location.id];
       location.connections = Array.from(new Set([...location.connections, newLocation.id]));
@@ -470,6 +480,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       const contacts = [fieldPorts.generateNpc(forkSeed(seed, 'contact-a'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId)];
       if (newLocation.settlementId && rng() < 0.75) contacts.push(fieldPorts.generateNpc(forkSeed(seed, 'contact-b'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId));
       state.locations.push(newLocation);
+      state.loadedChunkIds = Array.from(new Set([...(state.loadedChunkIds ?? []), newLocation.chunkId]));
       state.creatures.push(creature);
       state.npcs.push(...contacts);
       state.discoveries = Array.from(new Set([...state.discoveries, newLocation.id, creature.id]));
