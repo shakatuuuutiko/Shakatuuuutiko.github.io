@@ -224,6 +224,13 @@ export function generateCreature(seed: string | number, environment: Environment
   ]);
   const lineageSeed = forkSeed(`${archetype.species}:${contextualBiome?.id ?? environment}`, 'bloodline');
   const lineage = `Linaje ${generatedName(lineageSeed)}`;
+  const lineageRng = createRng(lineageSeed);
+  const lineageTier = weighted(lineageRng, [
+    { value: 'inferior' as const, weight: 58 },
+    { value: 'intermedio' as const, weight: 32 },
+    { value: 'superior' as const, weight: 10 },
+  ]);
+  const lineageEvolvable = lineageTier !== 'superior' && lineageRng() < 0.48;
   const abilities = unique([
     ...sample(rng, archetype.abilities, 1, 2),
     ...(subvariant ? [subvariant.ability] : []),
@@ -235,7 +242,8 @@ export function generateCreature(seed: string | number, environment: Environment
   return {
     id: idFor('creature', seed), seed: asSeed(seed), ...(archetype.id ? { archetypeId: archetype.id } : {}), ...(contextualBiome ? { biomeId: contextualBiome.id, biomeName: contextualBiome.name } : {}), ...(archetype.bodyPlan ? { bodyPlan: archetype.bodyPlan } : {}), origin,
     anatomy: generateAnatomy(forkSeed(seed, `anatomy:${variant}:${subvariant?.name ?? 'base'}:${tertiaryVariant?.name ?? 'base'}`), archetype.bodyPlan ?? 'vertebrado'),
-    name: `${modifier} ${archetype.species}`, species: archetype.species, lineage,
+    name: `${modifier} ${archetype.species}`, species: archetype.species, lineage, lineageTier, lineageEvolvable, lineageXp: 0,
+    lineageBondRewarded: false, powerExtracted: false,
     category: archetype.category, variant, ...(subvariant ? { subvariant: subvariant.name } : {}),
     ...(tertiaryVariant ? { tertiaryVariant: tertiaryVariant.name } : {}), traits, environment, size, rarity, threat, intelligence: intBetween(rng, 1, 8),
     aggression: intBetween(rng, 1, 8), population: intBetween(rng, 1, size === 'enjambre' ? 24 : 8),

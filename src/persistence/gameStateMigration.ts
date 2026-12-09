@@ -1,4 +1,5 @@
-import { GAME_SCHEMA_VERSION, type GameState } from '../engine/types';
+import { GAME_SCHEMA_VERSION, MAX_BEAST_POWERS, MAX_BONDED_CREATURES, type GameState } from '../engine/types';
+import { hashSeed } from '../engine/random';
 import { getChunkId, LEGACY_CHUNK_ID, parseChunkId } from '../world/chunkCoordinates';
 import { getBiomeEnvironmentById } from '../generation/biome-index';
 
@@ -216,6 +217,39 @@ export function migrateGameState(value: unknown): GameState {
     }
   }
 
+  // v7 → v8: add shared bloodline progression and creature-derived player powers.
+  if (version < 8) {
+    player.beastPowers ??= [];
+    for (const creature of creatures) {
+      const rarity = String(creature.rarity);
+      creature.lineageTier ??= rarity === 'reliquia' || rarity === 'anomalo' ? 'superior'
+        : rarity === 'epico' || rarity === 'raro' ? 'intermedio' : 'inferior';
+      creature.lineageEvolvable ??= creature.lineageTier !== 'superior' && hashSeed(String(creature.lineage)) % 2 === 0;
+      creature.lineageXp ??= 0;
+      creature.lineageBondRewarded ??= false;
+      creature.powerExtracted ??= false;
+    }
+    const lineageMembers = new Map<string, Record<string, unknown>[]>();
+    for (const creature of creatures) {
+      const lineage = String(creature.lineage);
+      lineageMembers.set(lineage, [...(lineageMembers.get(lineage) ?? []), creature]);
+    }
+    const tierOrder = { inferior: 0, intermedio: 1, superior: 2 } as const;
+    for (const members of lineageMembers.values()) {
+      const tier = members.reduce((highest, creature) => {
+        const candidate = creature.lineageTier as keyof typeof tierOrder;
+        return tierOrder[candidate] > tierOrder[highest] ? candidate : highest;
+      }, 'inferior' as keyof typeof tierOrder);
+      const evolvable = tier !== 'superior' && members.some((creature) => creature.lineageEvolvable === true);
+      const xp = Math.max(...members.map((creature) => Number(creature.lineageXp) || 0));
+      for (const creature of members) {
+        creature.lineageTier = tier;
+        creature.lineageEvolvable = evolvable;
+        creature.lineageXp = xp;
+      }
+    }
+  }
+
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;
@@ -310,7 +344,22 @@ export function migrateGameState(value: unknown): GameState {
   }
   for (const [index, creature] of creatures.entries()) {
     optionalBiomeField(creature, 'biomeId', `creatures[${index}]`, creature.environment);
-    for (const key of ['biomeName', 'archetypeId', 'bodyPlan', 'origin', 'lineage', 'subvariant', 'tertiaryVariant'] as const) optionalStringField(creature, key, `creatures[${index}]`);
+    for (const key of ['biomeName', 'archetypeId', 'bodyPlan', 'origin', 'subvariant', 'tertiaryVariant'] as const) optionalStringField(creature, key, `creatures[${index}]`);
+    stringField(creature, 'lineage', `creatures[${index}]`);
+    if (!['inferior', 'intermedio', 'superior'].includes(String(creature.lineageTier))) throw new Error(`El rango del linaje de ${String(creature.name)} no es válido.`);
+    booleanField(creature, 'lineageEvolvable', `creatures[${index}]`);
+    boundedNumberField(creature, 'lineageXp', `creatures[${index}]`, 0, 100_000);
+    booleanField(creature, 'lineageBondRewarded', `creatures[${index}]`);
+    booleanField(creature, 'powerExtracted', `creatures[${index}]`);
+    if (creature.bond !== undefined) {
+      const bond = record(creature.bond, `creatures[${index}].bond`);
+      stringField(bond, 'kind', `creatures[${index}].bond`);
+      if (bond.kind !== 'domada' && bond.kind !== 'esclavizada') throw new Error(`El vínculo de ${String(creature.name)} no es válido.`);
+      stringField(bond, 'ownerId', `creatures[${index}].bond`);
+      if (bond.ownerId !== player.id) throw new Error(`El vínculo de ${String(creature.name)} pertenece a otro personaje.`);
+      boundedNumberField(bond, 'loyalty', `creatures[${index}].bond`, 0, 100);
+      numberField(bond, 'bondedAtTick', `creatures[${index}].bond`, 0);
+    }
     if (creature.anatomy !== undefined) validateAnatomy(creature.anatomy, `creatures[${index}].anatomy`);
     for (const key of ['threat', 'intelligence', 'aggression', 'population', 'health', 'maxHealth', 'migrationTendency'] as const) numberField(creature, key, `creatures[${index}]`, 0);
     boundedNumberField(creature, 'threat', `creatures[${index}]`, 0, 10);
@@ -326,6 +375,45 @@ export function migrateGameState(value: unknown): GameState {
     }
     booleanField(creature, 'discovered', `creatures[${index}]`);
     if (!locationIds.has(creature.locationId as string) && !scarIds.has(creature.locationId as string)) throw new Error(`La criatura ${String(creature.name)} apunta a una ubicación inexistente.`);
+  }
+  const lineageStates = new Map<string, { tier: unknown; evolvable: unknown; xp: unknown }>();
+  for (const creature of creatures) {
+    const previous = lineageStates.get(creature.lineage as string);
+    if (previous && (previous.tier !== creature.lineageTier || previous.evolvable !== creature.lineageEvolvable || previous.xp !== creature.lineageXp)) {
+      throw new Error(`El estado compartido del linaje ${String(creature.lineage)} no es coherente.`);
+    }
+    lineageStates.set(creature.lineage as string, { tier: creature.lineageTier, evolvable: creature.lineageEvolvable, xp: creature.lineageXp });
+  }
+  const beastPowers = recordArray(player.beastPowers, 'player.beastPowers', ['id', 'name', 'sourceCreatureId', 'sourceSpecies', 'lineage', 'lineageTier', 'attribute']);
+  if (beastPowers.length > MAX_BEAST_POWERS) throw new Error(`El personaje excede el límite de ${MAX_BEAST_POWERS} poderes de criaturas.`);
+  const creatureIds = new Set(creatures.map((creature) => creature.id as string));
+  const creaturesById = new Map(creatures.map((creature) => [creature.id as string, creature]));
+  const powerSourceIds = new Set<string>();
+  const powerIds = new Set<string>();
+  const attributesSet = new Set(['fuerza', 'reflejos', 'temple', 'ingenio', 'sintonia']);
+  for (const [index, power] of beastPowers.entries()) {
+    const path = `player.beastPowers[${index}]`;
+    for (const key of ['id', 'name', 'sourceCreatureId', 'sourceSpecies', 'lineage'] as const) stringField(power, key, path);
+    const sourceCreature = creaturesById.get(power.sourceCreatureId as string);
+    if (!creatureIds.has(power.sourceCreatureId as string) || !sourceCreature || sourceCreature.powerExtracted !== true || powerSourceIds.has(power.sourceCreatureId as string)) {
+      throw new Error(`La fuente de ${path} no existe, no registra la extracción o ya fue absorbida.`);
+    }
+    if (power.sourceSpecies !== sourceCreature.species || power.lineage !== sourceCreature.lineage) throw new Error(`La procedencia de ${path} no coincide con su criatura fuente.`);
+    if (powerIds.has(power.id as string)) throw new Error(`El poder ${power.id as string} está duplicado.`);
+    powerIds.add(power.id as string);
+    powerSourceIds.add(power.sourceCreatureId as string);
+    if (!['inferior', 'intermedio', 'superior'].includes(String(power.lineageTier))) throw new Error(`El rango de ${path} no es válido.`);
+    if (!attributesSet.has(String(power.attribute))) throw new Error(`El atributo de ${path} no existe.`);
+    boundedNumberField(power, 'bonus', path, 1, 3);
+    const expectedBonus = power.lineageTier === 'superior' ? 3 : power.lineageTier === 'intermedio' ? 2 : 1;
+    if (power.bonus !== expectedBonus) throw new Error(`La intensidad de ${path} no coincide con el rango de su linaje.`);
+    numberField(power, 'acquiredTick', path, 0);
+  }
+  if (creatures.filter((creature) => creature.bond !== undefined).length > MAX_BONDED_CREATURES) throw new Error(`La partida excede el límite de ${MAX_BONDED_CREATURES} criaturas vinculadas.`);
+  for (const creature of creatures) {
+    if (creature.powerExtracted === true && !powerSourceIds.has(creature.id as string)) {
+      throw new Error(`La criatura ${String(creature.name)} figura agotada sin un poder registrado.`);
+    }
   }
   for (const [index, npc] of npcs.entries()) {
     numberField(npc, 'disposition', `npcs[${index}]`);

@@ -1,4 +1,5 @@
-import type { ActionOutcome, Creature, Environment, GameState, Item, JournalEntry, MarketListing, WorldEvent } from './types';
+import type { ActionOutcome, BloodlineTier, Creature, Environment, GameState, Item, JournalEntry, MarketListing, WorldEvent } from './types';
+import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from './types';
 import type { FieldActionPorts } from './fieldActionPorts';
 import { createRng, forkSeed, intBetween } from './random';
 import { generateCreature, generateEncounter, generateFaction, generateItem, generateResource, generateTechnology } from '../generation/generators';
@@ -17,6 +18,10 @@ export type GameAction =
   | { type: 'exploreScar'; mode: 'survey' | 'salvage' | 'hunt' }
   | { type: 'extract' }
   | { type: 'attack'; targetId: string }
+  | { type: 'bondCreature'; targetId: string; method: 'domar' | 'esclavizar' }
+  | { type: 'extractCreaturePower'; targetId: string }
+  | { type: 'trainBloodline'; targetId: string }
+  | { type: 'releaseCreature'; targetId: string }
   | { type: 'forage' }
   | { type: 'buy'; itemKey: string; quantity?: number }
   | { type: 'sell'; itemId: string; quantity?: number }
@@ -259,9 +264,56 @@ function rollCheck(state: GameState, salt: string, attribute: keyof GameState['p
   const die = intBetween(rng, 1, 20);
   const skillRecord = bestSkillForTerms(state, skillTerms);
   const skill = skillRecord?.rank ?? 0;
-  const total = die + state.player.attributes[attribute] * 2 + skill * 3;
+  const beastBonus = Math.min(3, state.player.beastPowers.filter((power) => power.attribute === attribute).reduce((sum, power) => sum + power.bonus, 0));
+  const total = die + (state.player.attributes[attribute] + beastBonus) * 2 + skill * 3;
   awardSkillExperience(state, skillTerms, 4);
   return { total, target: difficulty, success: total >= difficulty };
+}
+
+function inheritLineageProgress(state: GameState, creature: Creature): Creature {
+  const sibling = state.creatures.find((candidate) => candidate.lineage === creature.lineage);
+  return sibling ? {
+    ...creature,
+    lineageTier: sibling.lineageTier,
+    lineageEvolvable: sibling.lineageEvolvable,
+    lineageXp: sibling.lineageXp,
+  } : creature;
+}
+
+function gainLineageExperience(state: GameState, creature: Creature, amount: number): string {
+  const members = state.creatures.filter((candidate) => candidate.lineage === creature.lineage);
+  const tierOrder: BloodlineTier[] = ['inferior', 'intermedio', 'superior'];
+  let tier = members.reduce((highest, member) => tierOrder.indexOf(member.lineageTier) > tierOrder.indexOf(highest) ? member.lineageTier : highest, 'inferior' as BloodlineTier);
+  const evolvable = tier !== 'superior' && members.some((member) => member.lineageEvolvable);
+  if (!evolvable) return 'Este linaje no puede evolucionar.';
+  let xp = Math.max(...members.map((member) => member.lineageXp)) + amount;
+  let evolved = false;
+  while (xp >= 3 && tier !== 'superior') {
+    xp -= 3;
+    tier = tierOrder[tierOrder.indexOf(tier) + 1]!;
+    evolved = true;
+  }
+  for (const member of members) {
+    member.lineageTier = tier;
+    member.lineageEvolvable = tier !== 'superior' && evolvable;
+    member.lineageXp = xp;
+    if (evolved) {
+      const wasHealthy = member.health >= member.maxHealth;
+      member.threat = Math.min(10, member.threat + 1);
+      member.maxHealth += 5;
+      if (wasHealthy) member.health = member.maxHealth;
+    }
+  }
+  return evolved ? `El linaje ${creature.lineage} asciende a rango ${tier}.` : `Progreso del linaje: ${xp}/3.`;
+}
+
+function inheritedPowerAttribute(creature: Creature): keyof GameState['player']['attributes'] {
+  const profile = `${creature.abilities.join(' ')} ${creature.traits.join(' ')}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (/coraza|masa|mordida|placa|fuerza|impacto/.test(profile)) return 'fuerza';
+  if (/resisten|regener|termorregul|toxina|blindaje/.test(profile)) return 'temple';
+  if (/sensor|percepcion|rastreo|intelig|memoria|lectura/.test(profile)) return 'ingenio';
+  if (/fase|dimensional|resonancia|ritual|temporal/.test(profile)) return 'sintonia';
+  return 'reflejos';
 }
 
 function withRoll(label: string, roll: ReturnType<typeof rollCheck>) {
@@ -276,6 +328,9 @@ function createApex(state: GameState, scar: GameState['scars'][number]): Creatur
   apex.category = 'entidad dimensional';
   apex.size = 'colosal';
   apex.lineage = `Linaje Apex ${scar.id.slice(-8)}`;
+  apex.lineageTier = 'superior';
+  apex.lineageEvolvable = false;
+  apex.lineageXp = 0;
   apex.traits = Array.from(new Set([...apex.traits, 'depredador dominante', 'presencia dimensional persistente', 'respuesta a umbrales inestables']));
   apex.threat = 10;
   apex.health = 92;
@@ -434,6 +489,12 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       if (destination.id === state.currentLocationId) return fail(state, 'Ya estás en ese sector.');
       if (location && location.connections.length && !location.connections.includes(destination.id)) return fail(state, 'No existe una ruta conocida hasta ese sector. Explora un enlace o elige una conexión del mapa.');
       state.currentLocationId = destination.id;
+      for (const creature of state.creatures) {
+        if (creature.bond?.ownerId === state.player.id) {
+          creature.locationId = destination.id;
+          creature.territory = destination.id;
+        }
+      }
       destination.discovered = true;
       state.discoveries = Array.from(new Set([...state.discoveries, destination.id]));
       const cost = Math.max(1, Math.ceil(destination.danger / 2));
@@ -483,7 +544,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       if (newLocation.settlementId && rng() < 0.75) contacts.push(fieldPorts.generateNpc(forkSeed(seed, 'contact-b'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId));
       state.locations.push(newLocation);
       state.loadedChunkIds = Array.from(new Set([...(state.loadedChunkIds ?? []), newLocation.chunkId]));
-      state.creatures.push(creature);
+      state.creatures.push(inheritLineageProgress(state, creature));
       state.npcs.push(...contacts);
       state.discoveries = Array.from(new Set([...state.discoveries, newLocation.id, creature.id]));
       if (state.missions.length < 12) state.missions.push(fieldPorts.generateMission(forkSeed(seed, 'new-contract'), state.locations, state.factions));
@@ -499,7 +560,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         .map((creature) => ({ ...creature, discovered: false }));
       scar.residentCreatureIds = residents.map((creature) => creature.id);
       scar.creatures = Array.from(new Set(residents.map((creature) => creature.species)));
-      state.creatures.push(...residents);
+      state.creatures.push(...residents.map((resident) => inheritLineageProgress(state, resident)));
       state.scars.unshift({ ...scar, discovered: true });
       state.discoveries = Array.from(new Set([...state.discoveries, scar.id]));
       const completed = recordMissionProgress(state, 'scan', state.currentLocationId);
@@ -566,13 +627,14 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         const encounterRoll = rng();
         let creature = state.creatures.find((candidate) => candidate.locationId === scar.id && candidate.health > 0 && (scar.apexId ? candidate.id === scar.apexId : candidate.foodChain !== 'apex'));
         if (!creature && scar.apexId) {
-          creature = createApex(state, scar);
+          creature = inheritLineageProgress(state, createApex(state, scar));
           scar.residentCreatureIds = Array.from(new Set([...(scar.residentCreatureIds ?? []), creature.id]));
           scar.creatures = Array.from(new Set([...scar.creatures, creature.species]));
           state.creatures.unshift(creature);
           state.knownCreatureIds = Array.from(new Set([...state.knownCreatureIds, creature.id]));
         } else if (!creature && encounterRoll > 0.38) {
-          const encounter = generateEncounter(actionSeed(state, `scar-beast:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId);
+          const encounter = generateEncounter(actionSeed(state, `scar-beast:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId)
+            .map((member) => inheritLineageProgress(state, member));
           creature = encounter[0];
           if (creature) {
             creature.threat = Math.max(creature.threat, threat);
@@ -626,7 +688,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       }
       if (!state.expedition.apexAwakened && !scar.apexDefeated && !scar.collapsed && scar.instability >= 70 && rng() > 0.82) {
         state.expedition.apexAwakened = true;
-        const apex = createApex(state, scar);
+        const apex = inheritLineageProgress(state, createApex(state, scar));
         scar.apexId = apex.id;
         scar.residentCreatureIds = Array.from(new Set([...(scar.residentCreatureIds ?? []), apex.id]));
         scar.creatures = Array.from(new Set([...scar.creatures, apex.species]));
@@ -695,6 +757,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       const creature = state.creatures.find((candidate) => candidate.id === action.targetId && candidate.health > 0);
       if (!creature) return fail(state, 'No hay una criatura activa con esa identificación.');
       if (creature.locationId !== state.currentLocationId) return fail(state, 'La criatura no está en este sector. Las distancias del bestiario no permiten un ataque remoto.');
+      if (creature.bond?.ownerId === state.player.id) return fail(state, 'No atacas a una criatura vinculada. Libérala antes si quieres romper el vínculo.');
       const weapon = state.player.inventory.find((item) => item.id === state.player.equipped.arma);
       const ammoKey = weaponAmmoKey(weapon);
       if (ammoKey && itemCount(state.player.inventory, ammoKey) < 1) return fail(state, `El arma ${weapon?.name ?? ''} está descargada. Compra o fabrica munición compatible antes de disparar.`);
@@ -744,6 +807,87 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       }
       const rollLabel = weaponPrecision > 0 ? `Armas de fuego / Pelea · precisión del arma −${weaponPrecision} al umbral` : 'Armas de fuego / Pelea';
       return advance(state, `Combate · ${creature.name}`, narrative, withRoll(rollLabel, attack), 'combate', [], consequence);
+    }
+    case 'bondCreature': {
+      if (state.expedition) return fail(state, 'Los vínculos de fauna se gestionan fuera de una Cicatriz.');
+      const creature = state.creatures.find((candidate) => candidate.id === action.targetId && candidate.health > 0);
+      if (!creature) return fail(state, 'No hay una criatura activa con esa identificación.');
+      if (creature.locationId !== state.currentLocationId) return fail(state, 'La criatura debe estar en el sector actual para establecer un vínculo.');
+      if (creature.bond) return fail(state, 'La criatura ya está vinculada.');
+      if (state.creatures.filter((candidate) => candidate.bond?.ownerId === state.player.id).length >= MAX_BONDED_CREATURES) return fail(state, `Solo puedes mantener ${MAX_BONDED_CREATURES} vínculos de criatura a la vez.`);
+      const taming = action.method === 'domar';
+      const healthLimit = taming ? 0.65 : 0.25;
+      if (creature.health / creature.maxHealth > healthLimit) {
+        return fail(state, taming ? 'Debilita a la criatura hasta dejarla con 65% de integridad o menos antes de intentar domarla.' : 'Para someterla debe estar reducida a 25% de integridad o menos.');
+      }
+      const attribute = taming ? 'sintonia' : 'fuerza';
+      const skills = taming ? ['supervivencia', 'medicina', 'saber de portales'] : ['pelea', 'resistencia', 'táctica'];
+      const difficulty = 10 + creature.threat * 2 + Math.floor(creature.aggression / 2) + (taming ? 0 : 4);
+      const check = rollCheck(state, `${action.method}:${creature.id}`, attribute, skills, difficulty);
+      let narrative: string;
+      if (check.success) {
+        creature.bond = { kind: action.method === 'domar' ? 'domada' : 'esclavizada', ownerId: state.player.id, loyalty: taming ? 75 : 25, bondedAtTick: state.worldTick };
+        creature.population = Math.max(0, creature.population - 1);
+        const lineage = creature.lineageBondRewarded
+          ? 'Este individuo ya integró la experiencia de su primer vínculo.'
+          : gainLineageExperience(state, creature, 1);
+        creature.lineageBondRewarded = true;
+        narrative = taming
+          ? `${creature.name} acepta tu presencia y queda domada con lealtad ${creature.bond.loyalty}/100. ${lineage}`
+          : `Sometes a ${creature.name}; queda esclavizada con lealtad ${creature.bond.loyalty}/100 y puede rebelarse si el vínculo se deteriora. ${lineage}`;
+      } else {
+        const response = resolveCreatureResponse(state, creature, rng);
+        state.player.health = Math.max(0, state.player.health - response.damage);
+        state.player.stamina = Math.max(0, state.player.stamina - response.staminaLoss);
+        narrative = `El vínculo falla. ${response.narrative}`;
+      }
+      return advance(state, `${taming ? 'Vínculo de confianza' : 'Sometimiento'} · ${creature.name}`, narrative, withRoll(taming ? 'Sintonía / supervivencia' : 'Fuerza / combate', check), check.success ? 'descubrimiento' : 'combate');
+    }
+    case 'extractCreaturePower': {
+      if (state.expedition) return fail(state, 'La extracción de capacidades requiere una instalación estable fuera de una Cicatriz.');
+      const creature = state.creatures.find((candidate) => candidate.id === action.targetId && candidate.health > 0);
+      if (!creature || creature.locationId !== state.currentLocationId || creature.bond?.ownerId !== state.player.id) return fail(state, 'Solo puedes extraer capacidades de una criatura viva y vinculada en este sector.');
+      if (creature.powerExtracted) return fail(state, 'Ya extrajiste una capacidad de esta criatura.');
+      if (state.player.beastPowers.length >= MAX_BEAST_POWERS) return fail(state, `El límite de ${MAX_BEAST_POWERS} poderes de criatura está completo.`);
+      const ability = creature.abilities[0] ?? creature.traits[0] ?? creature.species;
+      const bonus = creature.lineageTier === 'superior' ? 3 : creature.lineageTier === 'intermedio' ? 2 : 1;
+      state.player.beastPowers.push({
+        id: makeId(state, `beast-power-${creature.id}`),
+        name: ability,
+        sourceCreatureId: creature.id,
+        sourceSpecies: creature.species,
+        lineage: creature.lineage,
+        lineageTier: creature.lineageTier,
+        attribute: inheritedPowerAttribute(creature),
+        bonus,
+        acquiredTick: state.worldTick,
+      });
+      creature.powerExtracted = true;
+      creature.health = Math.max(1, creature.health - Math.ceil(creature.maxHealth * 0.15));
+      creature.bond.loyalty = Math.max(0, creature.bond.loyalty - (creature.bond.kind === 'domada' ? 20 : 10));
+      if (creature.bond.loyalty === 0) creature.bond = undefined;
+      const lineage = gainLineageExperience(state, creature, 1);
+      return advance(state, `Eco de linaje · ${creature.species}`, `Integras «${ability}» de linaje ${creature.lineageTier}. Aporta +${bonus} ${state.player.beastPowers[state.player.beastPowers.length - 1]!.attribute} a tus tiradas compatibles, hasta +3 por atributo. ${lineage}`, undefined, 'descubrimiento');
+    }
+    case 'trainBloodline': {
+      if (state.expedition) return fail(state, 'El entrenamiento de linajes no es seguro dentro de una Cicatriz.');
+      const creature = state.creatures.find((candidate) => candidate.id === action.targetId && candidate.bond?.ownerId === state.player.id);
+      if (!creature) return fail(state, 'Necesitas una criatura vinculada para entrenar su linaje.');
+      if (creature.locationId !== state.currentLocationId) return fail(state, 'La criatura vinculada debe acompañarte en el sector actual para entrenar su linaje.');
+      if (!creature.lineageEvolvable || creature.lineageTier === 'superior') return fail(state, 'Este linaje no puede ascender más.');
+      if (state.player.credits < 25) return fail(state, 'El entrenamiento especializado requiere 25 créditos.');
+      state.player.credits -= 25;
+      const lineage = gainLineageExperience(state, creature, 1);
+      return advance(state, `Entrenamiento de linaje · ${creature.lineage}`, `${lineage} Pagas 25 créditos por el equipo de adaptación.`, undefined, 'accion');
+    }
+    case 'releaseCreature': {
+      if (state.expedition) return fail(state, 'Los vínculos se gestionan fuera de una Cicatriz.');
+      const creature = state.creatures.find((candidate) => candidate.id === action.targetId && candidate.bond?.ownerId === state.player.id);
+      const bond = creature?.bond;
+      if (!creature || !bond) return fail(state, 'No tienes un vínculo activo con esa criatura.');
+      const kind = bond.kind;
+      creature.bond = undefined;
+      return advance(state, 'Vínculo disuelto', `${creature.name} queda libre; ${kind === 'esclavizada' ? 'rompes el control por la fuerza' : 'la dejas volver a su territorio'}.`);
     }
     case 'forage': {
       if (state.expedition) return fail(state, 'No hay terreno exterior que forrajear desde el interior dimensional. Recupera los recursos registrados del umbral.');

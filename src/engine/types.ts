@@ -7,7 +7,10 @@ export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_p
 export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada' | 'disipada';
 export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
 export type MissionObjectiveType = 'visit' | 'scan' | 'survey' | 'recover' | 'hunt';
-export const GAME_SCHEMA_VERSION = 7;
+export type BloodlineTier = 'inferior' | 'intermedio' | 'superior';
+export const MAX_BONDED_CREATURES = 2;
+export const MAX_BEAST_POWERS = 3;
+export const GAME_SCHEMA_VERSION = 8;
 
 export interface Attributes {
   fuerza: number;
@@ -64,6 +67,7 @@ export interface Character {
   credits: number;
   inventory: Item[];
   installedCyberware: Item[];
+  beastPowers: BeastPower[];
   equipped: Partial<Record<'arma' | 'torso' | 'cabeza' | 'implante', string>>;
   cyberwareLoad: number;
   cyberwareLimit: number;
@@ -96,7 +100,13 @@ export interface Creature {
   variant: string;
   subvariant?: string;
   tertiaryVariant?: string;
-  lineage?: string;
+  lineage: string;
+  lineageTier: BloodlineTier;
+  lineageEvolvable: boolean;
+  lineageXp: number;
+  lineageBondRewarded: boolean;
+  bond?: CreatureBond;
+  powerExtracted: boolean;
   traits: string[];
   environment: Environment;
   size: string;
@@ -120,6 +130,25 @@ export interface Creature {
   resources: string[];
   discovered: boolean;
   locationId: string;
+}
+
+export interface CreatureBond {
+  kind: 'domada' | 'esclavizada';
+  ownerId: string;
+  loyalty: number;
+  bondedAtTick: number;
+}
+
+export interface BeastPower {
+  id: string;
+  name: string;
+  sourceCreatureId: string;
+  sourceSpecies: string;
+  lineage: string;
+  lineageTier: BloodlineTier;
+  attribute: keyof Attributes;
+  bonus: number;
+  acquiredTick: number;
 }
 
 export interface Npc {

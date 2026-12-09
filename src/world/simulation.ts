@@ -272,14 +272,26 @@ function advanceCreatures(
   }
   const next = creatures.map((creature) => {
     const population = Math.max(0, creature.population);
-    if (closedScarIds.has(creature.locationId)) return { ...creature, preySpecies: [...(creature.preySpecies ?? [])] };
+    const bond = creature.bond;
+    if (bond?.kind === 'esclavizada') {
+      const loyalty = Math.max(0, bond.loyalty - 1);
+      if (loyalty === 0) {
+        emitEvent(events, tick, 'ecologia', 'Criatura liberada', `${creature.name} rompe el control y vuelve a ser fauna libre en su territorio.`, creature.locationId);
+        const released = { ...creature, bond: undefined };
+        return { ...released, population: clamp(population + 1, 0, 100_000), preySpecies: [...(creature.preySpecies ?? [])] };
+      }
+    }
+    const updatedCreature = bond?.kind === 'esclavizada'
+      ? { ...creature, bond: { ...bond, loyalty: Math.max(0, bond.loyalty - 1) } }
+      : creature;
+    if (closedScarIds.has(creature.locationId)) return { ...updatedCreature, preySpecies: [...(creature.preySpecies ?? [])] };
     const habitat = habitats.get(creature.locationId);
-    const habitatFit = habitat?.environment === creature.environment
-      && (!habitat.biomeId || !creature.biomeId || habitat.biomeId === creature.biomeId);
+    const habitatFit = habitat?.environment === updatedCreature.environment
+      && (!habitat.biomeId || !updatedCreature.biomeId || habitat.biomeId === updatedCreature.biomeId);
     let delta = 0;
-    if (population > 0 && creature.reproduction !== 'none' && chance(rng, habitatFit ? 0.075 : 0.035)) delta = 1;
-    else if (population > 0 && chance(rng, creature.aggression > 7 ? 0.075 : 0.045)) delta = -1;
-    return { ...creature, population: clamp(population + delta, 0, 100_000), preySpecies: [...(creature.preySpecies ?? [])] };
+    if (population > 0 && updatedCreature.reproduction !== 'none' && chance(rng, habitatFit ? 0.075 : 0.035)) delta = 1;
+    else if (population > 0 && chance(rng, updatedCreature.aggression > 7 ? 0.075 : 0.045)) delta = -1;
+    return { ...updatedCreature, population: clamp(population + delta, 0, 100_000), preySpecies: [...(creature.preySpecies ?? [])] };
   });
 
   // Local food webs are tied to co-located, compatible species instead of a fixed encounter list.
@@ -289,6 +301,7 @@ function advanceCreatures(
     const preferred = new Set(predator.preySpecies ?? []);
     const preyIndex = next.findIndex((candidate, index) => index !== predatorIndex
       && candidate.locationId === predator.locationId
+      && !candidate.bond
       && candidate.population > 0
       && (preferred.has(candidate.species) || (preferred.size === 0 && candidate.threat < predator.threat && candidate.category !== 'máquina')));
     if (preyIndex < 0) continue;
@@ -310,7 +323,7 @@ function advanceCreatures(
   for (let step = 0; step < next.length; step += 1) {
     const index = (offset + step) % next.length;
     const creature = next[index];
-    if (!creature || creature.population < 6) continue;
+    if (!creature || creature.bond || creature.population < 6) continue;
     const source = habitats.get(creature.locationId);
     if (!source || source.connections.length === 0) continue;
     const destinations = source.connections
@@ -325,6 +338,7 @@ function advanceCreatures(
     if (!destination) continue;
     const destinationGroupIndex = next.findIndex((candidate, candidateIndex) => candidateIndex !== index
       && candidate.locationId === destination.id
+      && candidate.lineage === creature.lineage
       && (candidate.archetypeId && creature.archetypeId
         ? candidate.archetypeId === creature.archetypeId
         : candidate.species === creature.species));
