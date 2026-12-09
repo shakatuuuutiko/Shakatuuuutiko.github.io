@@ -16,6 +16,399 @@ import { createDefaultPresentationState, readPresentationPreferences, restoreLeg
 import { getMarketPrice, getPlayerMarketRelationship } from '../engine/market';
 import { missionIsReady, missionProgress, missionRequired } from '../engine/missions';
 import { isScarAccessible } from '../engine/scars';
+import { advanceLocalWorldClock, clearLocalWorldClock, resetLocalWorldClock } from '../persistence/localWorldClock';
+import { multiplayerConfigured } from '../multiplayer/config';
+import type { Session } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type { CharacterSummary, WorldSummary } from '../multiplayer/api';
+
+interface MultiplayerGameSession {
+  initialGame: GameState;
+  worldId: string;
+  characterId: string;
+  performAction: (action: GameAction) => Promise<ActionOutcome>;
+  onExitToLobby: () => void;
+}
+
+function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
+  type Api = typeof import('../multiplayer/api');
+  const supabaseRef = useRef<SupabaseClient | null>(null);
+  const [session, setSession] = useState<Session | null>(null);
+  const [api, setApi] = useState<Api | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+  const [worldName, setWorldName] = useState('');
+  const [localWorldName, setLocalWorldName] = useState('');
+  const [characterName, setCharacterName] = useState('');
+  const [profession, setProfession] = useState(professions[0] ?? 'Cazador de Cicatrices');
+  const [joinCode, setJoinCode] = useState('');
+  const [worlds, setWorlds] = useState<WorldSummary[]>([]);
+  const [selectedWorld, setSelectedWorld] = useState<WorldSummary | null>(null);
+  const [characters, setCharacters] = useState<CharacterSummary[]>([]);
+  const [activeCharacter, setActiveCharacter] = useState<CharacterSummary | null>(null);
+  const [remoteGame, setRemoteGame] = useState<GameState | null>(null);
+  const [localSave, setLocalSave] = useState<GameState | null>(null);
+  const [localSaveChecked, setLocalSaveChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    let subscription: { unsubscribe: () => void } | undefined;
+    void import('../multiplayer/client').then(({ getSupabaseClient }) => {
+      if (!active) return;
+      const supabase = getSupabaseClient();
+      supabaseRef.current = supabase;
+      subscription = supabase.auth.onAuthStateChange((_event, nextSession) => {
+        setSession(nextSession);
+        setError('');
+      }).data.subscription;
+      return supabase.auth.getSession().then(({ data, error: sessionError }) => {
+        if (!active) return;
+        if (sessionError) setError(`No se pudo recuperar la sesión: ${sessionError.message}`);
+        setSession(data.session);
+        setAuthLoading(false);
+      });
+    }).catch((cause: unknown) => {
+      if (!active) return;
+      setError(cause instanceof Error ? cause.message : 'No se pudo conectar con Supabase.');
+      setAuthLoading(false);
+    });
+    return () => {
+      active = false;
+      subscription?.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!session) {
+      setApi(null);
+      setWorlds([]);
+      setSelectedWorld(null);
+      setCharacters([]);
+      setActiveCharacter(null);
+      setRemoteGame(null);
+      setLocalSave(null);
+      setLocalSaveChecked(false);
+      return;
+    }
+    let active = true;
+    void import('../multiplayer/api').then((module) => {
+      if (active) setApi(module);
+    }).catch((cause: unknown) => {
+      if (active) setError(cause instanceof Error ? cause.message : 'No se pudo cargar el servicio multijugador.');
+    });
+    return () => { active = false; };
+  }, [session?.user.id]);
+
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
+    void loadGame().then((loaded) => {
+      if (!active) return;
+      setLocalSave(loaded?.state ?? null);
+      if (loaded) setLocalWorldName(`${loaded.state.player.name} · mundo local`);
+      setLocalSaveChecked(true);
+    }).catch((cause: unknown) => {
+      if (active) {
+        setLocalSaveChecked(true);
+        setError(cause instanceof Error ? `No se pudo leer el guardado local: ${cause.message}` : 'No se pudo leer el guardado local.');
+      }
+    });
+    return () => { active = false; };
+  }, [session?.user.id]);
+
+  const refreshWorlds = useCallback(async () => {
+    if (!api) return;
+    const result = await api.listWorlds();
+    setWorlds(result);
+  }, [api]);
+
+  useEffect(() => {
+    if (!session || !api) return;
+    let active = true;
+    setBusy(true);
+    void refreshWorlds().catch((cause: unknown) => {
+      if (active) setError(cause instanceof Error ? cause.message : 'No se pudieron cargar tus mundos.');
+    }).finally(() => { if (active) setBusy(false); });
+    return () => { active = false; };
+  }, [session?.user.id, api, refreshWorlds]);
+
+  useEffect(() => {
+    if (!selectedWorld || !activeCharacter || !remoteGame || !api) return;
+    let active = true;
+    const unsubscribe = api.subscribeToWorld(selectedWorld.id, activeCharacter.id, () => {
+      void api.loadCharacterGame(selectedWorld.id, activeCharacter.id).then(({ state }) => {
+        if (active) setRemoteGame(state);
+      }).catch((cause: unknown) => {
+        if (active) setError(cause instanceof Error ? cause.message : 'No se pudo sincronizar el mundo.');
+      });
+    });
+    return () => { active = false; unsubscribe(); };
+  }, [selectedWorld?.id, activeCharacter?.id, Boolean(remoteGame), api]);
+
+  const selectWorld = useCallback(async (world: WorldSummary) => {
+    if (!api) return;
+    setBusy(true);
+    setError('');
+    setSelectedWorld(world);
+    setActiveCharacter(null);
+    setRemoteGame(null);
+    try {
+      setCharacters(await api.listCharacters(world.id));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudieron cargar los personajes.');
+    } finally {
+      setBusy(false);
+    }
+  }, [api]);
+
+  const enterCharacter = useCallback(async (character: CharacterSummary) => {
+    if (!api || !selectedWorld) return;
+    setBusy(true);
+    setError('');
+    try {
+      const { state } = await api.loadCharacterGame(selectedWorld.id, character.id);
+      setActiveCharacter(character);
+      setRemoteGame(state);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo abrir el personaje.');
+    } finally {
+      setBusy(false);
+    }
+  }, [api, selectedWorld]);
+
+  const performRemoteAction = useCallback(async (action: GameAction) => {
+    if (!api || !selectedWorld || !activeCharacter) throw new Error('Selecciona un personaje antes de actuar.');
+    const outcome = await api.performRemoteAction(selectedWorld.id, activeCharacter.id, action);
+    setRemoteGame(outcome.state);
+    return outcome;
+  }, [api, selectedWorld, activeCharacter]);
+
+  const exitToLobby = useCallback(() => {
+    setActiveCharacter(null);
+    setRemoteGame(null);
+    if (selectedWorld && api) {
+      void api.listCharacters(selectedWorld.id).then(setCharacters).catch((cause: unknown) => {
+        setError(cause instanceof Error ? cause.message : 'No se pudo actualizar la lista de personajes.');
+      });
+    }
+  }, [selectedWorld, api]);
+
+  if (remoteGame && activeCharacter && selectedWorld) {
+    return <LocalGameApp key={activeCharacter.id} multiplayer={{
+      initialGame: remoteGame,
+      worldId: selectedWorld.id,
+      characterId: activeCharacter.id,
+      performAction: performRemoteAction,
+      onExitToLobby: exitToLobby,
+    }} />;
+  }
+
+  const submitAuth = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const supabase = supabaseRef.current;
+    if (!supabase) {
+      setError('El cliente de autenticación todavía no está disponible.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      if (authMode === 'signup') {
+        const { data, error: authError } = await supabase.auth.signUp({
+          email: email.trim(),
+          password,
+          options: { data: { display_name: displayName.trim() } },
+        });
+        if (authError) throw authError;
+        if (!data.session) setNotice('Cuenta creada. Revisa tu correo para confirmar la dirección antes de iniciar sesión.');
+      } else {
+        const { error: authError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+        if (authError) throw authError;
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo completar la autenticación.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitCreateWorld = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!api) return;
+    setBusy(true);
+    setError('');
+    try {
+      const created = await api.createWorld(worldName, characterName, profession);
+      await refreshWorlds();
+      setSelectedWorld(created.world);
+      setCharacters([created.character]);
+      setWorldName('');
+      const { state } = await api.loadCharacterGame(created.world.id, created.character.id);
+      setActiveCharacter(created.character);
+      setRemoteGame(state);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo crear el mundo.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitImportLocalSave = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!api || !localSave) return;
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const imported = await api.importLocalSave(localWorldName, localSave);
+      await refreshWorlds();
+      setSelectedWorld(imported.world);
+      setCharacters([imported.character]);
+      setLocalSave(null);
+      if (imported.character.status === 'alive') {
+        const { state } = await api.loadCharacterGame(imported.world.id, imported.character.id);
+        setActiveCharacter(imported.character);
+        setRemoteGame(state);
+      } else {
+        setNotice('El guardado se importó con su personaje fallecido archivado. Puedes crear un reemplazo en este mundo.');
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo importar el guardado local.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitJoinWorld = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!api) return;
+    setBusy(true);
+    setError('');
+    try {
+      const world = await api.joinWorld(joinCode);
+      setJoinCode('');
+      await refreshWorlds();
+      await selectWorld(world);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo unir al mundo.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submitCreateCharacter = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!api || !selectedWorld) return;
+    setBusy(true);
+    setError('');
+    try {
+      const character = await api.createCharacter(selectedWorld.id, characterName, profession);
+      setCharacters((current) => [...current, character]);
+      setCharacterName('');
+      await enterCharacter(character);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo crear el personaje.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const localButton = <button className="portal-local-button" type="button" onClick={onLocalMode}>Continuar en modo local en este dispositivo</button>;
+  if (authLoading) return <div className="boot-screen"><div className="boot-symbol"><img src="/scar-mark.svg" alt="" /></div><span>RECUPERANDO CUENTA</span><div className="boot-line"><i /></div></div>;
+
+  return <div className="creation-screen multiplayer-screen">
+    <div className="creation-backdrop"><div className="radar-grid" /><div className="scar-sweep" /></div>
+    <header className="creation-header"><div className="brand-lockup"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE CICATRICES</span></div></div>{session && <button className="action-button" type="button" disabled={busy} onClick={() => void supabaseRef.current?.auth.signOut()}>Cerrar sesión</button>}</header>
+    <main className="portal-content">
+      {!session
+        ? <section className="portal-card" aria-labelledby="portal-title">
+          <div className="eyebrow"><span className="scan-light" /> ACCESO A LA RED // CUENTA</div>
+          <h1 id="portal-title">{authMode === 'login' ? <>Reanuda<br /><em>tu señal.</em></> : <>Registra<br /><em>tu señal.</em></>}</h1>
+          <p>Tu cuenta conserva personajes y mundos compartidos entre dispositivos.</p>
+          <form onSubmit={(event) => void submitAuth(event)}>
+            {authMode === 'signup' && <label className="field-label">Nombre visible<input autoComplete="nickname" value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={48} required /></label>}
+            <label className="field-label">Correo electrónico<input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
+            <label className="field-label">Contraseña<input type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required /></label>
+            <button className="primary-cta" disabled={busy}>{busy ? 'CONECTANDO…' : authMode === 'login' ? 'INICIAR SESIÓN' : 'CREAR CUENTA'}<ChevronRight size={17} /></button>
+          </form>
+          <button className="portal-text-button" type="button" onClick={() => { setAuthMode((current) => current === 'login' ? 'signup' : 'login'); setError(''); setNotice(''); }}>
+            {authMode === 'login' ? '¿Primera vez? Crear una cuenta' : 'Ya tengo cuenta · Iniciar sesión'}
+          </button>
+          {error && <p className="portal-message error" role="alert">{error}</p>}
+          {notice && <p className="portal-message" role="status">{notice}</p>}
+          {localButton}
+        </section>
+        : <section className="portal-lobby" aria-labelledby="portal-title">
+          <div className="eyebrow"><span className="scan-light" /> CUENTA // {session.user.email}</div>
+          {!selectedWorld
+            ? <><h1 id="portal-title">Tus mundos<br /><em>te esperan.</em></h1>
+              <div className="portal-columns">
+                <section className="portal-panel">
+                  <h2>Mundos disponibles</h2>
+                  {worlds.length === 0 && <p className="portal-muted">Aún no perteneces a ningún mundo.</p>}
+                  <div className="portal-world-list">{worlds.map((world) => <button key={world.id} className="portal-world-card" type="button" onClick={() => void selectWorld(world)}><span><b>{world.name}</b><small>{world.role === 'owner' ? 'ANFITRIÓN' : 'MIEMBRO'} · CÓDIGO {world.joinCode}</small></span><ChevronRight size={17} /></button>)}</div>
+                  <form onSubmit={(event) => void submitJoinWorld(event)}>
+                    <label className="field-label">Unirse con código<input autoComplete="off" value={joinCode} onChange={(event) => setJoinCode(event.target.value.toUpperCase())} maxLength={8} minLength={8} required /></label>
+                    <button className="action-button" disabled={busy || !api}>Conectar con mundo</button>
+                  </form>
+                </section>
+                <section className="portal-panel">
+                  <h2>Fundar un mundo</h2>
+                  <form onSubmit={(event) => void submitCreateWorld(event)}>
+                    <label className="field-label">Nombre del mundo<input value={worldName} onChange={(event) => setWorldName(event.target.value)} maxLength={64} required /></label>
+                    <label className="field-label">Primer personaje<input value={characterName} onChange={(event) => setCharacterName(event.target.value)} maxLength={48} required /></label>
+                    <label className="field-label">Profesión<select value={profession} onChange={(event) => setProfession(event.target.value)}>{professions.map((entry) => <option key={entry}>{entry}</option>)}</select></label>
+                    <button className="primary-cta" disabled={busy || !api}>{busy ? 'PREPARANDO…' : 'CREAR MUNDO Y PERSONAJE'}<ChevronRight size={17} /></button>
+                  </form>
+                </section>
+              </div>
+              {localSave && <section className="portal-panel portal-import-panel">
+                <h2>Importar guardado local</h2>
+                <p>Se creará un mundo compartido nuevo con el estado del navegador. La copia local no se borrará ni se modificará.</p>
+                <form onSubmit={(event) => void submitImportLocalSave(event)}>
+                  <label className="field-label">Nombre del mundo<input value={localWorldName} onChange={(event) => setLocalWorldName(event.target.value)} maxLength={64} required /></label>
+                  <button className="action-button primary" type="submit" disabled={busy || !api}>{busy ? 'IMPORTANDO…' : 'IMPORTAR COMO MUNDO'}<ChevronRight size={15} /></button>
+                </form>
+              </section>}
+              {!localSave && localSaveChecked && <p className="portal-muted">No se encontró un guardado local para importar.</p>}</>
+            : <><button className="portal-text-button" type="button" onClick={() => { setSelectedWorld(null); setCharacters([]); setError(''); }}>← Volver a mundos</button>
+              <h1 id="portal-title">{selectedWorld.name}<br /><em>Personajes</em></h1>
+              <p className="portal-share-code">Código para invitar jugadores: <strong>{selectedWorld.joinCode}</strong></p>
+              <div className="portal-character-list">{characters.map((character) => <article className={`portal-character-card ${character.status}`} key={character.id}>
+                <div><b>{character.name}</b><span>{character.profession} · {character.status === 'alive' ? 'EN CAMPO' : character.status === 'dead' ? 'FALLECIDO' : 'ARCHIVADO'}</span></div>
+                {character.status === 'alive' && <button className="action-button primary" type="button" disabled={busy} onClick={() => void enterCharacter(character)}>Entrar <ChevronRight size={15} /></button>}
+              </article>)}</div>
+              <section className="portal-panel portal-create-character">
+                <h2>Crear personaje <small>máximo 3 vivos por mundo</small></h2>
+                <form onSubmit={(event) => void submitCreateCharacter(event)}>
+                  <label className="field-label">Nombre<input value={characterName} onChange={(event) => setCharacterName(event.target.value)} maxLength={48} required /></label>
+                  <label className="field-label">Profesión<select value={profession} onChange={(event) => setProfession(event.target.value)}>{professions.map((entry) => <option key={entry}>{entry}</option>)}</select></label>
+                  <button className="primary-cta" disabled={busy || !api || characters.filter((character) => character.status === 'alive').length >= 3}>{busy ? 'PREPARANDO…' : 'CREAR PERSONAJE'}<ChevronRight size={17} /></button>
+                </form>
+              </section></>}
+          {busy && <p className="portal-message" role="status">Sincronizando con el mundo…</p>}
+          {error && <p className="portal-message error" role="alert">{error}</p>}
+          {notice && <p className="portal-message" role="status">{notice}</p>}
+          {localButton}
+        </section>}
+    </main>
+    <footer className="creation-footer"><span>UNA HORA DE MUNDO · CINCO MINUTOS REALES</span><span>SUPABASE // ESTADO COMPARTIDO</span></footer>
+  </div>;
+}
+
+export function App() {
+  const [localMode, setLocalMode] = useState(false);
+  return multiplayerConfigured && !localMode
+    ? <MultiplayerPortal onLocalMode={() => setLocalMode(true)} />
+    : <LocalGameApp />;
+}
 
 const panels: Array<{ id: PanelId; label: string; icon: LucideIcon }> = [
   { id: 'mundo', label: 'Registro', icon: FileText },
@@ -52,7 +445,7 @@ function percent(value: number, max: number): number {
 function StatBar({ label, value, max, tone = '' }: { label: string; value: number; max: number; tone?: string }) {
   return <div className="stat-bar-wrap">
     <div className="stat-bar-label"><span>{label}</span><b>{Math.round(value)}<i> / {max}</i></b></div>
-    <div className={`stat-bar ${tone}`}><span style={{ width: `${percent(value, max)}%` }} /></div>
+    <div className={`stat-bar ${tone}`} role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={max} aria-valuenow={Math.round(value)}><span style={{ transform: `scaleX(${percent(value, max) / 100})` }} /></div>
   </div>;
 }
 
@@ -146,7 +539,7 @@ function PlayerRail({ state, selectedPanel, onPanel }: { state: GameState; selec
     </section>
     <nav className="main-nav" aria-label="Sistemas del juego">
       <div className="nav-label">SISTEMAS</div>
-      {panels.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-item ${selectedPanel === id ? 'active' : ''}`} onClick={() => onPanel(id)}>
+      {panels.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-item ${selectedPanel === id ? 'active' : ''}`} aria-current={selectedPanel === id ? 'page' : undefined} onClick={() => onPanel(id)}>
         <Icon size={16} strokeWidth={1.8} /><span>{label}</span>{selectedPanel === id && <ChevronRight size={13} className="nav-caret" />}
       </button>)}
     </nav>
@@ -155,18 +548,56 @@ function PlayerRail({ state, selectedPanel, onPanel }: { state: GameState; selec
 }
 
 function WorldPanel({ state }: { state: GameState }) {
-  const entries = [...state.journal].slice(-16).reverse();
+  const entries = state.journal;
+  const newestEntryId = entries[entries.length - 1]?.id;
+  const journalRef = useRef<HTMLDivElement>(null);
+  const followsLatestRef = useRef(true);
+  const [followingLatest, setFollowingLatest] = useState(true);
+
+  useEffect(() => {
+    const journal = journalRef.current;
+    if (journal && followsLatestRef.current) journal.scrollTop = journal.scrollHeight;
+  }, [newestEntryId]);
+
+  useEffect(() => {
+    const keepLatestInView = () => {
+      const journal = journalRef.current;
+      if (journal && followsLatestRef.current) journal.scrollTop = journal.scrollHeight;
+    };
+    window.addEventListener('resize', keepLatestInView);
+    return () => window.removeEventListener('resize', keepLatestInView);
+  }, []);
+
+  const updateFollowState = () => {
+    const journal = journalRef.current;
+    if (!journal) return;
+    const followsLatest = journal.scrollHeight - journal.scrollTop - journal.clientHeight < 24;
+    followsLatestRef.current = followsLatest;
+    setFollowingLatest(followsLatest);
+  };
+
+  const showLatest = () => {
+    const journal = journalRef.current;
+    if (!journal) return;
+    followsLatestRef.current = true;
+    setFollowingLatest(true);
+    journal.scrollTop = journal.scrollHeight;
+  };
+
   return <div className="world-panel">
     <div className="section-intro">
-      <div><div className="eyebrow">BITÁCORA // {String(state.tick).padStart(4, '0')}</div><h2>Lo que ha cambiado</h2><p>El registro conserva consecuencias, no instrucciones.</p></div>
-      <Badge tone="teal"><span className="live-dot" /> {entries.length} señales recientes</Badge>
+      <div><div className="eyebrow">BITÁCORA // DÍA {state.day} · {String(state.hour).padStart(2, '0')}:00</div><h2>Lo que ha cambiado</h2><p>El registro conserva consecuencias, no instrucciones.</p></div>
+      <Badge tone="teal"><span className="live-dot" /> {entries.length} eventos</Badge>
     </div>
-    <div className="journal-list" aria-live="polite">
-      {entries.map((entry, index) => <article className={`journal-entry kind-${entry.kind} ${index === 0 ? 'newest' : ''}`} key={entry.id}>
-        <div className="journal-marker"><span /></div>
-        <div className="journal-body"><div className="journal-meta"><span>{entry.timeLabel}</span><b>{entry.tags?.[0] ?? entry.kind}</b></div><p>{entry.text}</p></div>
-      </article>)}
-      {entries.length === 0 && <div className="empty-state"><FileText size={24} /><b>Bitácora vacía</b><span>El próximo acontecimiento quedará registrado aquí.</span></div>}
+    <div className="journal-window">
+      <div className="journal-list" ref={journalRef} onScroll={updateFollowState} role="log" aria-label="Bitácora de eventos, del más antiguo al más reciente" aria-live="polite" aria-relevant="additions" aria-atomic="false" tabIndex={0}>
+        {entries.map((entry, index) => <article className={`journal-entry kind-${entry.kind} ${index === entries.length - 1 ? 'newest' : ''}`} key={`${entry.id}-${entry.tick}-${index}`}>
+          <div className="journal-marker" aria-hidden="true"><span /></div>
+          <div className="journal-body"><div className="journal-meta"><span>{entry.timeLabel}</span><b>{entry.tags?.[0] ?? entry.kind}</b></div><p>{entry.text}</p></div>
+        </article>)}
+        {entries.length === 0 && <div className="empty-state"><FileText size={24} /><b>Bitácora vacía</b><span>El próximo acontecimiento quedará registrado aquí.</span></div>}
+      </div>
+      {!followingLatest && <button className="journal-latest" onClick={showLatest}><ChevronRight size={14} /> Ir al evento más reciente</button>}
     </div>
   </div>;
 }
@@ -314,7 +745,7 @@ function MissionCard({ mission, actionLabel, act, disabled = false }: { mission:
     <div className="mission-top"><Badge tone={target}>{mission.risk}</Badge><span>{mission.source}</span></div>
     <h3>{mission.title}</h3><p>{mission.description}</p>
     <div className="mission-objective"><Crosshair size={13} /> {mission.objective}</div>
-    {mission.status === 'activa' && <div className="mission-progress" role="status"><div><span>EVIDENCIA DEL OBJETIVO</span><b>{Math.min(progress, required)} / {required}</b></div><i><span style={{ width: `${percent(progress, required)}%` }} /></i></div>}
+    {mission.status === 'activa' && <div className="mission-progress" role="status"><div><span>EVIDENCIA DEL OBJETIVO</span><b>{Math.min(progress, required)} / {required}</b></div><i role="progressbar" aria-label="Progreso del objetivo" aria-valuemin={0} aria-valuemax={required} aria-valuenow={Math.min(progress, required)}><span style={{ transform: `scaleX(${percent(progress, required) / 100})` }} /></i></div>}
     <div className="mission-footer"><span><Wallet size={13} /> {formatMoney(mission.rewardCredits)} CR</span><span>REP +{mission.rewardRep}</span><ActionButton icon={ChevronRight} tone="primary" onClick={act} disabled={disabled}>{actionLabel}</ActionButton></div>
   </article>;
 }
@@ -324,7 +755,7 @@ function ScarsPanel({ state, act }: { state: GameState; act: (action: GameAction
   const scars = state.scars;
   return <div className="content-panel scars-panel">
     <div className="section-intro"><div><div className="eyebrow">LECTURAS UMBRAL // EXTRACCIÓN NO GARANTIZADA</div><h2>Cicatrices conocidas</h2><p>Los umbrales no son permanentes: el tiempo puede disiparlos, pero su lectura queda archivada.</p></div><ActionButton icon={ScanLine} tone="primary" onClick={() => act({ type: 'scan' })}>Rastrear umbral</ActionButton></div>
-    {state.expedition && activeScar && <section className="expedition-console"><div className="expedition-head"><div><div className="eyebrow"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</div><h3>{activeScar.name}</h3><span className="scar-biome">{activeScar.biomeName ?? activeScar.environment} · {activeScar.dimension}</span></div><Badge tone={activeScar.instability >= 70 ? 'danger' : 'amber'}>{activeScar.instability}% INESTABILIDAD</Badge></div><div className="instability-meter"><span style={{ width: `${activeScar.instability}%` }} /></div><div className="expedition-data"><div><small>VENTANA</small><b>{state.expedition.extractionWindow} acciones</b></div><div><small>HALLAZGOS EN CAMPO</small><b>{state.expedition.collected.length} objetos</b></div><div><small>EVENTOS REGISTRADOS</small><b>{state.expedition.discovered.length}</b></div></div><div className="button-row"><ActionButton icon={Eye} onClick={() => act({ type: 'exploreScar', mode: 'survey' })}>Analizar entorno</ActionButton><ActionButton icon={Backpack} onClick={() => act({ type: 'exploreScar', mode: 'salvage' })}>Recuperar botín</ActionButton><ActionButton icon={Crosshair} onClick={() => act({ type: 'exploreScar', mode: 'hunt' })}>Rastrear fauna</ActionButton><ActionButton icon={Zap} tone="danger" onClick={() => act({ type: 'extract' })}>Extraer ahora</ActionButton></div></section>}
+    {state.expedition && activeScar && <section className="expedition-console"><div className="expedition-head"><div><div className="eyebrow"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</div><h3>{activeScar.name}</h3><span className="scar-biome">{activeScar.biomeName ?? activeScar.environment} · {activeScar.dimension}</span></div><Badge tone={activeScar.instability >= 70 ? 'danger' : 'amber'}>{activeScar.instability}% INESTABILIDAD</Badge></div><div className="instability-meter"><span role="progressbar" aria-label="Inestabilidad de la Cicatriz" aria-valuemin={0} aria-valuemax={100} aria-valuenow={activeScar.instability} style={{ transform: `scaleX(${percent(activeScar.instability, 100) / 100})` }} /></div><div className="expedition-data"><div><small>VENTANA</small><b>{state.expedition.extractionWindow} acciones</b></div><div><small>HALLAZGOS EN CAMPO</small><b>{state.expedition.collected.length} objetos</b></div><div><small>EVENTOS REGISTRADOS</small><b>{state.expedition.discovered.length}</b></div></div><div className="button-row"><ActionButton icon={Eye} onClick={() => act({ type: 'exploreScar', mode: 'survey' })}>Analizar entorno</ActionButton><ActionButton icon={Backpack} onClick={() => act({ type: 'exploreScar', mode: 'salvage' })}>Recuperar botín</ActionButton><ActionButton icon={Crosshair} onClick={() => act({ type: 'exploreScar', mode: 'hunt' })}>Rastrear fauna</ActionButton><ActionButton icon={Zap} tone="danger" onClick={() => act({ type: 'extract' })}>Extraer ahora</ActionButton></div></section>}
     <div className="scar-list">{scars.map((scar) => {
       const origin = state.locations.find((location) => location.id === scar.originLocationId);
       const species = scar.discovered ? Array.from(new Set(state.creatures.filter((creature) => creature.locationId === scar.id && (creature.discovered || state.knownCreatureIds.includes(creature.id))).map((creature) => creature.species))) : [];
@@ -353,7 +784,7 @@ function ProgressionPanel({ state, act }: { state: GameState; act: (action: Game
   const availableSkills = learnableSkills.filter((offer) => !state.player.skills.some((skill) => skill.name === offer.name));
   const xpToNextLevel = state.player.level * 100;
   return <div className="content-panel">
-    <div className="section-intro"><div><div className="eyebrow">FICHA // CRECIMIENTO POR USO Y DECISIÓN</div><h2>Progresión no lineal</h2><p>Los rangos describen práctica; el equipo conserva su peso en cada resolución.</p></div><div className="progression-level"><Badge tone="teal">NIVEL {state.player.level}</Badge><span>{state.player.xp} / {xpToNextLevel} XP</span><i><b style={{ width: `${percent(state.player.xp, xpToNextLevel)}%` }} /></i></div></div>
+    <div className="section-intro"><div><div className="eyebrow">FICHA // CRECIMIENTO POR USO Y DECISIÓN</div><h2>Progresión no lineal</h2><p>Los rangos describen práctica; el equipo conserva su peso en cada resolución.</p></div><div className="progression-level"><Badge tone="teal">NIVEL {state.player.level}</Badge><span>{state.player.xp} / {xpToNextLevel} XP</span><i role="progressbar" aria-label="Experiencia del siguiente nivel" aria-valuemin={0} aria-valuemax={xpToNextLevel} aria-valuenow={Math.min(state.player.xp, xpToNextLevel)}><b style={{ transform: `scaleX(${percent(state.player.xp, xpToNextLevel) / 100})` }} /></i></div></div>
     <div className="branch-grid">{branches.map(({ id, name, desc, icon: Icon }) => <div className="branch-card" key={id}><div className="branch-icon"><Icon size={17} /></div><b>{name}</b><span>{desc}</span><small>{state.player.skills.filter((skill) => skill.branch === id).length} habilidades</small></div>)}</div>
     <div className="skill-unlocks" aria-label="Especializaciones disponibles">
       {branches.map(({ id, name }) => {
@@ -408,7 +839,7 @@ function SettingsModal({ state, presentation, onClose, onUpdate, onNew, onExport
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"><header><div><div className="eyebrow">PREFERENCIAS LOCALES</div><h2 id="settings-title">Enlace de narrador y partida</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar configuración"><X size={18} /></button></header>
     <div className="settings-section"><div className="settings-section-title"><Sparkles size={16} /><div><b>Narrador IA (opcional)</b><span>El motor fija el resultado; el modelo añade ambiente sin reemplazarlo.</span></div></div><label className="toggle-row"><span>Narrador LM Studio</span><input type="checkbox" checked={settings.mode === 'lmstudio' && settings.enabled} onChange={(event) => update({ mode: event.target.checked ? 'lmstudio' : 'local', enabled: event.target.checked })} /><i /></label><label className="field-label" htmlFor="lm-url">API compatible local</label><input id="lm-url" value={settings.baseUrl} onChange={(event) => update({ baseUrl: event.target.value })} placeholder="http://localhost:1234/v1" /><label className="field-label" htmlFor="lm-model">Identificador del modelo</label><input id="lm-model" value={settings.model} onChange={(event) => update({ model: event.target.value })} placeholder="modelo-local" /><div className="settings-actions"><button className="secondary-button" onClick={() => void checkEndpoint()}><Radio size={14} /> Probar /models</button>{testStatus && <span className="test-status">{testStatus}</span>}</div><p className="settings-note">El endpoint debe aceptar solicitudes desde este navegador (CORS habilitado). La prosa IA es una coda sensorial: no cambia estadísticas, inventario ni resultados. Sin conexión, el modo local mantiene la partida jugable.</p></div>
     <div className="settings-section"><div className="settings-section-title"><Download size={16} /><div><b>Respaldo de partida</b><span>El guardado principal queda en IndexedDB de este navegador.</span></div></div><div className="settings-actions"><button className="secondary-button" onClick={onExport}><Download size={14} /> Exportar JSON</button><button className="secondary-button" onClick={() => fileInput.current?.click()}><Upload size={14} /> Importar JSON</button><input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) onImport(file); event.currentTarget.value = ''; }} /></div></div>
-    <div className="settings-bottom"><span>Semilla · {state.seed} · Día {state.day} · tick {state.tick}</span><button className="danger-link" onClick={onNew}>Borrar y comenzar otra partida</button></div>
+    <div className="settings-bottom"><span>Semilla · {state.seed} · Día {state.day} · {String(state.hour).padStart(2, '0')}:00 · {state.actionCount} acciones</span><button className="danger-link" onClick={onNew}>Borrar y comenzar otra partida</button></div>
   </section></div>;
 }
 
@@ -438,12 +869,13 @@ function PanelView({ state, selectedPanel, act }: { state: GameState; selectedPa
   }
 }
 
-export function App() {
+function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession }) {
   const [game, setGame] = useState<GameState | null>(null);
   const [presentation, setPresentation] = useState<PresentationState>(() => createDefaultPresentationState());
   const backupInputRef = useRef<HTMLInputElement>(null);
   const creationLockRef = useRef(false);
   const presentationStoredRef = useRef(false);
+  const gameRef = useRef<GameState | null>(null);
   const [loading, setLoading] = useState(true);
   const [presentationReady, setPresentationReady] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -455,13 +887,20 @@ export function App() {
   const [savedExists, setSavedExists] = useState(false);
   const [lastRoll, setLastRoll] = useState<ActionOutcome['roll']>();
   const location = useMemo(() => game?.locations.find((entry) => entry.id === game.currentLocationId), [game]);
+  gameRef.current = game;
 
   useEffect(() => {
     let active = true;
+    if (multiplayer) {
+      setGame(multiplayer.initialGame);
+      setSaveState('saved');
+      setLoading(false);
+      return () => { active = false; };
+    }
     const storedPreferences = readPresentationPreferences();
     setPresentation(storedPreferences.value);
     presentationStoredRef.current = storedPreferences.hasStored;
-    void loadGame().then((loaded) => {
+    void loadGame().then(async (loaded) => {
       if (!active) return;
       let nextPresentation = storedPreferences.value;
       if (!storedPreferences.hasStored && loaded?.legacyPresentation) {
@@ -470,7 +909,9 @@ export function App() {
       }
       setPresentation(nextPresentation);
       setPresentationReady(true);
-      setGame(loaded?.state ?? null);
+      const advanceElapsed = loaded ? await advanceLocalWorldClock(loaded.state) : null;
+      if (!active) return;
+      setGame(loaded ? advanceElapsed ? advanceElapsed(loaded.state) : loaded.state : null);
       setSavedExists(Boolean(loaded));
       setLoading(false);
       setSaveState(loaded ? 'saved' : 'loading');
@@ -484,12 +925,25 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!game || multiplayer) return;
+    const seed = game.seed;
+    const timer = window.setInterval(() => {
+      const current = gameRef.current;
+      if (!current || current.seed !== seed) return;
+      void advanceLocalWorldClock(current).then((advanceElapsed) => {
+        if (advanceElapsed) setGame((latest) => latest && latest.seed === seed ? advanceElapsed(latest) : latest);
+      }).catch((error: unknown) => setToast(error instanceof Error ? error.message : 'No se pudo actualizar el reloj local.'));
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [game?.seed, multiplayer?.worldId]);
+
+  useEffect(() => {
     if (!presentationReady || !presentationStoredRef.current) return;
     writePresentationPreferences(presentation);
   }, [presentation, presentationReady]);
 
   useEffect(() => {
-    if (!game) return;
+    if (!game || multiplayer) return;
     setSaveState('saving');
     void saveGame(game).then(() => {
       setSaveState('saved');
@@ -498,7 +952,11 @@ export function App() {
       setSaveState('error');
       setToast(error instanceof Error ? error.message : 'No se pudo guardar la partida.');
     });
-  }, [game]);
+  }, [game, multiplayer]);
+
+  useEffect(() => {
+    if (multiplayer) setGame(multiplayer.initialGame);
+  }, [multiplayer?.initialGame]);
 
   useEffect(() => {
     if (!toast) return;
@@ -519,6 +977,7 @@ export function App() {
       const character = createCharacter(name, profession, seed.trim());
       const { createInitialWorld } = await import('../generation/generators');
       const created = createInitialWorld(seed.trim(), character);
+      resetLocalWorldClock(created.seed);
       if (!created.journal.length) created.journal = [{ id: 'opening', tick: 0, timeLabel: `Día ${created.day} · ${String(created.hour).padStart(2, '0')}:00`, kind: 'narracion', text: `${created.player.name} revisa el cierre del equipo en ${created.locations.find((entry) => entry.id === created.currentLocationId)?.name ?? 'el refugio'}. Una lectura de Cicatriz llega con dos coordenadas incompletas.`, tags: ['Inicio de partida'] }];
       setGame(created);
       setLoadError('');
@@ -535,22 +994,23 @@ export function App() {
     if (!game || busy || game.player.health <= 0) return;
     setBusy(true);
     try {
-      const { performGameAction } = await import('../application/actions');
-      const outcome = performGameAction(game, action);
+      const outcome = multiplayer
+        ? await multiplayer.performAction(action)
+        : (await import('../application/actions')).performGameAction(game, action);
       setLastRoll(outcome.roll);
       const next = outcome.state;
-      if (next.tick === game.tick) {
+      if (next.actionCount === game.actionCount) {
         if (outcome.heading === 'Acción bloqueada') setToast(outcome.narrative);
         return;
       }
       // Commit deterministic mechanics first: the autosave effect runs before any remote narration await.
       setGame(next);
       const narration = await narrateOutcome(outcome, next, presentation.narratorSettings);
-      if (narration.source === 'lmstudio') {
+      if (narration.source === 'lmstudio' && !multiplayer) {
         setGame((current) => {
-          if (!current || current.tick !== next.tick) return current;
+          if (!current || current.actionCount !== next.actionCount) return current;
           const timeLabel = `Día ${current.day} · ${String(current.hour).padStart(2, '0')}:00`;
-          const scene = { id: `lm-narration-${current.seed}-${current.tick}`, tick: current.tick, timeLabel, kind: 'narracion' as const, text: narration.text, tags: ['Coda · LM Studio'] };
+          const scene = { id: `lm-narration-${current.seed}-${current.actionCount}`, tick: current.worldTick, timeLabel, kind: 'narracion' as const, text: narration.text, tags: ['Coda · LM Studio'] };
           return { ...current, journal: [...current.journal, scene].slice(-180) };
         });
       }
@@ -561,7 +1021,7 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [game, busy, presentation.narratorSettings]);
+  }, [game, busy, presentation.narratorSettings, multiplayer]);
 
   const submitCommand = useCallback((text: string) => {
     const panel = parsePanelNavigation(text);
@@ -578,12 +1038,25 @@ export function App() {
   }, []);
 
   const newGame = useCallback(() => {
+    if (multiplayer) {
+      multiplayer.onExitToLobby();
+      return;
+    }
     if (!window.confirm('Esto reemplazará la partida local actual. Exporta un respaldo si quieres conservarla. ¿Continuar?')) return;
-    void deleteGame().then(() => { setGame(null); setSavedExists(false); setLastRoll(undefined); setSettingsOpen(false); setSaveState('loading'); }).catch((error: unknown) => setToast(error instanceof Error ? error.message : 'No se pudo borrar la partida.'));
-  }, []);
+    const currentSeed = game?.seed;
+    void deleteGame().then(() => {
+      if (currentSeed) clearLocalWorldClock(currentSeed);
+      setGame(null); setSavedExists(false); setLastRoll(undefined); setSettingsOpen(false); setSaveState('loading');
+    }).catch((error: unknown) => setToast(error instanceof Error ? error.message : 'No se pudo borrar la partida.'));
+  }, [game, multiplayer]);
 
   const importFile = useCallback((file: File) => {
+    if (multiplayer) {
+      setToast('Los respaldos locales no se pueden importar directamente a un mundo compartido.');
+      return;
+    }
     void importGame(file).then((loaded) => {
+      resetLocalWorldClock(loaded.state.seed);
       setGame(loaded.state);
       if (!presentationStoredRef.current && loaded.legacyPresentation) {
         presentationStoredRef.current = true;
@@ -593,38 +1066,40 @@ export function App() {
       setSettingsOpen(false);
       setToast('Respaldo importado y guardado en este navegador.');
     }).catch((error: unknown) => setToast(error instanceof Error ? error.message : 'No se pudo importar el respaldo.'));
-  }, []);
+  }, [multiplayer]);
 
   const backupPicker = <input ref={backupInputRef} type="file" accept="application/json,.json" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importFile(file); event.currentTarget.value = ''; }} />;
   const openBackupPicker = () => backupInputRef.current?.click();
 
   if (loading) return <div className="boot-screen"><div className="boot-symbol"><img src="/scar-mark.svg" alt="" /></div><span>RECUPERANDO ESTADO LOCAL</span><div className="boot-line"><i /></div></div>;
   if (!game) return <>{backupPicker}<CreationScreen onCreate={createNew} onImport={openBackupPicker} savedExists={savedExists} error={loadError} creating={creating} /></>;
-  if (game.player.health <= 0) return <>{backupPicker}<div className="death-screen"><img src="/scar-mark.svg" alt="" /><div className="eyebrow">SEÑAL BIOMÉTRICA // SIN RESPUESTA</div><h1>El umbral<br /><em>cobró su precio.</em></h1><p>{game.player.name} llegó a integridad cero. La última acción y el registro de muerte quedaron guardados localmente.</p><div className="death-actions"><ActionButton icon={Download} onClick={() => exportGame(game)}>Exportar registro</ActionButton><ActionButton icon={Upload} onClick={openBackupPicker}>Importar respaldo</ActionButton><ActionButton icon={Plus} tone="primary" onClick={newGame}>Iniciar otra partida</ActionButton></div></div></>;
+  if (game.player.health <= 0) return <>{backupPicker}<div className="death-screen"><img src="/scar-mark.svg" alt="" /><div className="eyebrow">SEÑAL BIOMÉTRICA // SIN RESPUESTA</div><h1>El umbral<br /><em>cobró su precio.</em></h1><p>{game.player.name} llegó a integridad cero. {multiplayer ? 'El personaje quedó archivado en el mundo compartido.' : 'La última acción y el registro de muerte quedaron guardados localmente.'}</p><div className="death-actions"><ActionButton icon={Download} onClick={() => exportGame(game)}>Exportar registro</ActionButton>{!multiplayer && <ActionButton icon={Upload} onClick={openBackupPicker}>Importar respaldo</ActionButton>}<ActionButton icon={Plus} tone="primary" onClick={newGame}>{multiplayer ? 'Volver a personajes' : 'Iniciar otra partida'}</ActionButton></div></div></>;
 
   return <div className="game-shell">
     <header className="topbar">
       <div className="brand-lockup compact"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE CICATRICES</span></div></div>
       <div className="top-divider" />
       <div className="top-location"><span className="location-mark"><MapPin size={15} /></span><div><small>POSICIÓN</small><b>{location?.name ?? 'SECTOR INDEFINIDO'}</b></div><span className="top-region">{location?.region}</span></div>
-      <div className="top-status"><div className="time-status"><Clock3 size={14} /><span>DÍA {String(game.day).padStart(2, '0')} · {String(game.hour).padStart(2, '0')}:00</span></div><div className="save-status"><span className={`save-led ${saveState === 'error' ? 'error' : ''}`} />{saveState === 'saving' ? 'GUARDANDO' : saveState === 'error' ? 'ERROR DE GUARDADO' : 'ESTADO GUARDADO'}</div></div>
-      <button className="icon-button top-icon" title="Exportar partida" onClick={() => exportGame(game)}><Download size={16} /></button>
-      <button className="icon-button top-icon" title="Configuración y respaldos" onClick={() => setSettingsOpen(true)}><Settings size={17} /></button>
+      <div className="top-status"><div className="time-status" title="Una hora del mundo equivale a cinco minutos reales"><Clock3 size={14} /><span>DÍA {String(game.day).padStart(2, '0')} · {String(game.hour).padStart(2, '0')}:00</span></div><div className="save-status"><span className={`save-led ${saveState === 'error' ? 'error' : ''}`} />{multiplayer ? 'MUNDO SINCRONIZADO' : saveState === 'saving' ? 'GUARDANDO' : saveState === 'error' ? 'ERROR DE GUARDADO' : 'ESTADO GUARDADO'}</div></div>
+      <button className="icon-button top-icon" title="Exportar partida" aria-label="Exportar partida" onClick={() => exportGame(game)}><Download size={16} /></button>
+      {multiplayer
+        ? <button className="icon-button top-icon" title="Volver a selección de personajes" aria-label="Volver a selección de personajes" onClick={multiplayer.onExitToLobby}><Users size={17} /></button>
+        : <button className="icon-button top-icon" title="Configuración y respaldos" aria-label="Configuración y respaldos" onClick={() => setSettingsOpen(true)}><Settings size={17} /></button>}
     </header>
     <div className="game-layout">
       <PlayerRail state={game} selectedPanel={presentation.selectedPanel} onPanel={changePanel} />
       <main className="main-column">
-        <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> SISTEMA DE CAMPO // {String(game.tick).padStart(4, '0')}</div><h1>{panelTitles[presentation.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{game.player.profession}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
+        <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> TIEMPO DE MUNDO // DÍA {game.day} · {String(game.hour).padStart(2, '0')}:00</div><h1>{panelTitles[presentation.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{game.player.profession}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
         <div className="main-panel"><PanelView state={game} selectedPanel={presentation.selectedPanel} act={(action) => void act(action)} /></div>
         {lastRoll && <div className={`last-roll ${lastRoll.success ? 'success' : 'failure'}`}><div className="roll-icon"><Crosshair size={15} /></div><div><small>RESOLUCIÓN DEL MOTOR · {lastRoll.label}</small><b>{lastRoll.total} <i>vs</i> {lastRoll.target} <span>{lastRoll.success ? 'ÉXITO' : 'FALLO'}</span></b></div><button onClick={() => setLastRoll(undefined)} aria-label="Cerrar resultado"><X size={14} /></button></div>}
         <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear Cicatriz</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
         <CommandDock onSubmit={submitCommand} busy={busy} />
-        <footer className="main-footer"><span>EL MOTOR RESUELVE · EL NARRADOR DESCRIBE</span><span>SEMILLA {game.seed} // GUARDADO LOCAL</span></footer>
+        <footer className="main-footer"><span>EL MOTOR RESUELVE · EL NARRADOR DESCRIBE</span><span>SEMILLA {game.seed} // {multiplayer ? 'MUNDO COMPARTIDO' : 'GUARDADO LOCAL'}</span></footer>
       </main>
       <RightRail state={game} onPanel={changePanel} act={(action) => void act(action)} />
     </div>
-    {settingsOpen && <SettingsModal state={game} presentation={presentation} onClose={() => setSettingsOpen(false)} onUpdate={updateNarratorSettings} onNew={newGame} onExport={() => exportGame(game)} onImport={importFile} />}
+    {settingsOpen && !multiplayer && <SettingsModal state={game} presentation={presentation} onClose={() => setSettingsOpen(false)} onUpdate={updateNarratorSettings} onNew={newGame} onExport={() => exportGame(game)} onImport={importFile} />}
     {toast && <div className="toast-message" role="status"><Bell size={15} /><span>{toast}</span><button onClick={() => setToast('')} aria-label="Cerrar aviso"><X size={14} /></button></div>}
-    <nav className="mobile-bottom-nav" aria-label="Sistemas del juego">{panels.map(({ id, label, icon: Icon }) => <button key={id} title={label} aria-label={label} onClick={() => changePanel(id)} className={presentation.selectedPanel === id ? 'active' : ''}><Icon size={17} /><span>{label}</span></button>)}</nav>
+    <nav className="mobile-bottom-nav" aria-label="Sistemas del juego">{panels.map(({ id, label, icon: Icon }) => <button key={id} title={label} aria-label={label} aria-current={presentation.selectedPanel === id ? 'page' : undefined} onClick={() => changePanel(id)} className={presentation.selectedPanel === id ? 'active' : ''}><Icon size={17} /><span>{label}</span></button>)}</nav>
   </div>;
 }

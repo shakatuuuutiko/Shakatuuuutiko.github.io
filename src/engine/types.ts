@@ -7,7 +7,7 @@ export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_p
 export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada' | 'disipada';
 export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
 export type MissionObjectiveType = 'visit' | 'scan' | 'survey' | 'recover' | 'hunt';
-export const GAME_SCHEMA_VERSION = 4;
+export const GAME_SCHEMA_VERSION = 5;
 
 export interface Attributes {
   fuerza: number;
@@ -290,7 +290,12 @@ export interface Expedition {
 export interface GameState {
   schemaVersion: number;
   seed: string;
+  /** Total state-changing operations; not a measure of elapsed world time. */
   tick: number;
+  /** Hours advanced by the world simulation. */
+  worldTick: number;
+  /** Per-character action sequence used for deterministic action rolls and IDs. */
+  actionCount: number;
   day: number;
   hour: number;
   player: Character;
