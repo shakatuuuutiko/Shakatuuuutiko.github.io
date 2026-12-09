@@ -207,6 +207,15 @@ export function migrateGameState(value: unknown): GameState {
     }
   }
 
+  // v6 → v7: add inspectable creature phenotypes and a stable species-line label.
+  if (version < 7) {
+    for (const creature of creatures) {
+      creature.traits ??= [creature.size, creature.foodChain].filter((trait): trait is string => typeof trait === 'string');
+      creature.lineage ??= `Linaje basal de ${String(creature.species)}`;
+      if (typeof creature.threat === 'number') creature.threat = Math.min(10, creature.threat);
+    }
+  }
+
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;
@@ -301,17 +310,20 @@ export function migrateGameState(value: unknown): GameState {
   }
   for (const [index, creature] of creatures.entries()) {
     optionalBiomeField(creature, 'biomeId', `creatures[${index}]`, creature.environment);
-    for (const key of ['biomeName', 'archetypeId', 'bodyPlan', 'origin'] as const) optionalStringField(creature, key, `creatures[${index}]`);
+    for (const key of ['biomeName', 'archetypeId', 'bodyPlan', 'origin', 'lineage', 'subvariant', 'tertiaryVariant'] as const) optionalStringField(creature, key, `creatures[${index}]`);
     if (creature.anatomy !== undefined) validateAnatomy(creature.anatomy, `creatures[${index}].anatomy`);
     for (const key of ['threat', 'intelligence', 'aggression', 'population', 'health', 'maxHealth', 'migrationTendency'] as const) numberField(creature, key, `creatures[${index}]`, 0);
-    boundedNumberField(creature, 'threat', `creatures[${index}]`, 0, 100);
+    boundedNumberField(creature, 'threat', `creatures[${index}]`, 0, 10);
     boundedNumberField(creature, 'intelligence', `creatures[${index}]`, 0, 100);
     boundedNumberField(creature, 'aggression', `creatures[${index}]`, 0, 100);
     boundedNumberField(creature, 'maxHealth', `creatures[${index}]`, 1, 1_000_000);
     boundedNumberField(creature, 'health', `creatures[${index}]`, 0, creature.maxHealth as number);
     boundedNumberField(creature, 'migrationTendency', `creatures[${index}]`, 0, 100);
     for (const key of ['behavior', 'ecology', 'foodChain', 'territory', 'size', 'variant'] as const) stringField(creature, key, `creatures[${index}]`);
-    for (const key of ['preySpecies', 'abilities', 'resistances', 'weaknesses', 'resources'] as const) stringArray(creature[key], `creatures[${index}].${key}`);
+    for (const key of ['preySpecies', 'abilities', 'resistances', 'weaknesses', 'resources', 'traits'] as const) stringArray(creature[key], `creatures[${index}].${key}`);
+    if (creature.tertiaryVariant !== undefined && creature.subvariant === undefined) {
+      throw new Error(`La variante terciaria de ${String(creature.name)} requiere una subvariante.`);
+    }
     booleanField(creature, 'discovered', `creatures[${index}]`);
     if (!locationIds.has(creature.locationId as string) && !scarIds.has(creature.locationId as string)) throw new Error(`La criatura ${String(creature.name)} apunta a una ubicación inexistente.`);
   }

@@ -3,7 +3,7 @@ import { performAction, resolveCommand } from '../src/engine/actions';
 import type { FieldActionPorts } from '../src/engine/fieldActionPorts';
 import { performGameAction, productionFieldActionPorts } from '../src/application/actions';
 import { isScarAccessible } from '../src/engine/scars';
-import { createInitialWorld, generateCreature, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
+import { createInitialWorld, generateCreature, generateCreatureVariant, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
 import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
 import { getBiomeEnvironmentById, getBiomeIndexIds } from '../src/generation/biome-index';
 import { ANATOMY_PART_CATALOG, ANATOMY_SUBPART_CATALOG } from '../src/generation/catalog-fragments/anatomy';
@@ -27,7 +27,7 @@ function assert(condition: unknown, message: string): asserts condition {
 const seed = 'smoke-2184-773';
 const state = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
 const repeated = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
-assert(state.schemaVersion === 6 && state.worldTick === 0 && state.actionCount === 0, 'new saves must separate world time from player actions');
+assert(state.schemaVersion === 7 && state.worldTick === 0 && state.actionCount === 0, 'new saves must separate world time from player actions');
 assert(REAL_MILLISECONDS_PER_GAME_HOUR === 5 * 60 * 1000 && getElapsedGameHours(1_000, 301_000) === 1 && getElapsedGameHours(1_000, 300_999) === 0, 'the proposed world cadence must be one game hour per five real minutes');
 assert(!('selectedPanel' in state) && !('narratorSettings' in state), 'new mechanical game states must not contain presentation settings');
 const legacy = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
@@ -58,7 +58,7 @@ delete legacyMission.objectiveType;
 delete legacyMission.progress;
 delete legacyMission.required;
 const migrated = migrateGameState(legacy);
-assert(migrated.schemaVersion === 6 && migrated.worldTick === 7 && migrated.actionCount === 7 && migrated.tick === 14 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 7, 'legacy saves must preserve elapsed world time and action history while migrating Scar lifetime metadata');
+assert(migrated.schemaVersion === 7 && migrated.worldTick === 7 && migrated.actionCount === 7 && migrated.tick === 14 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 7, 'legacy saves must preserve elapsed world time and action history while migrating Scar lifetime metadata');
 assert(migrated.missions[0]?.objectiveType === 'visit' && migrated.player.installedCyberware.length === 0, 'legacy saves must receive compatible defaults');
 assert(!('selectedPanel' in migrated) && !('narratorSettings' in migrated), 'migrated mechanical saves must exclude presentation settings');
 const legacyChunkSave = structuredClone(state) as unknown as Record<string, unknown>;
@@ -85,7 +85,7 @@ v3Save.selectedPanel = 'mercado';
 v3Save.narratorSettings = { mode: 'lmstudio', baseUrl: 'http://localhost:1234/v1', model: 'v3-model', enabled: true };
 const migratedV3 = migrateGameState(v3Save);
 const v3Presentation = restoreLegacyPresentation(v3Save);
-assert(migratedV3.schemaVersion === 6 && !('selectedPanel' in migratedV3) && !('narratorSettings' in migratedV3), 'v3 saves must migrate to a mechanical-only current state');
+assert(migratedV3.schemaVersion === 7 && !('selectedPanel' in migratedV3) && !('narratorSettings' in migratedV3), 'v3 saves must migrate to a mechanical-only current state');
 assert(v3Presentation.selectedPanel === 'mercado' && v3Presentation.narratorSettings.model === 'v3-model', 'v3 panel and narrator preferences must be transferable to local presentation settings');
 assert(parsePanelNavigation('Abrir el mapa') === 'mapa', 'panel navigation text must resolve in the presentation layer');
 const navigationIntent = resolveCommand(state, 'Abrir el mapa');
@@ -197,17 +197,39 @@ for (const [label, entries] of Object.entries({ locations: state.locations, crea
 const anatomyDepth = (nodes: NonNullable<(typeof state.creatures)[number]['anatomy']>, depth = 1): number => nodes.reduce((maximum, node) => Math.max(maximum, node.children.length ? anatomyDepth(node.children, depth + 1) : depth), depth - 1);
 assert(state.creatures.every((creature) => (creature.anatomy?.length ?? 0) >= 4), 'generated creatures must receive a compositional anatomy');
 assert(state.creatures.some((creature) => anatomyDepth(creature.anatomy ?? []) >= 3), 'generated anatomy must include multiple nested subpart levels');
+assert(state.creatures.every((creature) => creature.traits.length >= 3 && Boolean(creature.lineage) && creature.threat >= 1 && creature.threat <= 10), 'new creatures must carry traits, lineage and a bounded power scale');
+const morphologySample = Array.from({ length: 400 }, (_, index) => generateCreature(`morphology-frequency-${index}`, 'neon', 'morphology-test'));
+const variantRate = morphologySample.filter((creature) => creature.variant !== 'fenotipo basal').length / morphologySample.length;
+const subvariantRate = morphologySample.filter((creature) => creature.subvariant).length / morphologySample.length;
+const tertiaryRate = morphologySample.filter((creature) => creature.tertiaryVariant).length / morphologySample.length;
+assert(variantRate >= 0.6 && variantRate <= 0.95, 'main creature variants must be common but not universal');
+assert(subvariantRate >= 0.1 && subvariantRate <= 0.22, 'creature subvariants must remain uncommon');
+assert(tertiaryRate >= 0.01 && tertiaryRate <= 0.06 && morphologySample.every((creature) => !creature.tertiaryVariant || Boolean(creature.subvariant)), 'tertiary variants must be rare and require a subvariant');
+assert(morphologySample.every((creature) => new Set(creature.preySpecies).size === creature.preySpecies.length && !creature.preySpecies.includes(creature.species)), 'predator prey lists must contain unique species and exclude the predator species');
+const encounterVariant = generateCreatureVariant('phenotype-encounter-variant', morphologySample[0]!);
+assert(encounterVariant.species === morphologySample[0]!.species && encounterVariant.traits.length > morphologySample[0]!.traits.length && encounterVariant.abilities.length > morphologySample[0]!.abilities.length && (!encounterVariant.tertiaryVariant || Boolean(encounterVariant.subvariant)), 'encounter variants must preserve species identity and expose their added traits and abilities');
 assert(state.player.inventory.every((item) => item.contextBiomeId === state.locations.find((location) => location.id === state.currentLocationId)?.biomeId), 'starting equipment must retain the current location biome context');
 
 const oldBiomeSave = structuredClone(state);
 oldBiomeSave.schemaVersion = 1;
 for (const location of oldBiomeSave.locations) { delete location.biomeId; delete location.biomeName; }
-for (const creature of oldBiomeSave.creatures) { delete creature.biomeId; delete creature.biomeName; delete creature.archetypeId; delete creature.bodyPlan; delete creature.origin; delete creature.anatomy; }
+for (const creature of oldBiomeSave.creatures) { delete creature.biomeId; delete creature.biomeName; delete creature.archetypeId; delete creature.bodyPlan; delete creature.origin; delete creature.anatomy; delete creature.traits; delete creature.lineage; delete creature.subvariant; delete creature.tertiaryVariant; }
 for (const settlement of oldBiomeSave.settlements) { delete settlement.biomeId; delete settlement.biomeName; }
 for (const scar of oldBiomeSave.scars) { delete scar.biomeId; delete scar.biomeName; delete scar.originBiomeId; delete scar.originBiomeName; delete scar.originEnvironment; }
 for (const item of [...oldBiomeSave.player.inventory, ...oldBiomeSave.player.installedCyberware]) { delete item.contextBiomeId; delete item.contextBiomeName; }
 for (const npc of oldBiomeSave.npcs) for (const item of npc.inventory) { delete item.contextBiomeId; delete item.contextBiomeName; }
-assert(migrateGameState(oldBiomeSave).schemaVersion === 6, 'legacy saves without new biome and anatomy metadata must remain loadable');
+const migratedOldBiomeSave = migrateGameState(oldBiomeSave);
+assert(migratedOldBiomeSave.schemaVersion === 7 && migratedOldBiomeSave.creatures.every((creature) => creature.traits.length > 0 && Boolean(creature.lineage)), 'legacy creature records must receive compatible phenotype defaults');
+const legacyCreaturePowerSave = structuredClone(state);
+legacyCreaturePowerSave.schemaVersion = 6;
+legacyCreaturePowerSave.creatures[0]!.threat = 13;
+assert(migrateGameState(legacyCreaturePowerSave).creatures[0]?.threat === 10, 'legacy creature power values must fit the current 0–10 scale');
+const malformedPhenotypeSave = structuredClone(state);
+malformedPhenotypeSave.creatures[0]!.subvariant = undefined;
+malformedPhenotypeSave.creatures[0]!.tertiaryVariant = 'de anatomía recursiva';
+let malformedPhenotypeRejected = false;
+try { migrateGameState(malformedPhenotypeSave); } catch { malformedPhenotypeRejected = true; }
+assert(malformedPhenotypeRejected, 'a tertiary phenotype without its required subvariant must be rejected');
 
 const malformedAnatomySave = structuredClone(state);
 malformedAnatomySave.creatures[0]!.anatomy = [{ id: 'broken-part', name: 'Parte rota', function: 'inválida', quantity: -1, children: [] }];
@@ -493,7 +515,7 @@ for (const scar of preDissipationSave.scars) {
   delete legacyScar.dissipatedAtTick;
 }
 const migratedV2Save = migrateGameState(preDissipationSave);
-assert(migratedV2Save.schemaVersion === 6 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
+assert(migratedV2Save.schemaVersion === 7 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
 const malformedScarTimestampCases: Array<[string, (scar: typeof state.scars[number]) => void]> = [
   ['missing creation tick', (scar) => { delete (scar as Partial<typeof scar>).createdAtTick; }],
   ['non-numeric creation tick', (scar) => { (scar as unknown as Record<string, unknown>).createdAtTick = 'inicio'; }],
@@ -829,7 +851,7 @@ assert(lethalCreature, 'the death fixture needs a generated enemy');
 lethalCreature.locationId = deathState.currentLocationId;
 lethalCreature.health = 500;
 lethalCreature.maxHealth = 500;
-lethalCreature.threat = 100;
+lethalCreature.threat = 10;
 lethalCreature.aggression = 10;
 lethalCreature.behavior = 'defiende su territorio y persigue intrusos';
 lethalCreature.abilities = ['mordida de presión'];

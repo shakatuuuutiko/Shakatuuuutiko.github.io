@@ -7,7 +7,7 @@ export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_p
 export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada' | 'disipada';
 export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
 export type MissionObjectiveType = 'visit' | 'scan' | 'survey' | 'recover' | 'hunt';
-export const GAME_SCHEMA_VERSION = 6;
+export const GAME_SCHEMA_VERSION = 7;
 
 export interface Attributes {
   fuerza: number;
@@ -94,6 +94,10 @@ export interface Creature {
   species: string;
   category: string;
   variant: string;
+  subvariant?: string;
+  tertiaryVariant?: string;
+  lineage?: string;
+  traits: string[];
   environment: Environment;
   size: string;
   rarity: Rarity;

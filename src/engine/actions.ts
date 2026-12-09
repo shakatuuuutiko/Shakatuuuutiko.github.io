@@ -275,6 +275,8 @@ function createApex(state: GameState, scar: GameState['scars'][number]): Creatur
   apex.variant = 'Entidad dimensional única';
   apex.category = 'entidad dimensional';
   apex.size = 'colosal';
+  apex.lineage = `Linaje Apex ${scar.id.slice(-8)}`;
+  apex.traits = Array.from(new Set([...apex.traits, 'depredador dominante', 'presencia dimensional persistente', 'respuesta a umbrales inestables']));
   apex.threat = 10;
   apex.health = 92;
   apex.maxHealth = 92;

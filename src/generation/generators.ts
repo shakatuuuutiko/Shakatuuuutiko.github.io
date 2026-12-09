@@ -16,6 +16,56 @@ const sample = <T,>(rng: () => number, values: readonly T[], min: number, max: n
 const rangedSeedIndex = (seed: number, length: number): number => ((Math.trunc(seed) % length) + length) % length;
 const NAME_OPENINGS = ['Ael', 'Bran', 'Cyr', 'Dara', 'Esh', 'Fera', 'Gor', 'Ira', 'Kelm', 'Luth', 'Mora', 'Ner', 'Oru', 'Pha', 'Ryn', 'Sola', 'Tav', 'Ura', 'Vey', 'Zan'];
 const NAME_ENDINGS = ['a', 'en', 'ir', 'os', 'um', 'eth', 'ara', 'or', 'is', 'uun', 'el', 'ai'];
+const MAIN_VARIANT_CHANCE = 0.7;
+const SUBVARIANT_CHANCE = 0.16;
+const TERTIARY_VARIANT_CHANCE = 0.18;
+const BASE_CREATURE_VARIANTS = ['de placas claras', 'con sensores ciegos', 'de muda reciente', 'portador de cicatrices térmicas', 'de patas reforzadas', 'con un protocolo incompleto', 'de pigmento salino', 'de fase irregular'];
+const CREATURE_TRAITS: Record<NonNullable<Creature['origin']>, readonly string[]> = {
+  real: ['metabolismo orgánico', 'ciclo biológico local', 'termorregulación natural', 'adaptación por selección ambiental'],
+  mitologica: ['fisiología ritual', 'respuesta a símbolos', 'presencia intimidante', 'memoria de territorio ancestral'],
+  fantastica: ['fisiología no catalogada', 'adaptación de nicho inusual', 'respuesta a estímulos complejos', 'metabolismo de alta variabilidad'],
+  original: ['fisiología singular', 'adaptación de frontera', 'patrón conductual emergente', 'ecología especializada'],
+  biomecanica: ['tejido y maquinaria integrados', 'reparación mediante materiales locales', 'sensores redundantes', 'metabolismo híbrido'],
+  sintetica: ['rutina programada', 'sensores reemplazables', 'dependencia de energía externa', 'respuesta a protocolos antiguos'],
+  dimensional: ['percepción fuera de fase', 'fisiología inestable', 'respuesta a geometría anómala', 'presencia parcialmente refractada'],
+};
+const TROPHIC_TRAITS: Record<Creature['foodChain'], readonly string[]> = {
+  depredador: ['cazador de oportunidad', 'selección activa de presas', 'defensa de territorio'],
+  presa: ['vigilancia constante', 'huida ante amenazas superiores', 'refugio de acceso estrecho'],
+  carroñero: ['aprovechamiento de restos', 'resistencia a dietas variables', 'seguimiento de actividad depredadora'],
+  simbionte: ['intercambio ecológico', 'coexistencia con otras especies', 'dependencia de un nicho local'],
+  apex: ['depredador dominante', 'presión territorial extrema', 'competencia ecológica limitada'],
+};
+const ENVIRONMENT_TRAITS: Record<Environment, readonly string[]> = {
+  neon: ['tolerancia a luz artificial', 'adaptación a ruido urbano', 'movilidad entre estructuras'],
+  paramo: ['tolerancia a sequía', 'resistencia a cambios térmicos', 'búsqueda de refugio mineral'],
+  ruinas: ['anidación en estructuras colapsadas', 'aprovechamiento de chatarra', 'orientación entre escombros'],
+  cicatriz: ['tolerancia a desfase', 'actividad ligada a la inestabilidad', 'adaptación a geometría variable'],
+  marisma: ['tolerancia a salinidad', 'movilidad en suelo saturado', 'respiración o filtrado especializado'],
+  orbital: ['tolerancia a baja gravedad', 'adaptación a presión variable', 'anclaje a superficies artificiales'],
+  subterraneo: ['orientación sin luz', 'tolerancia a oxígeno reducido', 'lectura de vibraciones'],
+};
+type CreatureMorph = { name: string; trait: string; ability: string };
+const SUBVARIANT_CATALOG: readonly CreatureMorph[] = [
+  { name: 'de coraza ferromagnética', trait: 'placas con respuesta magnética', ability: 'blindaje ferromagnético' },
+  { name: 'de muda fotocromática', trait: 'camuflaje que cambia con la luz', ability: 'mimetismo fotocromático' },
+  { name: 'de sensores laterales', trait: 'lectura de movimiento periférico', ability: 'rastreo de flancos' },
+  { name: 'de simbiosis fúngica', trait: 'microbioma simbiótico visible', ability: 'esporas de señalización' },
+  { name: 'de núcleo electrogénico', trait: 'descargas bioeléctricas menores', ability: 'pulso de contacto' },
+  { name: 'de osamenta hueca', trait: 'esqueleto ligero de alta resonancia', ability: 'salto de impulso' },
+  { name: 'de secreción vitrificante', trait: 'secreción que endurece al contacto', ability: 'capa vitrificada' },
+  { name: 'de respiración filtrante', trait: 'filtrado de partículas ambientales', ability: 'filtro orgánico' },
+  { name: 'de antenas de fase', trait: 'detección de cambios dimensionales', ability: 'lectura de fase' },
+  { name: 'de placas regenerativas', trait: 'reparación lenta de la cubierta', ability: 'muda de emergencia' },
+];
+const TERTIARY_VARIANT_CATALOG: readonly CreatureMorph[] = [
+  { name: 'de anatomía recursiva', trait: 'duplicación parcial de órganos funcionales', ability: 'respuesta anatómica recursiva' },
+  { name: 'de núcleo doble', trait: 'dos centros metabólicos coordinados', ability: 'segunda descarga' },
+  { name: 'de tejido de memoria', trait: 'conserva respuestas de generaciones previas', ability: 'anticipación heredada' },
+  { name: 'de resonancia temporal', trait: 'repite movimientos con desfase breve', ability: 'eco temporal' },
+  { name: 'de simetría invertida', trait: 'organización corporal bilateral variable', ability: 'ataque desde ángulo invertido' },
+  { name: 'de muda interdimensional', trait: 'cambia de fase durante la regeneración', ability: 'muda de fase' },
+];
 
 function generatedName(seed: string | number): string {
   const rng = createRng(seed);
@@ -49,6 +99,18 @@ const rarityFor = (rng: () => number, level: number): Rarity => weighted(rng, [
   { value: 'anomalo' as const, weight: Math.max(0.4, (level - 3) * 0.4) },
   { value: 'reliquia' as const, weight: Math.max(0.2, (level - 6) * 0.2) },
 ]);
+
+function chooseCreatureArchetype(
+  rng: () => number,
+  candidates: readonly (typeof ALL_CREATURE_ARCHETYPES)[number][],
+): (typeof ALL_CREATURE_ARCHETYPES)[number] {
+  const baseForms = candidates.filter((entry) => !entry.variant || entry.variant === 'base');
+  const variantForms = candidates.filter((entry) => entry.variant && entry.variant !== 'base');
+  const pool = rng() < MAIN_VARIANT_CHANCE && variantForms.length
+    ? variantForms
+    : baseForms.length ? baseForms : candidates;
+  return pick(rng, pool);
+}
 
 const slotFor = (category: ItemCategory, subtype: string): Item['slot'] => {
   if (category === 'arma') return 'arma';
@@ -118,15 +180,23 @@ export function generateCreature(seed: string | number, environment: Environment
   const biome = getBiomeById(biomeId);
   const contextualBiome = biome?.environment === environment ? biome : undefined;
   const compatible = getCreatureArchetypes(environment, contextualBiome?.id);
-  const archetype = pick(rng, compatible.length ? compatible : ALL_CREATURE_ARCHETYPES);
+  const archetype = chooseCreatureArchetype(rng, compatible.length ? compatible : ALL_CREATURE_ARCHETYPES);
+  const size = pick(rng, archetype.sizes);
+  const catalogVariant = archetype.variant && archetype.variant !== 'base' ? archetype.variant : undefined;
+  const variant = catalogVariant
+    ? `Forma ${catalogVariant}`
+    : rng() < 0.72 ? pick(rng, BASE_CREATURE_VARIANTS) : 'fenotipo basal';
+  const subvariant = rng() < SUBVARIANT_CHANCE ? pick(rng, SUBVARIANT_CATALOG) : undefined;
+  const tertiaryVariant = subvariant && rng() < TERTIARY_VARIANT_CHANCE
+    ? pick(rng, TERTIARY_VARIANT_CATALOG)
+    : undefined;
   const rarity = weighted(rng, [
     { value: 'comun' as const, weight: 52 }, { value: 'poco_comun' as const, weight: 27 },
     { value: 'raro' as const, weight: 13 }, { value: 'epico' as const, weight: 5 },
     { value: 'anomalo' as const, weight: 2 }, { value: 'reliquia' as const, weight: 1 },
   ]);
-  const threat = intBetween(rng, 1, 4) + (rarity === 'epico' ? 2 : rarity === 'anomalo' || rarity === 'reliquia' ? 3 : rarity === 'raro' ? 1 : 0);
-  const size = pick(rng, archetype.sizes);
-  const variant = archetype.variant ?? pick(rng, ['de placas claras', 'con sensores ciegos', 'de muda reciente', 'portador de cicatrices térmicas', 'de patas reforzadas', 'con un protocolo incompleto', 'de pigmento salino', 'de fase irregular']);
+  const rarityPressure = rarity === 'epico' ? 2 : rarity === 'anomalo' || rarity === 'reliquia' ? 3 : rarity === 'raro' ? 1 : 0;
+  const threat = Math.min(10, intBetween(rng, 1, 4) + rarityPressure + Number(size === 'enorme') + Number(Boolean(subvariant)) + Number(Boolean(tertiaryVariant)));
   const modifier = pick(rng, ['Áspero', 'Ceniciento', 'Ciego', 'Mudo', 'Rasante', 'Errante', 'Ferrítico', 'Umbral', 'Nocturno', 'Hundido']);
   const statsFactor = size === 'enorme' ? 2.6 : size === 'grande' ? 1.7 : size === 'enjambre' ? 1.2 : size === 'mediano' ? 1 : 0.7;
   const maxHealth = Math.round((10 + threat * 4) * statsFactor);
@@ -139,20 +209,42 @@ export function generateCreature(seed: string | number, environment: Environment
       : /filtra|poliniza|airea|anida/i.test(ecology)
         ? 'simbionte'
         : 'presa';
+  const origin = normalizeCreatureOrigin(archetype.origin) ?? 'original';
+  const traits = unique([
+    ...sample(rng, unique([
+      ...CREATURE_TRAITS[origin],
+      ...TROPHIC_TRAITS[foodChain],
+      ...ENVIRONMENT_TRAITS[environment],
+      ...(size === 'enorme' || size === 'grande' ? ['masa corporal dominante', 'presencia territorial'] : []),
+      ...(size === 'pequeño' || size === 'enjambre' ? ['perfil difícil de detectar', 'movilidad en espacios estrechos'] : []),
+      ...(catalogVariant ? [`fenotipo ${catalogVariant}`] : variant !== 'fenotipo basal' ? [`fenotipo ${variant}`] : []),
+    ]), 3, 5),
+    ...(subvariant ? [subvariant.trait] : []),
+    ...(tertiaryVariant ? [tertiaryVariant.trait] : []),
+  ]);
+  const lineageSeed = forkSeed(`${archetype.species}:${contextualBiome?.id ?? environment}`, 'bloodline');
+  const lineage = `Linaje ${generatedName(lineageSeed)}`;
+  const abilities = unique([
+    ...sample(rng, archetype.abilities, 1, 2),
+    ...(subvariant ? [subvariant.ability] : []),
+    ...(tertiaryVariant ? [tertiaryVariant.ability] : []),
+  ]);
   const preySpecies = foodChain === 'depredador'
-    ? sample(rng, compatible.filter((entry) => entry.species !== archetype.species && entry.category !== 'anómala').map((entry) => entry.species), 1, 2)
+    ? sample(rng, unique(compatible.filter((entry) => entry.species !== archetype.species && entry.category !== 'anómala').map((entry) => entry.species)), 1, 2)
     : [];
   return {
-    id: idFor('creature', seed), seed: asSeed(seed), ...(archetype.id ? { archetypeId: archetype.id } : {}), ...(contextualBiome ? { biomeId: contextualBiome.id, biomeName: contextualBiome.name } : {}), ...(archetype.bodyPlan ? { bodyPlan: archetype.bodyPlan } : {}), origin: normalizeCreatureOrigin(archetype.origin),
-    anatomy: generateAnatomy(forkSeed(seed, 'anatomy'), archetype.bodyPlan ?? 'vertebrado'), name: `${modifier} ${archetype.species}`, species: archetype.species,
-    category: archetype.category, variant, environment, size, rarity, threat, intelligence: intBetween(rng, 1, 8),
+    id: idFor('creature', seed), seed: asSeed(seed), ...(archetype.id ? { archetypeId: archetype.id } : {}), ...(contextualBiome ? { biomeId: contextualBiome.id, biomeName: contextualBiome.name } : {}), ...(archetype.bodyPlan ? { bodyPlan: archetype.bodyPlan } : {}), origin,
+    anatomy: generateAnatomy(forkSeed(seed, `anatomy:${variant}:${subvariant?.name ?? 'base'}:${tertiaryVariant?.name ?? 'base'}`), archetype.bodyPlan ?? 'vertebrado'),
+    name: `${modifier} ${archetype.species}`, species: archetype.species, lineage,
+    category: archetype.category, variant, ...(subvariant ? { subvariant: subvariant.name } : {}),
+    ...(tertiaryVariant ? { tertiaryVariant: tertiaryVariant.name } : {}), traits, environment, size, rarity, threat, intelligence: intBetween(rng, 1, 8),
     aggression: intBetween(rng, 1, 8), population: intBetween(rng, 1, size === 'enjambre' ? 24 : 8),
     health: maxHealth, maxHealth, behavior: pick(rng, archetype.behaviors),
     ecology: `${ecology}; suele ocupar ${pick(rng, contextualBiome?.niches.length ? contextualBiome.niches : details.niches)}.`,
     foodChain, preySpecies, territory: locationId,
     reproduction: archetype.category === 'máquina' ? 'none' : archetype.category === 'anómala' && rng() < 0.65 ? 'asexual' : 'sexual',
     migrationTendency: environment === 'cicatriz' ? intBetween(rng, 4, 9) : intBetween(rng, 1, 7),
-    abilities: sample(rng, archetype.abilities, 1, 2), resistances: sample(rng, archetype.resistances, 0, 2),
+    abilities, resistances: sample(rng, archetype.resistances, 0, 2),
     weaknesses: sample(rng, archetype.weaknesses, 1, 2), resources: sample(rng, archetype.resources, 1, 2),
     discovered: false, locationId,
   };
@@ -517,15 +609,34 @@ export function generateCreatureVariant(seed: string | number, base: Creature): 
   const rng = createRng(seed);
   const physical = pick(rng, ['de placas translúcidas', 'con antenas fracturadas', 'de articulaciones invertidas', 'con órganos de cerámica', 'de muda ferrosa', 'con un ojo de fase']);
   const adaptation = pick(rng, ['filtra metales del suelo', 'cambia de territorio al caer la presión', 'imita señales de maquinaria', 'anida cerca de fuentes de calor', 'sigue rutas de carroñeros', 'evita luz ultravioleta']);
+  const subvariant = !base.subvariant && rng() < SUBVARIANT_CHANCE ? pick(rng, SUBVARIANT_CATALOG) : undefined;
+  const tertiaryVariant = !base.tertiaryVariant && (base.subvariant || subvariant) && rng() < TERTIARY_VARIANT_CHANCE
+    ? pick(rng, TERTIARY_VARIANT_CATALOG)
+    : undefined;
   return {
     ...base,
     id: idFor('creature-variant', seed),
     seed: asSeed(seed),
-    anatomy: generateAnatomy(forkSeed(seed, 'variant-anatomy'), base.bodyPlan ?? 'dimensional'),
+    anatomy: generateAnatomy(forkSeed(seed, `variant-anatomy:${physical}:${adaptation}`), base.bodyPlan ?? 'dimensional'),
     name: `${pick(rng, ['Rasante', 'Ferrítico', 'Ciego', 'Umbral', 'Errante'])} ${base.species}`,
     variant: `${physical}; ${adaptation}`,
+    ...(subvariant ? { subvariant: subvariant.name } : {}),
+    ...(tertiaryVariant ? { tertiaryVariant: tertiaryVariant.name } : {}),
+    traits: unique([
+      ...base.traits,
+      physical,
+      adaptation,
+      ...(subvariant ? [subvariant.trait] : []),
+      ...(tertiaryVariant ? [tertiaryVariant.trait] : []),
+    ]),
     behavior: `${base.behavior}; ${adaptation}`,
-    abilities: unique([...base.abilities, pick(rng, ['eco de proximidad', 'muda blindada', 'salto de fase breve', 'señuelo de calor'])]),
+    abilities: unique([
+      ...base.abilities,
+      pick(rng, ['eco de proximidad', 'muda blindada', 'salto de fase breve', 'señuelo de calor']),
+      ...(subvariant ? [subvariant.ability] : []),
+      ...(tertiaryVariant ? [tertiaryVariant.ability] : []),
+    ]),
+    threat: Math.min(10, base.threat + Number(Boolean(subvariant)) + Number(Boolean(tertiaryVariant))),
   };
 }
 

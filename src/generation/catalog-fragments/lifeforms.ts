@@ -169,7 +169,7 @@ const VARIANT_RECIPES: readonly VariantRecipe[] = [
 const composeVariant = (base: ExpandedCreatureArchetype, recipe: VariantRecipe): ExpandedCreatureArchetype => ({
   ...base,
   id: `forma-${slug(base.species)}-${recipe.key}`,
-  species: `${base.species} ${recipe.label}`,
+  species: base.species,
   behaviors: [...base.behaviors, recipe.behavior],
   abilities: [...base.abilities, recipe.ability],
   resistances: [...base.resistances, recipe.resistance],
@@ -177,7 +177,7 @@ const composeVariant = (base: ExpandedCreatureArchetype, recipe: VariantRecipe):
   resources: [...base.resources, recipe.resource],
   ecology: [...base.ecology, recipe.ecology],
   habitatTags: [...(base.habitatTags ?? []), `variante-${recipe.key}`],
-  variant: recipe.key,
+  variant: recipe.label,
 });
 
 export const LIFEFORM_CATALOG: readonly ExpandedCreatureArchetype[] = BASE_ROWS.flatMap((row) => {
