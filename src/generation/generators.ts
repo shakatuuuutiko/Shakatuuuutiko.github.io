@@ -561,6 +561,7 @@ export function createInitialWorld(seed: string | number, player: Character): Ga
     schemaVersion: GAME_SCHEMA_VERSION, seed: rootSeed, tick: 0, worldTick: 0, actionCount: 0, day: 1, hour: openingHour, player: safePlayer,
     currentLocationId: startId, loadedChunkIds: readyLocations.map((location) => location.chunkId!).filter(Boolean), locations: readyLocations,
     creatures: [...creatures, ...scarResidents], npcs, factions, settlements, scars: [scar], missions,
+    researchProjects: [], unlockedRecipeIds: [],
     events: [
       generateWorldEvent(forkSeed(seed, 'event-start'), 0, startingLocation, 'asentamiento'),
       generateWorldEvent(forkSeed(seed, 'event-scar'), 0, scarOrigin, 'cicatriz'),

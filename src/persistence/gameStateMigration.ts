@@ -250,6 +250,12 @@ export function migrateGameState(value: unknown): GameState {
     }
   }
 
+  // v8 → v9: persist research projects and recipes learned by the character.
+  if (version < 9) {
+    state.researchProjects ??= [];
+    state.unlockedRecipeIds ??= [];
+  }
+
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;
@@ -268,6 +274,29 @@ export function migrateGameState(value: unknown): GameState {
   if (!Array.isArray(state.journal)) state.journal = [];
   if (!Array.isArray(state.discoveries)) state.discoveries = [];
   if (!Array.isArray(state.knownCreatureIds)) state.knownCreatureIds = [];
+  if (!Array.isArray(state.researchProjects)) throw new Error('La lista de investigaciones no es válida.');
+  if (!Array.isArray(state.unlockedRecipeIds)) throw new Error('La lista de planos desbloqueados no es válida.');
+  const researchProjects = recordArray(state.researchProjects, 'researchProjects', [
+    'id', 'seed', 'method', 'domain', 'blueprintId', 'title', 'description',
+    'progress', 'requiredProgress', 'status', 'createdAtTick',
+  ]);
+  stringArray(state.unlockedRecipeIds, 'unlockedRecipeIds');
+  for (const [index, project] of researchProjects.entries()) {
+    const path = `researchProjects[${index}]`;
+    for (const key of ['id', 'seed', 'blueprintId', 'title', 'description'] as const) stringField(project, key, path);
+    if (!['procedural', 'reverse_engineering', 'information_theft'].includes(String(project.method))) throw new Error(`${path}.method no es válido.`);
+    if (!['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina'].includes(String(project.domain))) throw new Error(`${path}.domain no es válido.`);
+    if (!['active', 'completed'].includes(String(project.status))) throw new Error(`${path}.status no es válido.`);
+    numberField(project, 'progress', path);
+    numberField(project, 'requiredProgress', path);
+    numberField(project, 'createdAtTick', path);
+    boundedNumberField(project, 'requiredProgress', path, 1, 100);
+    boundedNumberField(project, 'progress', path, 0, project.requiredProgress as number);
+    boundedNumberField(project, 'createdAtTick', path, 0, Number.MAX_SAFE_INTEGER);
+    optionalStringField(project, 'targetId', path);
+    if (project.completedAtTick !== undefined) boundedNumberField(project, 'completedAtTick', path, 0, Number.MAX_SAFE_INTEGER);
+    if (project.status === 'completed' && project.progress !== project.requiredProgress) throw new Error(`${path} figura completado sin alcanzar el progreso requerido.`);
+  }
   if (!Array.isArray(state.loadedChunkIds)) {
     state.loadedChunkIds = [...new Set(locations.map((location) => String(location.chunkId ?? LEGACY_CHUNK_ID)))];
   } else {

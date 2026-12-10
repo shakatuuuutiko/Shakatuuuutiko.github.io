@@ -2,6 +2,8 @@ import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { createCharacter, professions } from '../../../src/engine/character.ts';
 import type { GameAction } from '../../../src/engine/actions.ts';
 import type { Character, GameState, WorldChunkState } from '../../../src/engine/types.ts';
+import { CRAFTING_RECIPES } from '../../../src/engine/crafting.ts';
+import { RESEARCH_BLUEPRINTS, RESEARCH_METHODS } from '../../../src/engine/research.ts';
 import { performGameAction } from '../../../src/application/actions.ts';
 import { createInitialWorld } from '../../../src/generation/generators.ts';
 import { migrateGameState } from '../../../src/persistence/gameStateMigration.ts';
@@ -39,7 +41,7 @@ function parseAction(value: unknown): GameAction {
   if (!isRecord(value) || typeof value.type !== 'string') throw new RequestError('La acción no es válida.', 400);
   const requiredText: Record<string, string[]> = {
     travel: ['locationId'], enterScar: ['scarId'], exploreScar: ['mode'], attack: ['targetId'],
-    buy: ['itemKey'], sell: ['itemId'], craft: ['recipe'], repair: ['itemId'], modify: ['itemId'],
+    buy: ['itemKey'], sell: ['itemId'], craft: ['recipeId'], research: ['method'], repair: ['itemId'], modify: ['itemId'],
     dismantle: ['itemId'], installCyberware: [], equip: ['itemId'], useItem: ['itemId'],
     joinFaction: ['factionId'], foundOrganization: ['name'], interactNpc: ['npcId', 'approach'],
     learnSkill: ['name'], train: ['skillId'], acceptMission: ['missionId'], completeMission: ['missionId'],
@@ -56,8 +58,28 @@ function parseAction(value: unknown): GameAction {
   if (value.type === 'exploreScar' && !['survey', 'salvage', 'hunt'].includes(String(value.mode))) {
     throw new RequestError('El modo de exploración no es válido.', 400);
   }
-  if (value.type === 'craft' && !['field_patch', 'ammo_pack', 'weapon_mod'].includes(String(value.recipe))) {
+  if (value.type === 'exploreScar' && value.combatStyle !== undefined && !['auto', 'ranged', 'melee'].includes(String(value.combatStyle))) {
+    throw new RequestError('El estilo de combate no es válido.', 400);
+  }
+  if (value.type === 'attack' && value.style !== undefined && !['auto', 'ranged', 'melee'].includes(String(value.style))) {
+    throw new RequestError('El estilo de combate no es válido.', 400);
+  }
+  if (value.type === 'craft' && !CRAFTING_RECIPES.some((recipe) => recipe.id === value.recipeId)) {
     throw new RequestError('La receta no es válida.', 400);
+  }
+  if (value.type === 'research') {
+    if (!RESEARCH_METHODS.some((method) => method.id === value.method)) throw new RequestError('El método de investigación no es válido.', 400);
+    for (const key of ['domain', 'targetId', 'projectId']) {
+      if (value[key] !== undefined && (typeof value[key] !== 'string' || (value[key] as string).length > 1000)) {
+        throw new RequestError(`El valor de ${key} no es válido.`, 400);
+      }
+    }
+    if (value.domain !== undefined && !RESEARCH_BLUEPRINTS.some((blueprint) => blueprint.domain === value.domain)) {
+      throw new RequestError('La disciplina de investigación no es válida.', 400);
+    }
+    if ((value.method === 'reverse_engineering' || value.method === 'information_theft') && typeof value.targetId !== 'string') {
+      throw new RequestError('Este método requiere un objeto o una facción como fuente.', 400);
+    }
   }
   if (value.type === 'interactNpc' && !['conversar', 'negociar', 'presionar'].includes(String(value.approach))) {
     throw new RequestError('El enfoque de interacción no es válido.', 400);
@@ -324,7 +346,12 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
       const worldState = world.state as WorldState;
       const storedCharacterState = character.state as CharacterState;
       const centerChunkId = storedCharacterState.currentChunkId ?? worldState.startChunkId ?? LEGACY_CHUNK_ID;
-      const characterState = { ...storedCharacterState, currentChunkId: centerChunkId };
+      const characterState = {
+        ...storedCharacterState,
+        currentChunkId: centerChunkId,
+        researchProjects: storedCharacterState.researchProjects ?? [],
+        unlockedRecipeIds: storedCharacterState.unlockedRecipeIds ?? [],
+      };
       const chunks = await loadNeighborhoodChunks(client, worldId, centerChunkId);
       const activeChunkIds = await getActiveChunkIds(client, worldId, worldState.startChunkId ?? LEGACY_CHUNK_ID);
       const protectedScarIds = new Set(characterState.expedition ? [characterState.expedition.scarId] : []);
@@ -367,7 +394,12 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
       const worldState = world.state as WorldState;
       const storedCharacterState = character.state as CharacterState;
       const centerChunkId = storedCharacterState.currentChunkId ?? worldState.startChunkId ?? LEGACY_CHUNK_ID;
-      const characterState = { ...storedCharacterState, currentChunkId: centerChunkId };
+      const characterState = {
+        ...storedCharacterState,
+        currentChunkId: centerChunkId,
+        researchProjects: storedCharacterState.researchProjects ?? [],
+        unlockedRecipeIds: storedCharacterState.unlockedRecipeIds ?? [],
+      };
       const chunks = await loadNeighborhoodChunks(client, worldId, centerChunkId);
       const activeChunkIds = await getActiveChunkIds(client, worldId, worldState.startChunkId ?? LEGACY_CHUNK_ID);
       const protectedScarIds = new Set(characterState.expedition ? [characterState.expedition.scarId] : []);

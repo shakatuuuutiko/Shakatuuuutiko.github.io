@@ -20,15 +20,41 @@ import { isGroundedNarrativeExcerpt, isSafeNarrativeFlavor } from '../src/narrat
 import { migrateGameState } from '../src/persistence/save';
 import { parsePanelNavigation } from '../src/ui/commands';
 import { restoreLegacyPresentation } from '../src/ui/preferences';
+import { getCraftingMaterialCount } from '../src/engine/crafting';
+import { getResearchDomainForFaction, RESEARCH_BLUEPRINTS } from '../src/engine/research';
+import { splitGameState, composeGameState, newCharacterState } from '../supabase/functions/shared/state';
+import type { GameState } from '../src/engine/types';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`Smoke test failed: ${message}`);
 }
 
+function setCraftingMaterials(game: GameState, amounts: Record<string, number>): void {
+  const location = game.locations.find((entry) => entry.id === game.currentLocationId);
+  if (!location) throw new Error('Crafting fixture requires a current location.');
+  game.player.inventory = game.player.inventory.filter((item) => item.category !== 'material');
+  for (const [key, quantity] of Object.entries(amounts)) {
+    const material = generateResource(`test-crafting-${key}`, location.environment, location.biomeId);
+    material.name = key;
+    material.subtype = key;
+    material.material = key;
+    material.properties = [key];
+    material.quantity = quantity;
+    game.player.inventory.push(material);
+  }
+}
+
+function maximizeResearchChecks(game: GameState): void {
+  game.player.attributes.ingenio = 1_000;
+  game.player.attributes.reflejos = 1_000;
+  for (const skill of game.player.skills) skill.rank = 20;
+}
+
 const seed = 'smoke-2184-773';
 const state = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
 const repeated = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
-assert(state.schemaVersion === 8 && state.worldTick === 0 && state.actionCount === 0, 'new saves must separate world time from player actions');
+assert(state.schemaVersion === 9 && state.worldTick === 0 && state.actionCount === 0, 'new saves must separate world time from player actions');
+assert(state.researchProjects.length === 0 && state.unlockedRecipeIds.length === 0, 'new characters must start with empty personal research progress');
 assert(REAL_MILLISECONDS_PER_GAME_HOUR === 5 * 60 * 1000 && getElapsedGameHours(1_000, 301_000) === 1 && getElapsedGameHours(1_000, 300_999) === 0, 'the proposed world cadence must be one game hour per five real minutes');
 assert(!('selectedPanel' in state) && !('narratorSettings' in state), 'new mechanical game states must not contain presentation settings');
 const legacy = JSON.parse(JSON.stringify(state)) as Record<string, unknown>;
@@ -59,7 +85,7 @@ delete legacyMission.objectiveType;
 delete legacyMission.progress;
 delete legacyMission.required;
 const migrated = migrateGameState(legacy);
-assert(migrated.schemaVersion === 8 && migrated.worldTick === 7 && migrated.actionCount === 7 && migrated.tick === 14 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 7, 'legacy saves must preserve elapsed world time and action history while migrating Scar lifetime metadata');
+assert(migrated.schemaVersion === 9 && migrated.worldTick === 7 && migrated.actionCount === 7 && migrated.tick === 14 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 7, 'legacy saves must preserve elapsed world time and action history while migrating Scar lifetime metadata');
 assert(migrated.missions[0]?.objectiveType === 'visit' && migrated.player.installedCyberware.length === 0, 'legacy saves must receive compatible defaults');
 assert(!('selectedPanel' in migrated) && !('narratorSettings' in migrated), 'migrated mechanical saves must exclude presentation settings');
 const legacyChunkSave = structuredClone(state) as unknown as Record<string, unknown>;
@@ -86,13 +112,69 @@ v3Save.selectedPanel = 'mercado';
 v3Save.narratorSettings = { mode: 'lmstudio', baseUrl: 'http://localhost:1234/v1', model: 'v3-model', enabled: true };
 const migratedV3 = migrateGameState(v3Save);
 const v3Presentation = restoreLegacyPresentation(v3Save);
-assert(migratedV3.schemaVersion === 8 && !('selectedPanel' in migratedV3) && !('narratorSettings' in migratedV3), 'v3 saves must migrate to a mechanical-only current state');
+assert(migratedV3.schemaVersion === 9 && !('selectedPanel' in migratedV3) && !('narratorSettings' in migratedV3), 'v3 saves must migrate to a mechanical-only current state');
 assert(v3Presentation.selectedPanel === 'mercado' && v3Presentation.narratorSettings.model === 'v3-model', 'v3 panel and narrator preferences must be transferable to local presentation settings');
 assert(parsePanelNavigation('Abrir el mapa') === 'mapa', 'panel navigation text must resolve in the presentation layer');
+assert(parsePanelNavigation('Abrir Fabricación') === 'fabricacion' && parsePanelNavigation('Ir a investigación') === 'investigacion', 'crafting and research must be reachable through panel commands');
 const navigationIntent = resolveCommand(state, 'Abrir el mapa');
 assert(navigationIntent.type === 'invalidCommand', 'the mechanical action resolver must not return presentation navigation actions');
 const navigationOutcome = performAction(state, navigationIntent);
 assert(navigationOutcome.state.tick === state.tick && JSON.stringify(navigationOutcome.state) === JSON.stringify(state), 'a navigation phrase submitted to the domain must neither mutate the world nor consume a tick');
+const lockedCraftingState = createInitialWorld('crafting-lock-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'crafting-lock-seed'));
+setCraftingMaterials(lockedCraftingState, { metal: 4, fibra: 3, circuito: 1 });
+const lockedCraft = performAction(lockedCraftingState, { type: 'craft', recipeId: 'melee_knife' });
+assert(lockedCraft.state.tick === lockedCraftingState.tick && lockedCraft.narrative.includes('bloqueado'), 'researched recipes must not be crafted before their blueprint is unlocked');
+const toolkitCraft = performAction(lockedCraftingState, { type: 'craft', recipeId: 'field_toolkit' });
+assert(toolkitCraft.state.player.inventory.some((item) => item.subtype === 'herramienta_mantenimiento') && getCraftingMaterialCount(toolkitCraft.state.player.inventory, 'metal') === 2 && getCraftingMaterialCount(toolkitCraft.state.player.inventory, 'circuito') === 0, 'tool crafting must consume only its listed materials and add the recipe output');
+const buildingCraftState = createInitialWorld('building-crafting-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'building-crafting-seed'));
+setCraftingMaterials(buildingCraftState, { metal: 4, fibra: 3, circuito: 1 });
+buildingCraftState.unlockedRecipeIds = ['field_shelter'];
+const buildingLocation = buildingCraftState.locations.find((entry) => entry.id === buildingCraftState.currentLocationId);
+assert(buildingLocation, 'building crafting needs a current location');
+buildingLocation.buildings = buildingLocation.buildings.filter((building) => building.type !== 'refugio');
+const shelterCraft = performAction(buildingCraftState, { type: 'craft', recipeId: 'field_shelter' });
+assert(shelterCraft.state.locations.find((entry) => entry.id === buildingLocation.id)?.buildings.some((building) => building.type === 'refugio') && getCraftingMaterialCount(shelterCraft.state.player.inventory, 'metal') === 0, 'building recipes must create structures in the current sector and consume their materials');
+
+const proceduralResearchState = createInitialWorld('procedural-research-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'procedural-research-seed'));
+maximizeResearchChecks(proceduralResearchState);
+let proceduralResearch = performAction(proceduralResearchState, { type: 'research', method: 'procedural', domain: 'herramientas' }).state;
+const proceduralProjectId = proceduralResearch.researchProjects.find((project) => project.blueprintId === 'research-tools')?.id;
+assert(proceduralProjectId, 'procedural research must create and persist a project');
+for (let index = 0; index < 3 && proceduralResearch.researchProjects.some((project) => project.id === proceduralProjectId && project.status === 'active'); index += 1) {
+  proceduralResearch = performAction(proceduralResearch, { type: 'research', method: 'procedural', projectId: proceduralProjectId }).state;
+}
+assert(proceduralResearch.researchProjects.some((project) => project.id === proceduralProjectId && project.status === 'completed') && proceduralResearch.unlockedRecipeIds.includes('survey_kit'), 'procedural research must persist progress and unlock its catalogued crafting plan');
+const splitResearch = splitGameState(proceduralResearch, proceduralResearch.currentLocationId);
+const restoredResearch = composeGameState(splitResearch.world, splitResearch.character, splitResearch.chunks);
+const freshCharacter = newCharacterState(createCharacter('Ivo Rook', 'Cazador de Cicatrices', 'fresh-research-character'), proceduralResearch.currentLocationId, splitResearch.world);
+const freshCharacterGame = composeGameState(splitResearch.world, freshCharacter, splitResearch.chunks);
+assert(!('researchProjects' in splitResearch.world) && restoredResearch.unlockedRecipeIds.includes('survey_kit') && freshCharacterGame.unlockedRecipeIds.length === 0, 'multiplayer research and learned plans must persist per character rather than leak through shared world state');
+
+const reverseResearchState = createInitialWorld('reverse-research-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'reverse-research-seed'));
+maximizeResearchChecks(reverseResearchState);
+const reverseTarget = reverseResearchState.player.inventory.find((item) => item.category === 'arma');
+assert(reverseTarget, 'reverse engineering requires an ownable equipment target');
+let reverseResearch = performAction(reverseResearchState, { type: 'research', method: 'reverse_engineering', targetId: reverseTarget.id }).state;
+const reverseProjectId = reverseResearch.researchProjects.find((project) => project.blueprintId === 'research-armament')?.id;
+assert(reverseProjectId, 'reverse engineering must create a project tied to its source item');
+for (let index = 0; index < 5 && reverseResearch.researchProjects.some((project) => project.id === reverseProjectId && project.status === 'active'); index += 1) {
+  reverseResearch = performAction(reverseResearch, { type: 'research', method: 'reverse_engineering', projectId: reverseProjectId }).state;
+}
+assert(reverseResearch.researchProjects.some((project) => project.id === reverseProjectId && project.status === 'completed') && reverseResearch.unlockedRecipeIds.includes('melee_knife'), 'reverse engineering must complete and unlock the plans for the studied item category');
+
+const theftResearchState = createInitialWorld('information-theft-research-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'information-theft-research-seed'));
+maximizeResearchChecks(theftResearchState);
+const theftFaction = theftResearchState.factions[0];
+assert(theftFaction, 'information theft requires a generated faction target');
+let theftResearch = performAction(theftResearchState, { type: 'research', method: 'information_theft', targetId: theftFaction.id }).state;
+const theftBlueprintId = RESEARCH_BLUEPRINTS.find((blueprint) => blueprint.domain === getResearchDomainForFaction(theftFaction.kind))?.id;
+const theftProjectId = theftResearch.researchProjects.find((project) => project.blueprintId === theftBlueprintId)?.id;
+assert(theftProjectId, 'information theft must create a project tied to its faction source');
+for (let index = 0; index < 5 && theftResearch.researchProjects.some((project) => project.id === theftProjectId && project.status === 'active'); index += 1) {
+  theftResearch = performAction(theftResearch, { type: 'research', method: 'information_theft', projectId: theftProjectId }).state;
+}
+assert(theftResearch.researchProjects.some((project) => project.id === theftProjectId && project.status === 'completed') && theftResearch.unlockedRecipeIds.length > 0, 'information theft must verify faction archives and unlock the associated plans');
+
 const inconsistentCollapseSave = structuredClone(state);
 inconsistentCollapseSave.scars[0]!.instability = 100;
 inconsistentCollapseSave.scars[0]!.collapsed = false;
@@ -297,7 +379,7 @@ for (const scar of oldBiomeSave.scars) { delete scar.biomeId; delete scar.biomeN
 for (const item of [...oldBiomeSave.player.inventory, ...oldBiomeSave.player.installedCyberware]) { delete item.contextBiomeId; delete item.contextBiomeName; }
 for (const npc of oldBiomeSave.npcs) for (const item of npc.inventory) { delete item.contextBiomeId; delete item.contextBiomeName; }
 const migratedOldBiomeSave = migrateGameState(oldBiomeSave);
-assert(migratedOldBiomeSave.schemaVersion === 8 && migratedOldBiomeSave.creatures.every((creature) => creature.traits.length > 0 && Boolean(creature.lineage) && Boolean(creature.lineageTier) && !creature.powerExtracted) && migratedOldBiomeSave.player.beastPowers.length === 0, 'legacy creature records and characters must receive compatible bloodline defaults');
+assert(migratedOldBiomeSave.schemaVersion === 9 && migratedOldBiomeSave.creatures.every((creature) => creature.traits.length > 0 && Boolean(creature.lineage) && Boolean(creature.lineageTier) && !creature.powerExtracted) && migratedOldBiomeSave.player.beastPowers.length === 0, 'legacy creature records and characters must receive compatible bloodline defaults');
 const legacyCreaturePowerSave = structuredClone(state);
 legacyCreaturePowerSave.schemaVersion = 6;
 legacyCreaturePowerSave.creatures[0]!.threat = 13;
@@ -593,7 +675,7 @@ for (const scar of preDissipationSave.scars) {
   delete legacyScar.dissipatedAtTick;
 }
 const migratedV2Save = migrateGameState(preDissipationSave);
-assert(migratedV2Save.schemaVersion === 8 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
+assert(migratedV2Save.schemaVersion === 9 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
 const malformedScarTimestampCases: Array<[string, (scar: typeof state.scars[number]) => void]> = [
   ['missing creation tick', (scar) => { delete (scar as Partial<typeof scar>).createdAtTick; }],
   ['non-numeric creation tick', (scar) => { (scar as unknown as Record<string, unknown>).createdAtTick = 'inicio'; }],
@@ -756,7 +838,7 @@ assert(calibratedWeapon, 'the calibrated weapon fixture must preserve the equipp
 calibratedWeapon.stats.precision = 4;
 const preciseAttack = performAction(calibratedState, { type: 'attack', targetId: precisionTarget.id });
 assert((impreciseAttack.roll?.target ?? 0) - (preciseAttack.roll?.target ?? 0) === 4, 'weapon precision must lower the actual attack difficulty threshold');
-assert(preciseAttack.roll?.label.includes('precisión del arma'), 'the combat log must expose the equipped precision modifier');
+assert(preciseAttack.roll?.label.includes('precisión del equipo'), 'the combat log must expose the equipped precision modifier');
 
 const affinityState = createInitialWorld('weapon-affinity-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'weapon-affinity-seed'));
 const affinityWeapon = affinityState.player.inventory.find((item) => item.id === affinityState.player.equipped.arma);
@@ -810,7 +892,11 @@ assert(behaviorCombat.narrative.includes(behaviorCreature.behavior) && behaviorC
 const unloadedState = structuredClone(weakHit.state);
 unloadedState.player.inventory = unloadedState.player.inventory.filter((item) => !item.subtype.includes('municion'));
 const unloaded = performAction(unloadedState, { type: 'attack', targetId: affinityCreature.id });
-assert(unloaded.state.tick === unloadedState.tick && unloaded.narrative.includes('descargada'), 'a firearm without ammunition must not fire or consume a world turn');
+assert(unloaded.state.tick === unloadedState.tick + 1 && unloaded.roll?.label.includes('cuerpo a cuerpo') && !unloaded.state.player.inventory.some((item) => item.subtype.includes('municion')), 'automatic combat must fall back to melee when a firearm is unloaded without consuming ammunition');
+const unloadedRanged = performAction(unloadedState, { type: 'attack', targetId: affinityCreature.id, style: 'ranged' });
+assert(unloadedRanged.state.tick === unloadedState.tick && unloadedRanged.narrative.includes('descargada'), 'explicit ranged attacks must explain that an unloaded firearm cannot fire without advancing the world');
+const forcedMelee = performAction(weakHit.state, { type: 'attack', targetId: affinityCreature.id, style: 'melee' });
+assert(forcedMelee.state.tick === weakHit.state.tick + 1 && forcedMelee.roll?.label.includes('cuerpo a cuerpo') && forcedMelee.state.player.inventory.filter((item) => item.subtype.includes('municion')).reduce((total, item) => total + item.quantity, 0) === 4, 'players must be able to choose melee with a firearm equipped without consuming its available ammunition');
 const blockedSurfaceState = createInitialWorld('blocked-surface-attack-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'blocked-surface-attack-seed'));
 const surfaceLocation = blockedSurfaceState.locations.find((location) => location.id === blockedSurfaceState.currentLocationId);
 const surfaceCreature = surfaceLocation ? generateEncounter('surface-target-seed', surfaceLocation.environment, surfaceLocation.id, 4)[0] : undefined;
@@ -837,12 +923,14 @@ scarResident.threat = 0;
 scarHuntState.player.attributes.reflejos = 50;
 for (const skill of scarHuntState.player.skills) skill.rank = 20;
 const scarHuntOutcome = performAction(scarHuntState, { type: 'exploreScar', mode: 'hunt' });
-assert(scarHuntOutcome.roll?.label === 'Armas de fuego / Pelea', 'a Scar hunt must report its real combat resolution, not the analysis skill');
+assert(scarHuntOutcome.roll?.label === 'Combate a distancia', 'a Scar hunt must report its real combat resolution, not the analysis skill');
 assert(scarHuntOutcome.state.player.inventory.filter((item) => item.subtype.includes('municion')).reduce((total, item) => total + item.quantity, 0) === 1, 'hunting with a firearm inside a Scar must consume ammunition');
 const scarHuntEmpty = structuredClone(scarHuntState);
 scarHuntEmpty.player.inventory = scarHuntEmpty.player.inventory.filter((item) => !item.subtype.includes('municion'));
-const blockedScarHunt = performAction(scarHuntEmpty, { type: 'exploreScar', mode: 'hunt' });
-assert(blockedScarHunt.state.tick === scarHuntEmpty.tick && blockedScarHunt.state.scars[0]?.instability === 12, 'a Scar hunt without ammunition must not secretly advance the expedition or increase instability');
+const meleeScarHunt = performAction(scarHuntEmpty, { type: 'exploreScar', mode: 'hunt' });
+assert(meleeScarHunt.state.tick === scarHuntEmpty.tick + 1 && meleeScarHunt.roll?.label === 'Combate cuerpo a cuerpo' && !meleeScarHunt.state.player.inventory.some((item) => item.subtype.includes('municion')), 'a Scar hunt without ammunition must use melee and preserve ammunition inventory');
+const blockedRangedScarHunt = performAction(scarHuntEmpty, { type: 'exploreScar', mode: 'hunt', combatStyle: 'ranged' });
+assert(blockedRangedScarHunt.state.tick === scarHuntEmpty.tick && blockedRangedScarHunt.narrative.includes('descargada'), 'explicit ranged Scar hunts must be rejected clearly when no ammunition remains');
 
 const medicalBase = createInitialWorld('first-aid-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'first-aid-seed'));
 const medicalLocation = medicalBase.locations.find((entry) => entry.id === medicalBase.currentLocationId);

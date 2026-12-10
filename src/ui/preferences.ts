@@ -2,7 +2,7 @@ import type { NarratorSettings } from '../narrative/settings';
 import { DEFAULT_NARRATOR_SETTINGS } from '../narrative/settings';
 
 export const PANEL_IDS = [
-  'mundo', 'inventario', 'mapa', 'bestiario', 'facciones', 'mercado', 'misiones', 'cicatrices', 'progresion',
+  'mundo', 'inventario', 'fabricacion', 'investigacion', 'mapa', 'bestiario', 'facciones', 'mercado', 'misiones', 'cicatrices', 'progresion',
 ] as const;
 
 export type PanelId = typeof PANEL_IDS[number];
