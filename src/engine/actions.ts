@@ -8,6 +8,7 @@ import { missionIsReady, recordMissionProgress, recordRecoveredMissionProgress }
 import { learnableSkills, SKILL_UNLOCK_COST } from './character';
 import { isScarAccessible } from './scars';
 import { getAdjacentChunkCoordinates, getChunkId } from '../world/chunkCoordinates';
+import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from './creatureSupport';
 
 export type GameAction =
   | { type: 'wait' }
@@ -218,6 +219,8 @@ function advance(
   specificEvents: WorldEvent[] = [],
   consequence?: string,
 ): ActionOutcome {
+  const appliedModifiers = roll?.label.split(' · ').filter((part) => part.startsWith('eco de linaje') || part.startsWith('apoyo de fauna')) ?? [];
+  if (appliedModifiers.length > 0) narrative += ` Modificadores: ${appliedModifiers.join(' · ')}.`;
   let prepared = state;
   const alreadyCharged = ['Lectura de campo', 'Recuperación', 'Contacto hostil'].includes(heading);
   if (state.expedition && !alreadyCharged && !heading.startsWith('Cruce ·') && !heading.startsWith('Extracción')) {
@@ -265,9 +268,16 @@ function rollCheck(state: GameState, salt: string, attribute: keyof GameState['p
   const skillRecord = bestSkillForTerms(state, skillTerms);
   const skill = skillRecord?.rank ?? 0;
   const beastBonus = Math.min(3, state.player.beastPowers.filter((power) => power.attribute === attribute).reduce((sum, power) => sum + power.bonus, 0));
-  const total = die + (state.player.attributes[attribute] + beastBonus) * 2 + skill * 3;
+  const companionBonus = state.expedition ? 0 : Math.min(2, state.creatures
+    .filter((creature) => creature.bond?.ownerId === state.player.id
+      && creature.locationId === state.currentLocationId
+      && creature.health > 0
+      && getCreatureAffinityAttribute(creature) === attribute)
+    .reduce((sum, creature) => sum + getCreatureBondSupportBonus(creature), 0));
+  const appliedCompanionBonus = Math.min(companionBonus, Math.max(0, 3 - beastBonus));
+  const total = die + (state.player.attributes[attribute] + beastBonus + appliedCompanionBonus) * 2 + skill * 3;
   awardSkillExperience(state, skillTerms, 4);
-  return { total, target: difficulty, success: total >= difficulty };
+  return { total, target: difficulty, success: total >= difficulty, beastBonus, companionBonus: appliedCompanionBonus };
 }
 
 function inheritLineageProgress(state: GameState, creature: Creature): Creature {
@@ -286,6 +296,7 @@ function gainLineageExperience(state: GameState, creature: Creature, amount: num
   let tier = members.reduce((highest, member) => tierOrder.indexOf(member.lineageTier) > tierOrder.indexOf(highest) ? member.lineageTier : highest, 'inferior' as BloodlineTier);
   const evolvable = tier !== 'superior' && members.some((member) => member.lineageEvolvable);
   if (!evolvable) return 'Este linaje no puede evolucionar.';
+  const strengthensPowers = state.player.beastPowers.some((power) => power.lineage === creature.lineage);
   let xp = Math.max(...members.map((member) => member.lineageXp)) + amount;
   let evolved = false;
   while (xp >= 3 && tier !== 'superior') {
@@ -304,20 +315,26 @@ function gainLineageExperience(state: GameState, creature: Creature, amount: num
       if (wasHealthy) member.health = member.maxHealth;
     }
   }
-  return evolved ? `El linaje ${creature.lineage} asciende a rango ${tier}.` : `Progreso del linaje: ${xp}/3.`;
-}
-
-function inheritedPowerAttribute(creature: Creature): keyof GameState['player']['attributes'] {
-  const profile = `${creature.abilities.join(' ')} ${creature.traits.join(' ')}`.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  if (/coraza|masa|mordida|placa|fuerza|impacto/.test(profile)) return 'fuerza';
-  if (/resisten|regener|termorregul|toxina|blindaje/.test(profile)) return 'temple';
-  if (/sensor|percepcion|rastreo|intelig|memoria|lectura/.test(profile)) return 'ingenio';
-  if (/fase|dimensional|resonancia|ritual|temporal/.test(profile)) return 'sintonia';
-  return 'reflejos';
+  if (evolved) {
+    const bonus = tier === 'superior' ? 3 : tier === 'intermedio' ? 2 : 1;
+    for (const power of state.player.beastPowers) {
+      if (power.lineage === creature.lineage) {
+        power.lineageTier = tier;
+        power.bonus = bonus;
+      }
+    }
+  }
+  return evolved
+    ? `El linaje ${creature.lineage} asciende a rango ${tier}.${strengthensPowers ? ' Las capacidades ya absorbidas también se fortalecen.' : ''}`
+    : `Progreso del linaje: ${xp}/3.`;
 }
 
 function withRoll(label: string, roll: ReturnType<typeof rollCheck>) {
-  return { label, total: roll.total, target: roll.target, success: roll.success };
+  const modifiers = [
+    roll.beastBonus ? `eco de linaje +${roll.beastBonus}` : '',
+    roll.companionBonus ? `apoyo de fauna +${roll.companionBonus}` : '',
+  ].filter(Boolean);
+  return { label: modifiers.length ? `${label} · ${modifiers.join(' · ')}` : label, total: roll.total, target: roll.target, success: roll.success };
 }
 
 function createApex(state: GameState, scar: GameState['scars'][number]): Creature {
@@ -858,7 +875,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         sourceSpecies: creature.species,
         lineage: creature.lineage,
         lineageTier: creature.lineageTier,
-        attribute: inheritedPowerAttribute(creature),
+        attribute: getCreatureAffinityAttribute(creature),
         bonus,
         acquiredTick: state.worldTick,
       });
