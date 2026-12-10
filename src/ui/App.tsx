@@ -9,6 +9,7 @@ import {
 import type { ActionOutcome, GameState, Item } from '../engine/types';
 import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from '../engine/types';
 import type { GameAction } from '../engine/actions';
+import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from '../engine/creatureSupport';
 import { createCharacter, learnableSkills, professions, SKILL_UNLOCK_COST } from '../engine/character';
 import { loadGame, saveGame, deleteGame, exportGame, importGame } from '../persistence/save';
 import { narrateOutcome } from '../narrative/narrator';
@@ -461,10 +462,10 @@ function Badge({ children, tone = '' }: { children: React.ReactNode; tone?: stri
   return <span className={`badge ${tone}`}>{children}</span>;
 }
 
-function ActionButton({ children, onClick, icon: Icon, tone = '', disabled = false }: {
-  children: React.ReactNode; onClick: () => void; icon?: LucideIcon; tone?: string; disabled?: boolean;
+function ActionButton({ children, onClick, icon: Icon, tone = '', disabled = false, title }: {
+  children: React.ReactNode; onClick: () => void; icon?: LucideIcon; tone?: string; disabled?: boolean; title?: string;
 }) {
-  return <button className={`action-button ${tone}`} onClick={onClick} disabled={disabled}>
+  return <button className={`action-button ${tone}`} onClick={onClick} disabled={disabled} title={title}>
     {Icon && <Icon size={15} strokeWidth={1.8} />}<span>{children}</span>
   </button>;
 }
@@ -526,7 +527,7 @@ function PlayerRail({ state, selectedPanel, onPanel }: { state: GameState; selec
   const location = state.locations.find((entry) => entry.id === state.currentLocationId);
   const weapon = player.inventory.find((entry) => entry.id === player.equipped.arma);
   const armor = player.inventory.find((entry) => entry.id === player.equipped.torso);
-  return <aside className="left-rail">
+  return <aside className="left-rail scroll-region">
     <section className="player-card panel-card">
       <div className="section-overline">OPERADOR <span className="status-live">EN LÍNEA</span></div>
       <div className="player-heading"><div className="avatar-frame"><UserRound size={24} /><span className="avatar-notch" /></div><div><h2>{player.name}</h2><p>{player.profession} <span>· NIV {player.level}</span></p></div></div>
@@ -598,7 +599,7 @@ function WorldPanel({ state }: { state: GameState }) {
       <Badge tone="teal"><span className="live-dot" /> {entries.length} eventos</Badge>
     </div>
     <div className="journal-window">
-      <div className="journal-list" ref={journalRef} onScroll={updateFollowState} role="log" aria-label="Bitácora de eventos, del más antiguo al más reciente" aria-live="polite" aria-relevant="additions" aria-atomic="false" tabIndex={0}>
+      <div className="journal-list scroll-region" ref={journalRef} onScroll={updateFollowState} role="log" aria-label="Bitácora de eventos, del más antiguo al más reciente" aria-live="polite" aria-relevant="additions" aria-atomic="false" tabIndex={0}>
         {entries.map((entry, index) => <article className={`journal-entry kind-${entry.kind} ${index === entries.length - 1 ? 'newest' : ''}`} key={`${entry.id}-${entry.tick}-${index}`}>
           <div className="journal-marker" aria-hidden="true"><span /></div>
           <div className="journal-body"><div className="journal-meta"><span>{entry.timeLabel}</span><b>{entry.tags?.[0] ?? entry.kind}</b></div><p>{entry.text}</p></div>
@@ -622,7 +623,7 @@ function InventoryPanel({ state, act }: { state: GameState; act: (action: GameAc
       const item = [...items, ...player.installedCyberware].find((entry) => entry.id === id);
       return <div className="equipment-slot" key={slot}><span>{slot}</span><b>{item?.name ?? 'Sin asignar'}</b><small title={item?.contextBiomeName}>{item ? `${item.condition}% · ${item.rarity.replace('_', ' ')} · ${item.contextBiomeName ?? item.material}` : 'Ranura libre'}</small></div>;
     })}</div>
-    <div className="item-list">
+    <div className="item-list scroll-region" role="region" aria-label="Objetos del inventario" tabIndex={0}>
       {items.map((item) => <ItemCard key={item.id} item={item} isEquipped={equipped.has(item.id)} onEquip={() => act({ type: 'equip', itemId: item.id })} onRepair={() => act({ type: 'repair', itemId: item.id })} onModify={() => act({ type: 'modify', itemId: item.id })} onDismantle={() => act({ type: 'dismantle', itemId: item.id })} onUse={() => act({ type: 'useItem', itemId: item.id })} onInstall={() => act({ type: 'installCyberware', itemId: item.id })} />)}
       {items.length === 0 && <div className="empty-state"><Backpack size={25} /><b>La carga está vacía</b><span>Recupera materiales, comercia o completa una expedición.</span></div>}
     </div>
@@ -676,7 +677,7 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
       })}
       <div className="map-axis axis-x">CORREDOR // {state.seed.slice(0, 4)}</div><div className="map-axis axis-y">2184 · {String(state.day).padStart(2, '0')}</div>
     </div>
-    <div className="location-list">{locations.map((entry) => <div className={`location-row ${entry.id === current?.id ? 'current' : ''}`} key={entry.id}><div className="location-symbol"><MapPin size={15} /></div><div className="location-data"><b>{entry.discovered ? entry.name : 'Sector no inspeccionado'}</b><span>{entry.region} · {entry.environment}{entry.discovered && entry.biomeName ? ` · ${entry.biomeName}` : ''} · riesgo {entry.danger}/10</span></div><div className="location-status">{entry.id === current?.id ? <Badge tone="teal">POSICIÓN</Badge> : canReach(entry.id) ? <ActionButton icon={ChevronRight} onClick={() => act({ type: 'travel', locationId: entry.id })}>Cruzar</ActionButton> : <span>{state.expedition ? 'EXTRAE PRIMERO' : 'FUERA DE RUTA'}</span>}</div></div>)}</div>
+    <div className="location-list scroll-region" role="region" aria-label="Sectores registrados" tabIndex={0}>{locations.map((entry) => <div className={`location-row ${entry.id === current?.id ? 'current' : ''}`} key={entry.id}><div className="location-symbol"><MapPin size={15} /></div><div className="location-data"><b>{entry.discovered ? entry.name : 'Sector no inspeccionado'}</b><span>{entry.region} · {entry.environment}{entry.discovered && entry.biomeName ? ` · ${entry.biomeName}` : ''} · riesgo {entry.danger}/10</span></div><div className="location-status">{entry.id === current?.id ? <Badge tone="teal">POSICIÓN</Badge> : canReach(entry.id) ? <ActionButton icon={ChevronRight} onClick={() => act({ type: 'travel', locationId: entry.id })}>Cruzar</ActionButton> : <span>{state.expedition ? 'EXTRAE PRIMERO' : 'FUERA DE RUTA'}</span>}</div></div>)}</div>
     {Boolean(current?.buildings?.length) && <section className="structure-section"><div className="subhead"><div><div className="eyebrow">PLANO DEL SECTOR</div><h3>Instalaciones registradas</h3></div><Badge>{current?.buildings.length} estructuras</Badge></div><div className="structure-list">{current?.buildings.map((building) => <article className="structure-card" key={building.id}><div><b>{building.name}</b><span>{building.type} · {building.era.replace('precolapso', 'precolapso').replace('reconstruccion', 'reconstrucción')}</span><p>{building.description}</p><small>{building.services.join(' · ')}{building.factionControl ? ` · control: ${building.factionControl}` : ''}</small></div><strong>{building.condition}%</strong></article>)}</div></section>}
   </div>;
 }
@@ -686,7 +687,25 @@ function BestiaryPanel({ state, act }: { state: GameState; act: (action: GameAct
   const bondedCount = state.creatures.filter((creature) => creature.bond?.ownerId === state.player.id).length;
   return <div className="content-panel">
     <div className="section-intro"><div><div className="eyebrow">BIOREGISTRO // ESPECÍMENES</div><h2>Índice de fauna</h2><p>Fauna, linajes y vínculos · {bondedCount}/{MAX_BONDED_CREATURES} criaturas vinculadas · {state.player.beastPowers.length}/{MAX_BEAST_POWERS} poderes</p></div><Badge tone="amber">{creatures.length} firmas</Badge></div>
-    <div className="creature-list">{creatures.map((creature) => <article className="creature-card" key={creature.id}>
+    <div className="creature-list scroll-region" role="region" aria-label="Criaturas registradas" tabIndex={0}>{creatures.map((creature) => {
+      const affinityAttribute = getCreatureAffinityAttribute(creature);
+      const availableSupport = getCreatureBondSupportBonus(creature);
+      const absorbedBonus = Math.min(3, state.player.beastPowers.filter((power) => power.attribute === affinityAttribute).reduce((sum, power) => sum + power.bonus, 0));
+      const supportBonus = Math.min(availableSupport, Math.max(0, 3 - absorbedBonus));
+      const supportsPlayer = creature.bond?.ownerId === state.player.id
+        && creature.locationId === state.currentLocationId
+        && creature.health > 0
+        && !state.expedition;
+      const bondBlockReason = state.expedition
+        ? 'Los vínculos de fauna se gestionan fuera de una Cicatriz.'
+        : creature.locationId !== state.currentLocationId
+          ? 'La criatura debe estar en el sector actual.'
+          : creature.health <= 0
+            ? 'La criatura está neutralizada.'
+            : bondedCount >= MAX_BONDED_CREATURES
+              ? `Límite de ${MAX_BONDED_CREATURES} vínculos alcanzado; libera uno para intentar otro.`
+              : '';
+      return <article className="creature-card" key={creature.id}>
       <div className={`creature-glyph ${creature.environment}`}><BioGlyph /></div>
       <div className="creature-main">
         <div className="item-title"><h3>{creature.name}</h3><Badge tone={creature.threat > 7 ? 'danger' : creature.threat > 4 ? 'amber' : 'teal'}>PODER {creature.threat}/10</Badge></div>
@@ -698,22 +717,43 @@ function BestiaryPanel({ state, act }: { state: GameState; act: (action: GameAct
           {creature.origin && <span>{creature.origin.replace('_', ' ')}</span>}<span>{creature.lineage}</span>
           {creature.bond && <Badge tone={creature.bond.kind === 'domada' ? 'teal' : 'danger'}>{creature.bond.kind} · lealtad {creature.bond.loyalty}/100</Badge>}
         </div>
+        <div className="creature-vitality">
+          <div className="creature-vitality-label"><span>INTEGRIDAD</span><b>{creature.health}/{creature.maxHealth}</b></div>
+          <div className="creature-vitality-track" role="progressbar" aria-label={`Integridad de ${creature.name}`} aria-valuemin={0} aria-valuemax={creature.maxHealth} aria-valuenow={creature.health} aria-valuetext={`${creature.health} de ${creature.maxHealth}; domar requiere 65% o menos y esclavizar 25% o menos`}>
+            <span className={creature.health / creature.maxHealth <= 0.25 ? 'critical' : creature.health / creature.maxHealth <= 0.65 ? 'wounded' : ''} style={{ transform: `scaleX(${percent(creature.health, creature.maxHealth) / 100})` }} />
+            <i className="tame-mark" aria-hidden="true" /><i className="enslave-mark" aria-hidden="true" />
+          </div>
+          <div className="creature-thresholds"><span>Domar ≤65%</span><span>Esclavizar ≤25%</span></div>
+        </div>
+        <div className={`creature-support ${supportsPlayer && supportBonus ? 'active' : ''}`}>
+          <Zap size={13} aria-hidden="true" />
+          {creature.bond?.ownerId === state.player.id
+            ? supportsPlayer
+              ? supportBonus
+                ? <span>Apoyo {affinityAttribute} <b>+{supportBonus}</b> · tiradas compatibles; tope combinado +3{creature.bond.kind === 'esclavizada' ? ' · −1 lealtad/hora; escapa al llegar a 0' : ' · lealtad estable'}</span>
+                : <span>Su afinidad es {affinityAttribute}, pero los ecos absorbidos ya alcanzan el tope combinado +3.</span>
+              : <span>{state.expedition ? 'El apoyo de fauna no alcanza el interior de una Cicatriz.' : 'El apoyo se activa cuando la criatura está viva en este sector.'}</span>
+            : creature.bond
+              ? <span>Vínculo de otro personaje; su apoyo no está disponible para ti.</span>
+              : <span>Afinidad de apoyo: {affinityAttribute} · domada +1 con lealtad ≥40; esclavizada +2 desde 20, +1 desde 10.</span>}
+        </div>
         <div className="creature-behavior">{creature.behavior} {creature.ecology}</div>
         <div className="creature-tags">{creature.traits.slice(0, 4).map((trait) => <Badge key={`trait-${trait}`}>Rasgo: {trait}</Badge>)}{creature.abilities.slice(0, 3).map((ability) => <Badge key={`ability-${ability}`}>{ability}</Badge>)}{creature.weaknesses.slice(0, 2).map((weakness) => <Badge key={`weakness-${weakness}`} tone="teal">Débil: {weakness}</Badge>)}</div>
         <div className="creature-actions">
           {creature.bond?.ownerId === state.player.id ? <>
-            <ActionButton onClick={() => act({ type: 'extractCreaturePower', targetId: creature.id })} disabled={Boolean(state.expedition) || creature.locationId !== state.currentLocationId || creature.powerExtracted || state.player.beastPowers.length >= MAX_BEAST_POWERS}>Absorber capacidad{creature.powerExtracted ? ' · extraída' : ''}</ActionButton>
-            {creature.lineageEvolvable && creature.lineageTier !== 'superior' && <ActionButton onClick={() => act({ type: 'trainBloodline', targetId: creature.id })} disabled={Boolean(state.expedition) || creature.locationId !== state.currentLocationId || state.player.credits < 25}>Entrenar linaje · 25 CR</ActionButton>}
-            <ActionButton onClick={() => act({ type: 'releaseCreature', targetId: creature.id })}>Liberar</ActionButton>
+            <ActionButton title={creature.powerExtracted ? 'Esta criatura ya entregó una capacidad.' : state.player.beastPowers.length >= MAX_BEAST_POWERS ? 'Límite de poderes heredados alcanzado.' : 'Extrae una capacidad permanente; reduce la lealtad.'} onClick={() => act({ type: 'extractCreaturePower', targetId: creature.id })} disabled={Boolean(state.expedition) || creature.locationId !== state.currentLocationId || creature.powerExtracted || state.player.beastPowers.length >= MAX_BEAST_POWERS}>Absorber capacidad{creature.powerExtracted ? ' · extraída' : ''}</ActionButton>
+            {creature.lineageEvolvable && creature.lineageTier !== 'superior' && <ActionButton title={`Aporta un punto de experiencia compartida al linaje ${creature.lineage}.`} onClick={() => act({ type: 'trainBloodline', targetId: creature.id })} disabled={Boolean(state.expedition) || creature.locationId !== state.currentLocationId || state.player.credits < 25}>Entrenar linaje · 25 CR</ActionButton>}
+            <ActionButton title={creature.bond.kind === 'esclavizada' ? 'Rompe el control y libera a la criatura.' : 'Permite que la criatura regrese a su territorio.'} onClick={() => act({ type: 'releaseCreature', targetId: creature.id })}>Liberar</ActionButton>
           </> : creature.bond ? <Badge tone="amber">VÍNCULO AJENO</Badge> : <>
-            <ActionButton onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'domar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.65 || bondedCount >= MAX_BONDED_CREATURES}>Domar · ≤65%</ActionButton>
-            <ActionButton onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'esclavizar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.25 || bondedCount >= MAX_BONDED_CREATURES}>Esclavizar · ≤25%</ActionButton>
+            <ActionButton title={`${bondBlockReason ? `${bondBlockReason} ` : ''}Domar requiere ≤65% de integridad; actual ${Math.round(percent(creature.health, creature.maxHealth))}%. Prueba de sintonía y supervivencia.`} onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'domar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.65 || bondedCount >= MAX_BONDED_CREATURES}>Domar</ActionButton>
+            <ActionButton title={`${bondBlockReason ? `${bondBlockReason} ` : ''}Esclavizar requiere ≤25% de integridad; actual ${Math.round(percent(creature.health, creature.maxHealth))}%. Prueba de fuerza; el vínculo se deteriora cada hora.`} onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'esclavizar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.25 || bondedCount >= MAX_BONDED_CREATURES}>Esclavizar</ActionButton>
           </>}
         </div>
+        {!creature.bond && bondedCount >= MAX_BONDED_CREATURES && <p className="creature-action-note" role="note">Límite activo: libera una criatura vinculada antes de intentar otro vínculo.</p>}
         {creature.anatomy && <details className="anatomy-disclosure"><summary>ANATOMÍA · {creature.bodyPlan ?? 'plan corporal no clasificado'} · {creature.anatomy.length} nodos raíz</summary><AnatomyTree nodes={creature.anatomy} /></details>}
       </div>
       <button className="target-button" title={state.expedition ? 'La fauna exterior no es alcanzable desde una Cicatriz; usa las acciones de caza dimensional' : creature.locationId === state.currentLocationId ? 'Atacar criatura' : 'La criatura no está en este sector'} onClick={() => act({ type: 'attack', targetId: creature.id })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.bond?.ownerId === state.player.id || creature.locationId !== state.currentLocationId}><Crosshair size={16} /><span>{creature.health <= 0 ? 'NEUTRALIZADA' : creature.bond?.ownerId === state.player.id ? 'VINCULADA' : state.expedition ? 'EN EXPEDICIÓN' : creature.locationId === state.currentLocationId ? `${creature.health}/${creature.maxHealth}` : 'FUERA DE SECTOR'}</span></button>
-    </article>)}{creatures.length === 0 && <div className="empty-state"><Eye size={25} /><b>Sin firmas registradas</b><span>Explora un territorio para empezar el bestiario.</span></div>}</div>
+    </article>;})}{creatures.length === 0 && <div className="empty-state"><Eye size={25} /><b>Sin firmas registradas</b><span>Explora un territorio para empezar el bestiario.</span></div>}</div>
   </div>;
 }
 
@@ -730,7 +770,7 @@ function FactionsPanel({ state, act }: { state: GameState; act: (action: GameAct
   const canFoundOrganization = hasSettlement && state.player.credits >= 80 && !state.expedition;
   return <div className="content-panel">
     <div className="section-intro"><div><div className="eyebrow">INTEL DE RED // ALIANZAS</div><h2>Redes y jurisdicciones</h2><p>La reputación con quien controla el sector y la afiliación alteran los precios locales; simpatía y membresía son distintas.</p></div><ActionButton icon={Plus} tone="primary" disabled={!canFoundOrganization} onClick={() => { const name = window.prompt('Nombre de la nueva organización independiente:'); if (name) act({ type: 'foundOrganization', name }); }}>{state.expedition ? 'Extrae primero' : !hasSettlement ? 'Requiere asentamiento' : state.player.credits < 80 ? 'Cuesta 80 cr' : 'Crear organización · 80 cr'}</ActionButton></div>
-    <div className="faction-list">{state.factions.map((faction) => {
+    <div className="faction-list scroll-region" role="region" aria-label="Facciones conocidas" tabIndex={0}>{state.factions.map((faction) => {
       const member = state.player.memberFactionIds.includes(faction.id);
       const rep = state.player.factionStanding[faction.id] ?? 0;
       const location = state.locations.find((entry) => faction.territoryIds.includes(entry.id));
@@ -747,11 +787,11 @@ function MarketPanel({ state, act }: { state: GameState; act: (action: GameActio
   const goods = settlement?.market ?? [];
   return <div className="content-panel">
     <div className="section-intro"><div><div className="eyebrow">PRECIO VIVO // OFERTA × DEMANDA × RIESGO</div><h2>{settlement?.name ?? 'Sin mercado formal'}</h2><p>{settlement ? `Población ${settlement.population} · estabilidad ${settlement.stability.toFixed(0)} · ${location?.factionControl ? `control de ${location.factionControl}` : 'jurisdicción disputada'}` : 'No hay una plaza comercial registrada en este sector.'}</p></div><Badge tone="amber"><CircleDollarSign size={13} /> {formatMoney(state.player.credits)} CR</Badge></div>
-    {settlement ? <><div className="demographics-strip">{Object.entries(settlement.demographics ?? {}).map(([role, count]) => <span key={role}><b>{count}</b> {role}</span>)}</div><div className="market-relationship">TRATO LOCAL · REP {relationship.standing ?? 0} · {relationship.affiliated ? 'AFILIACIÓN ACTIVA' : 'SIN AFILIACIÓN'} · COMERCIO R{relationship.commerceRank ?? 0}</div><div className="market-table"><div className="market-row market-head"><span>BIEN / PROCEDENCIA</span><span>STOCK</span><span>DEMANDA</span><span>PRECIO</span><span /></div>{goods.map((listing) => {
+    {settlement ? <><div className="demographics-strip">{Object.entries(settlement.demographics ?? {}).map(([role, count]) => <span key={role}><b>{count}</b> {role}</span>)}</div><div className="market-relationship">TRATO LOCAL · REP {relationship.standing ?? 0} · {relationship.affiliated ? 'AFILIACIÓN ACTIVA' : 'SIN AFILIACIÓN'} · COMERCIO R{relationship.commerceRank ?? 0}</div><div className="market-table scroll-region" role="region" aria-label="Mercancías disponibles" tabIndex={0}><div className="market-row market-head"><span>BIEN / PROCEDENCIA</span><span>STOCK</span><span>DEMANDA</span><span>PRECIO</span><span /></div>{goods.map((listing) => {
       const price = getMarketPrice(listing, marketLocation, undefined, relationship);
       return <div className="market-row" key={listing.itemKey}><div className="good-cell"><div className="market-good-icon"><ShoppingCart size={15} /></div><div><b>{listing.label}</b><small>{listing.category} · ref {listing.itemKey}</small></div></div><span>{listing.stock}</span><span className={listing.demand > listing.supply ? 'demand-high' : ''}>{listing.demand.toFixed(1)}</span><b className="price-cell">{formatMoney(price)} <small>CR</small></b><button className="buy-button" onClick={() => act({ type: 'buy', itemKey: listing.itemKey })} disabled={listing.stock < 1 || state.player.credits < price}>Adquirir</button></div>;
     })}{goods.length === 0 && <div className="empty-state">El asentamiento no tiene mercancía disponible.</div>}</div>
-      <div className="market-sell"><div className="subhead"><div><div className="eyebrow">REVENTA / RECUPERACIÓN</div><h3>Objetos negociables</h3></div><Wallet size={17} /></div>{state.player.inventory.length === 0 ? <p>No hay carga para ofrecer.</p> : state.player.inventory.slice(0, 8).map((item) => <div className="sell-row" key={item.id}><span>{item.name} <small>×{item.quantity}</small></span><b>{formatMoney(Math.floor(getMarketPrice({ itemKey: item.subtype, label: item.name, basePrice: item.value, supply: 2, demand: 1, stock: 4, category: item.category }, marketLocation, undefined, relationship) * 0.72 * item.condition / 100))} CR</b><button onClick={() => act({ type: 'sell', itemId: item.id })}>Vender 1</button></div>)}</div>
+      <div className="market-sell"><div className="subhead"><div><div className="eyebrow">REVENTA / RECUPERACIÓN</div><h3>Objetos negociables</h3></div><Wallet size={17} /></div>{state.player.inventory.length === 0 ? <p>No hay carga para ofrecer.</p> : <div className="market-sell-list scroll-region" role="region" aria-label="Todos los objetos disponibles para vender" tabIndex={0}>{state.player.inventory.map((item) => <div className="sell-row" key={item.id}><span>{item.name} <small>×{item.quantity}</small></span><b>{formatMoney(Math.floor(getMarketPrice({ itemKey: item.subtype, label: item.name, basePrice: item.value, supply: 2, demand: 1, stock: 4, category: item.category }, marketLocation, undefined, relationship) * 0.72 * item.condition / 100))} CR</b><button onClick={() => act({ type: 'sell', itemId: item.id })}>Vender 1</button></div>)}</div>}</div>
     </> : <div className="market-empty"><ShoppingCart size={28} /><b>Sin compradores confirmados</b><span>Los campamentos itinerantes cambian de posición. Viaja a un asentamiento para comerciar.</span></div>}
   </div>;
 }
@@ -763,8 +803,8 @@ function MissionsPanel({ state, act }: { state: GameState; act: (action: GameAct
   return <div className="content-panel">
     <div className="section-intro"><div><div className="eyebrow">CONTRATOS NO EXCLUSIVOS // SIN CAMPAÑA CENTRAL</div><h2>Trabajo disponible</h2><p>Aceptar un encargo no bloquea otras formas de vivir en el mundo.</p></div><Badge tone="teal">{active.length} en curso</Badge></div>
     <div className="mission-columns">
-      <div><div className="list-heading">SEÑALES ABIERTAS <span>{available.length}</span></div>{available.map((mission) => <MissionCard mission={mission} key={mission.id} actionLabel="Aceptar" act={() => act({ type: 'acceptMission', missionId: mission.id })} />)}{available.length === 0 && <p className="quiet-empty">No hay ofertas nuevas aquí.</p>}</div>
-      <div><div className="list-heading">ACTIVOS <span>{active.length}</span></div>{active.map((mission) => <MissionCard mission={mission} key={mission.id} actionLabel={missionIsReady(mission) ? 'Cobrar' : 'En curso'} disabled={!missionIsReady(mission)} act={() => act({ type: 'completeMission', missionId: mission.id })} />)}{active.length === 0 && <p className="quiet-empty">Ningún compromiso vigente.</p>}</div>
+      <div className="mission-column scroll-region" role="region" aria-label="Señales abiertas" tabIndex={0}><div className="list-heading">SEÑALES ABIERTAS <span>{available.length}</span></div>{available.map((mission) => <MissionCard mission={mission} key={mission.id} actionLabel="Aceptar" act={() => act({ type: 'acceptMission', missionId: mission.id })} />)}{available.length === 0 && <p className="quiet-empty">No hay ofertas nuevas aquí.</p>}</div>
+      <div className="mission-column scroll-region" role="region" aria-label="Misiones activas" tabIndex={0}><div className="list-heading">ACTIVOS <span>{active.length}</span></div>{active.map((mission) => <MissionCard mission={mission} key={mission.id} actionLabel={missionIsReady(mission) ? 'Cobrar' : 'En curso'} disabled={!missionIsReady(mission)} act={() => act({ type: 'completeMission', missionId: mission.id })} />)}{active.length === 0 && <p className="quiet-empty">Ningún compromiso vigente.</p>}</div>
     </div>
     {resolved.length > 0 && <div className="resolved-strip">ARCHIVO: {resolved.map((mission) => mission.title).join(' · ')}</div>}
   </div>;
@@ -789,7 +829,7 @@ function ScarsPanel({ state, act }: { state: GameState; act: (action: GameAction
   return <div className="content-panel scars-panel">
     <div className="section-intro"><div><div className="eyebrow">LECTURAS UMBRAL // EXTRACCIÓN NO GARANTIZADA</div><h2>Cicatrices conocidas</h2><p>Los umbrales no son permanentes: el tiempo puede disiparlos, pero su lectura queda archivada.</p></div><ActionButton icon={ScanLine} tone="primary" onClick={() => act({ type: 'scan' })}>Rastrear umbral</ActionButton></div>
     {state.expedition && activeScar && <section className="expedition-console"><div className="expedition-head"><div><div className="eyebrow"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</div><h3>{activeScar.name}</h3><span className="scar-biome">{activeScar.biomeName ?? activeScar.environment} · {activeScar.dimension}</span></div><Badge tone={activeScar.instability >= 70 ? 'danger' : 'amber'}>{activeScar.instability}% INESTABILIDAD</Badge></div><div className="instability-meter"><span role="progressbar" aria-label="Inestabilidad de la Cicatriz" aria-valuemin={0} aria-valuemax={100} aria-valuenow={activeScar.instability} style={{ transform: `scaleX(${percent(activeScar.instability, 100) / 100})` }} /></div><div className="expedition-data"><div><small>VENTANA</small><b>{state.expedition.extractionWindow} acciones</b></div><div><small>HALLAZGOS EN CAMPO</small><b>{state.expedition.collected.length} objetos</b></div><div><small>EVENTOS REGISTRADOS</small><b>{state.expedition.discovered.length}</b></div></div><div className="button-row"><ActionButton icon={Eye} onClick={() => act({ type: 'exploreScar', mode: 'survey' })}>Analizar entorno</ActionButton><ActionButton icon={Backpack} onClick={() => act({ type: 'exploreScar', mode: 'salvage' })}>Recuperar botín</ActionButton><ActionButton icon={Crosshair} onClick={() => act({ type: 'exploreScar', mode: 'hunt' })}>Rastrear fauna</ActionButton><ActionButton icon={Zap} tone="danger" onClick={() => act({ type: 'extract' })}>Extraer ahora</ActionButton></div></section>}
-    <div className="scar-list">{scars.map((scar) => {
+    <div className="scar-list scroll-region" role="region" aria-label="Cicatrices conocidas" tabIndex={0}>{scars.map((scar) => {
       const origin = state.locations.find((location) => location.id === scar.originLocationId);
       const species = scar.discovered ? Array.from(new Set(state.creatures.filter((creature) => creature.locationId === scar.id && (creature.discovered || state.knownCreatureIds.includes(creature.id))).map((creature) => creature.species))) : [];
       return <article className={`scar-card ${!isScarAccessible(scar) ? 'collapsed' : ''}`} key={scar.id}>
@@ -820,7 +860,7 @@ function ProgressionPanel({ state, act }: { state: GameState; act: (action: Game
   return <div className="content-panel">
     <div className="section-intro"><div><div className="eyebrow">FICHA // CRECIMIENTO POR USO Y DECISIÓN</div><h2>Progresión no lineal</h2><p>Los rangos describen práctica; el equipo conserva su peso en cada resolución.</p></div><div className="progression-level"><Badge tone="teal">NIVEL {state.player.level}</Badge><span>{state.player.xp} / {xpToNextLevel} XP</span><i role="progressbar" aria-label="Experiencia del siguiente nivel" aria-valuemin={0} aria-valuemax={xpToNextLevel} aria-valuenow={Math.min(state.player.xp, xpToNextLevel)}><b style={{ transform: `scaleX(${percent(state.player.xp, xpToNextLevel) / 100})` }} /></i></div></div>
     <div className="branch-grid">{branches.map(({ id, name, desc, icon: Icon }) => <div className="branch-card" key={id}><div className="branch-icon"><Icon size={17} /></div><b>{name}</b><span>{desc}</span><small>{state.player.skills.filter((skill) => skill.branch === id).length} habilidades</small></div>)}</div>
-    <div className="skill-unlocks" aria-label="Especializaciones disponibles">
+    <div className="skill-unlocks scroll-region" aria-label="Especializaciones disponibles" role="region" tabIndex={0}>
       {branches.map(({ id, name }) => {
         const offers = availableSkills.filter((skill) => skill.branch === id);
         return <section className="skill-unlock-branch" key={id}><div className="skill-unlock-head"><b>{name}</b><span>{offers.length} nodos abiertos</span></div>
@@ -829,7 +869,7 @@ function ProgressionPanel({ state, act }: { state: GameState; act: (action: Game
       })}
     </div>
     <div className="subhead skill-heading"><div><div className="eyebrow">APTITUDES REGISTRADAS</div><h3>Entrenamiento</h3></div><Badge tone="amber">25 CR / sesión</Badge></div>
-    <div className="skill-list">{state.player.skills.map((skill) => <div className="skill-row" key={skill.id}><div className="skill-symbol"><Activity size={15} /></div><div className="skill-copy"><b>{skill.name}</b><span>{skill.description}</span></div><div className="skill-rank"><small>RANGO</small><b>{skill.rank}</b><i>{skill.xp} XP</i></div><ActionButton icon={ChevronRight} onClick={() => act({ type: 'train', skillId: skill.id })} disabled={state.player.credits < 25}>Entrenar</ActionButton></div>)}</div>
+    <div className="skill-list scroll-region" role="region" aria-label="Aptitudes registradas" tabIndex={0}>{state.player.skills.map((skill) => <div className="skill-row" key={skill.id}><div className="skill-symbol"><Activity size={15} /></div><div className="skill-copy"><b>{skill.name}</b><span>{skill.description}</span></div><div className="skill-rank"><small>RANGO</small><b>{skill.rank}</b><i>{skill.xp} XP</i></div><ActionButton icon={ChevronRight} onClick={() => act({ type: 'train', skillId: skill.id })} disabled={state.player.credits < 25}>Entrenar</ActionButton></div>)}</div>
     <div className="subhead skill-heading"><div><div className="eyebrow">LEGADO BIOLÓGICO</div><h3>Poderes de criaturas</h3></div><Badge tone="amber">{beastPowers.length}/{MAX_BEAST_POWERS}</Badge></div>
     {beastPowers.length ? <div className="beast-power-list">{beastPowers.map((power) => <article className="beast-power-row" key={power.id}><div><b>{power.name}</b><span>{power.sourceSpecies} · {power.lineage} · rango {power.lineageTier}</span></div><Badge tone="teal">+{power.bonus} {power.attribute}</Badge></article>)}</div> : <div className="quiet-empty">Vincula una criatura debilitada en el bestiario para heredar una de sus capacidades. Límite: {MAX_BEAST_POWERS} poderes.</div>}
     <div className="subhead skill-heading"><div><div className="eyebrow">CAPACIDAD CORPORAL {state.player.cyberwareLoad}/{state.player.cyberwareLimit}</div><h3>Implantes disponibles</h3></div><Cpu size={18} /></div>
@@ -840,13 +880,43 @@ function ProgressionPanel({ state, act }: { state: GameState; act: (action: Game
 
 function RightRail({ state, onPanel, act }: { state: GameState; onPanel: (panel: PanelId) => void; act: (action: GameAction) => void }) {
   const location = state.locations.find((entry) => entry.id === state.currentLocationId);
-  const recentEvents = [...state.events].slice(-4).reverse();
+  const recentEvents = state.events.slice(-24);
+  const eventsRef = useRef<HTMLDivElement>(null);
+  const followsLatestEventRef = useRef(true);
+  const [followingLatestEvent, setFollowingLatestEvent] = useState(true);
+  const newestEventId = recentEvents[recentEvents.length - 1]?.id;
   const contacts = state.npcs.filter((npc) => npc.alive && npc.locationId === state.currentLocationId).slice(0, 4);
   const nearestScar = state.scars.find((scar) => isScarAccessible(scar) && scar.discovered);
-  return <aside className="right-rail">
+  useEffect(() => {
+    const list = eventsRef.current;
+    if (list && followsLatestEventRef.current) list.scrollTop = list.scrollHeight;
+  }, [newestEventId]);
+  useEffect(() => {
+    const keepLatestVisible = () => {
+      const list = eventsRef.current;
+      if (list && followsLatestEventRef.current) list.scrollTop = list.scrollHeight;
+    };
+    window.addEventListener('resize', keepLatestVisible);
+    return () => window.removeEventListener('resize', keepLatestVisible);
+  }, []);
+  const updateEventFollowState = () => {
+    const list = eventsRef.current;
+    if (!list) return;
+    const followsLatest = list.scrollHeight - list.scrollTop - list.clientHeight < 24;
+    followsLatestEventRef.current = followsLatest;
+    setFollowingLatestEvent(followsLatest);
+  };
+  const showLatestEvent = () => {
+    const list = eventsRef.current;
+    if (!list) return;
+    followsLatestEventRef.current = true;
+    setFollowingLatestEvent(true);
+    list.scrollTop = list.scrollHeight;
+  };
+  return <aside className="right-rail scroll-region">
     <section className="signal-card panel-card"><div className="signal-head"><div><div className="section-overline">SEÑAL DE UMBRAL</div><b>{nearestScar?.name ?? 'Sin lectura activa'}</b></div><div className={`signal-icon ${nearestScar && nearestScar.instability > 65 ? 'hot' : ''}`}><Radio size={16} /></div></div>{nearestScar ? <><div className="signal-line"><span>INESTABILIDAD</span><b>{nearestScar.instability}%</b></div><div className="mini-meter"><i style={{ width: `${nearestScar.instability}%` }} /></div><span className="signal-sub">{nearestScar.dimension} · {nearestScar.state}</span><button className="text-link" onClick={() => onPanel('cicatrices')}>ABRIR INFORME <ChevronRight size={12} /></button></> : <><p className="signal-empty">No hay lecturas verificadas en tu registro.</p><button className="text-link" onClick={() => act({ type: 'scan' })}>ESCANEAR SECTOR <ChevronRight size={12} /></button></>}</section>
     <section className="right-card panel-card"><div className="section-overline">SECTOR ACTUAL <span>2184</span></div><h3>{location?.name ?? 'Sin coordenadas'}</h3><p>{location?.description ?? 'El registro del sector no está disponible.'}</p><div className="terrain-details"><span><MapPin size={13} />{location?.environment ?? 'desconocido'}</span><span><Activity size={13} />riesgo {location?.danger ?? 0}/10</span></div><button className="sector-link" onClick={() => onPanel('mapa')}>Abrir mapa <ChevronRight size={13} /></button></section>
-    <section className="world-pulse panel-card"><div className="section-overline">MUNDO EN MOVIMIENTO <span className="pulse-dot" /></div>{recentEvents.length > 0 ? recentEvents.map((event) => <div className="pulse-event" key={event.id}><span className={`pulse-type ${event.kind}`} /><div><b>{event.title}</b><p>{event.description}</p></div></div>) : <p className="signal-empty">Aún no hay cambios fuera de tu registro.</p>}<button className="text-link" onClick={() => onPanel('mundo')}>VER BITÁCORA <ChevronRight size={12} /></button></section>
+    <section className="world-pulse panel-card"><div className="section-overline">MUNDO EN MOVIMIENTO <span className="pulse-dot" /></div><div className="world-pulse-events scroll-region" ref={eventsRef} onScroll={updateEventFollowState} role="log" aria-label="Eventos recientes del mundo, del más antiguo al más reciente" aria-live="polite" aria-relevant="additions" aria-atomic="false" tabIndex={0}>{recentEvents.length > 0 ? recentEvents.map((event) => <div className="pulse-event" key={event.id}><span className={`pulse-type ${event.kind}`} /><div><b>{event.title}</b><p>{event.description}</p></div></div>) : <p className="signal-empty">Aún no hay cambios fuera de tu registro.</p>}</div><div className="world-pulse-actions">{!followingLatestEvent && <button className="text-link" onClick={showLatestEvent}>IR AL MÁS RECIENTE <ChevronRight size={12} /></button>}<button className="text-link" onClick={() => onPanel('mundo')}>VER BITÁCORA · {state.events.length} EVENTOS <ChevronRight size={12} /></button></div></section>
     <section className="contacts-card panel-card"><div className="section-overline">CONTACTOS PRESENTES <span>{contacts.length}</span></div>{contacts.length ? contacts.map((npc) => <div className="contact-row" key={npc.id}><div className="contact-avatar"><UserRound size={14} /></div><div title={npc.visualDescription ?? npc.behavior}><b>{npc.name}</b><span>{npc.role} · disposición {npc.disposition}</span><small className="contact-summary">{npc.visualDescription ?? npc.behavior}</small></div><button title={`Hablar con ${npc.name}`} onClick={() => act({ type: 'interactNpc', npcId: npc.id, approach: 'conversar' })}><MessageSquare size={14} /></button></div>) : <p className="signal-empty">Nadie con un registro de contacto está aquí.</p>}</section>
     <div className="right-footer"><span><span className="save-led" /> ESTADO LOCAL</span><span>AUTOGUARDADO ACTIVO</span></div>
   </aside>;
