@@ -18,6 +18,8 @@ import { createDefaultPresentationState, readPresentationPreferences, restoreLeg
 import { getMarketPrice, getPlayerMarketRelationship } from '../engine/market';
 import { missionIsReady, missionProgress, missionRequired } from '../engine/missions';
 import { isScarAccessible } from '../engine/scars';
+import { CRAFTING_RECIPES, getCraftingAvailability, getCraftingMaterialCount, isRecipeUnlocked } from '../engine/crafting';
+import { RESEARCH_BLUEPRINTS, RESEARCH_METHODS, getBlueprintRecipeIds, getResearchBlueprintById, getResearchBlueprintForDomain, getResearchDomainForFaction, getResearchDomainForItem, isBlueprintCompleted } from '../engine/research';
 import { advanceLocalWorldClock, clearLocalWorldClock, resetLocalWorldClock } from '../persistence/localWorldClock';
 import { multiplayerConfigured } from '../multiplayer/config';
 import type { Session } from '@supabase/supabase-js';
@@ -422,6 +424,8 @@ export function App() {
 const panels: Array<{ id: PanelId; label: string; icon: LucideIcon }> = [
   { id: 'mundo', label: 'Registro', icon: FileText },
   { id: 'inventario', label: 'Carga', icon: Backpack },
+  { id: 'fabricacion', label: 'Fabricación', icon: Wrench },
+  { id: 'investigacion', label: 'Investigación', icon: BookOpen },
   { id: 'mapa', label: 'Cartografía', icon: MapIcon },
   { id: 'bestiario', label: 'Bestiario', icon: Eye },
   { id: 'facciones', label: 'Facciones', icon: Users },
@@ -433,6 +437,7 @@ const panels: Array<{ id: PanelId; label: string; icon: LucideIcon }> = [
 
 const panelTitles: Record<PanelId, string> = {
   mundo: 'Registro de campo', inventario: 'Carga recuperada', mapa: 'Cartografía sectorial',
+  fabricacion: 'Fabricación y construcción', investigacion: 'Investigación aplicada',
   bestiario: 'Índice de fauna', facciones: 'Redes y jurisdicciones', mercado: 'Intercambio local',
   misiones: 'Contratos abiertos', cicatrices: 'Lecturas dimensionales', progresion: 'Ficha operativa',
 };
@@ -627,7 +632,109 @@ function InventoryPanel({ state, act }: { state: GameState; act: (action: GameAc
       {items.map((item) => <ItemCard key={item.id} item={item} isEquipped={equipped.has(item.id)} onEquip={() => act({ type: 'equip', itemId: item.id })} onRepair={() => act({ type: 'repair', itemId: item.id })} onModify={() => act({ type: 'modify', itemId: item.id })} onDismantle={() => act({ type: 'dismantle', itemId: item.id })} onUse={() => act({ type: 'useItem', itemId: item.id })} onInstall={() => act({ type: 'installCyberware', itemId: item.id })} />)}
       {items.length === 0 && <div className="empty-state"><Backpack size={25} /><b>La carga está vacía</b><span>Recupera materiales, comercia o completa una expedición.</span></div>}
     </div>
-    <div className="craft-box"><div className="subhead"><div><div className="eyebrow">MESA DE CAMPO</div><h3>Fabricación rápida</h3></div><Wrench size={18} /></div><p>Las recetas verifican componentes en inventario antes de consumirlos.</p><div className="button-row"><ActionButton icon={Plus} onClick={() => act({ type: 'craft', recipe: 'field_patch' })}>Parche · 2 fibra</ActionButton><ActionButton icon={Plus} onClick={() => act({ type: 'craft', recipe: 'ammo_pack' })}>Munición · 2 metal</ActionButton><ActionButton icon={Plus} onClick={() => act({ type: 'craft', recipe: 'weapon_mod' })}>Módulo · 2 circuito</ActionButton></div></div>
+  </div>;
+}
+
+function CraftingPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
+  const location = state.locations.find((entry) => entry.id === state.currentLocationId);
+  return <div className="content-panel">
+    <div className="section-intro"><div><h2>Fabricación y construcción</h2><p>Convierte recursos en equipo, suministros y estructuras. Los planos avanzados se habilitan mediante Investigación.</p></div><Badge tone="teal">{CRAFTING_RECIPES.length} planos</Badge></div>
+    <div className="craft-recipe-list scroll-region" role="region" aria-label="Planos de fabricación" tabIndex={0}>
+      {CRAFTING_RECIPES.map((recipe) => {
+        const unlocked = isRecipeUnlocked(recipe, state.unlockedRecipeIds);
+        const availability = getCraftingAvailability(recipe, state.player.inventory);
+        const blueprint = recipe.researchId ? getResearchBlueprintById(recipe.researchId) : undefined;
+        const buildingType = recipe.output.kind === 'building' ? recipe.output.type : undefined;
+        const buildingExists = Boolean(buildingType && location?.buildings.some((building) => building.type === buildingType));
+        const cannotBuildHere = recipe.output.kind === 'building' && (Boolean(state.expedition) || !location || buildingExists);
+        const blockedReason = !unlocked
+          ? `Investiga «${blueprint?.title ?? 'el plano asociado'}» para desbloquearlo.`
+          : buildingExists
+            ? 'Este sector ya tiene una estructura de ese tipo.'
+            : state.expedition && recipe.output.kind === 'building'
+              ? 'No puedes desplegar estructuras permanentes dentro de una Cicatriz.'
+              : !location && recipe.output.kind === 'building'
+                ? 'No se encuentra el sector donde construir.'
+                : !availability.available
+                  ? `Faltan ${availability.missing.map((entry) => `${entry.amount - getCraftingMaterialCount(state.player.inventory, entry.key)} ${entry.key}`).join(', ')}.`
+                  : undefined;
+        const outputName = recipe.output.name;
+        return <article className={`craft-recipe-row ${!unlocked ? 'locked' : ''}`} key={recipe.id}>
+          <div className="craft-recipe-copy">
+            <div className="item-title"><h3>{recipe.name}</h3><Badge tone={recipe.output.kind === 'building' ? 'amber' : unlocked ? 'teal' : ''}>{recipe.output.kind === 'building' ? 'ESTRUCTURA' : unlocked ? recipe.output.category : 'BLOQUEADO'}</Badge></div>
+            <p>{recipe.description}</p>
+            <div className="craft-recipe-meta">
+              <span><b>Produce</b> {outputName}{recipe.output.kind === 'item' && (recipe.output.quantity ?? 1) > 1 ? ` ×${recipe.output.quantity}` : ''}</span>
+              <span><b>Materiales</b> {recipe.materials.map((material) => `${material.key} ${getCraftingMaterialCount(state.player.inventory, material.key)}/${material.amount}`).join(' · ')}</span>
+            </div>
+            {blockedReason && <small className="craft-block-reason" role="status">{blockedReason}</small>}
+          </div>
+          <ActionButton icon={recipe.output.kind === 'building' ? Plus : Wrench} tone={unlocked && availability.available && !cannotBuildHere ? 'primary' : ''} disabled={!unlocked || !availability.available || cannotBuildHere} title={blockedReason} onClick={() => act({ type: 'craft', recipeId: recipe.id })}>{recipe.output.kind === 'building' ? 'Construir' : 'Fabricar'}</ActionButton>
+        </article>;
+      })}
+    </div>
+  </div>;
+}
+
+function ResearchPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
+  const activeProjects = state.researchProjects.filter((project) => project.status === 'active');
+  const completedProjects = state.researchProjects.filter((project) => project.status === 'completed').slice(-5).reverse();
+  const activeBlueprintIds = new Set(activeProjects.map((project) => project.blueprintId));
+  const isAvailable = (blueprintId: string) => !activeBlueprintIds.has(blueprintId) && !isBlueprintCompleted(blueprintId, state.unlockedRecipeIds);
+  const reverseTargets = state.player.inventory.filter((item) => {
+    const domain = getResearchDomainForItem(item.category);
+    const blueprint = domain ? getResearchBlueprintForDomain(domain) : undefined;
+    return Boolean(blueprint && isAvailable(blueprint.id));
+  });
+  const factionTargets = state.factions.filter((faction) => {
+    const blueprint = getResearchBlueprintForDomain(getResearchDomainForFaction(faction.kind));
+    return Boolean(blueprint && isAvailable(blueprint.id));
+  });
+  return <div className="content-panel">
+    <div className="section-intro"><div><h2>Investigación aplicada</h2><p>Avanza un proyecto por operación. El análisis genera hipótesis, el desmontaje estudia objetos propios y una filtración fallida puede deteriorar relaciones.</p></div><Badge tone="amber">{activeProjects.length} activos · {state.unlockedRecipeIds.length} planos</Badge></div>
+    {activeProjects.length > 0 && <section className="research-project-list" aria-label="Proyectos activos">
+      {activeProjects.map((project) => {
+        const progress = Math.min(project.progress, project.requiredProgress);
+        const method = RESEARCH_METHODS.find((entry) => entry.id === project.method)?.name ?? 'Investigación';
+        return <article className="research-project-row" key={project.id}>
+          <div className="research-project-copy"><div className="item-title"><h3>{project.title}</h3><Badge tone="amber">{method}</Badge></div><p>{project.description}</p><div className="research-progress"><div><span>PROGRESO</span><b>{progress}/{project.requiredProgress}</b></div><div className="research-progress-track" role="progressbar" aria-label={`Progreso de ${project.title}`} aria-valuemin={0} aria-valuemax={project.requiredProgress} aria-valuenow={progress}><span style={{ transform: `scaleX(${percent(progress, project.requiredProgress) / 100})` }} /></div></div></div>
+          <ActionButton icon={ChevronRight} tone="primary" disabled={Boolean(state.expedition) && project.method === 'information_theft'} title={state.expedition && project.method === 'information_theft' ? 'La extracción de archivos requiere una red exterior.' : undefined} onClick={() => act({ type: 'research', method: project.method, projectId: project.id })}>Avanzar</ActionButton>
+        </article>;
+      })}
+    </section>}
+    <section className="research-method-section">
+      <div className="research-method-heading"><h3>{RESEARCH_METHODS[0]?.name}</h3><p>{RESEARCH_METHODS[0]?.description}</p></div>
+      <div className="research-source-list scroll-region">
+        {RESEARCH_BLUEPRINTS.map((blueprint) => {
+          const completed = isBlueprintCompleted(blueprint.id, state.unlockedRecipeIds);
+          const active = activeBlueprintIds.has(blueprint.id);
+          return <div className="research-source-row" key={blueprint.id}><div><b>{blueprint.title}</b><span>{blueprint.description}</span></div><ActionButton icon={ScanLine} disabled={completed || active} title={completed ? 'Ya conoces este campo.' : active ? 'Continúa el proyecto activo en la parte superior.' : undefined} onClick={() => act({ type: 'research', method: 'procedural', domain: blueprint.domain })}>{completed ? 'Completado' : active ? 'En curso' : 'Analizar'}</ActionButton></div>;
+        })}
+      </div>
+    </section>
+    <section className="research-method-section">
+      <div className="research-method-heading"><h3>{RESEARCH_METHODS[1]?.name}</h3><p>{RESEARCH_METHODS[1]?.description}</p></div>
+      {reverseTargets.length > 0 ? <div className="research-source-list scroll-region">{reverseTargets.map((item) => {
+        const domain = getResearchDomainForItem(item.category);
+        const blueprint = domain ? getResearchBlueprintForDomain(domain) : undefined;
+        return <div className="research-source-row" key={item.id}><div><b>{item.name}</b><span>{item.category} · {item.rarity.replace('_', ' ')} · {blueprint?.title ?? 'Plano compatible'}</span></div><ActionButton icon={Eye} onClick={() => act({ type: 'research', method: 'reverse_engineering', targetId: item.id })}>Estudiar</ActionButton></div>;
+      })}</div> : <p className="quiet-empty">No tienes objetos compatibles para estudiar o ya completaste sus planos.</p>}
+    </section>
+    <section className="research-method-section">
+      <div className="research-method-heading"><h3>{RESEARCH_METHODS[2]?.name}</h3><p>{RESEARCH_METHODS[2]?.description}</p></div>
+      {factionTargets.length > 0 ? <div className="research-source-list scroll-region">{factionTargets.map((faction) => {
+        const blueprint = getResearchBlueprintForDomain(getResearchDomainForFaction(faction.kind));
+        const active = Boolean(blueprint && activeBlueprintIds.has(blueprint.id));
+        return <div className="research-source-row" key={faction.id}><div><b>{faction.name}</b><span>{faction.kind} · {blueprint?.title ?? 'Archivo técnico'}</span></div><ActionButton icon={Eye} disabled={active || Boolean(state.expedition)} title={state.expedition ? 'La extracción de archivos requiere una red exterior.' : active ? 'Continúa el proyecto activo en la parte superior.' : undefined} onClick={() => act({ type: 'research', method: 'information_theft', targetId: faction.id })}>{active ? 'En curso' : 'Extraer'}</ActionButton></div>;
+      })}</div> : <p className="quiet-empty">No quedan archivos de facción relevantes por investigar.</p>}
+    </section>
+    {completedProjects.length > 0 && <section className="research-method-section completed-research">
+      <div className="research-method-heading"><h3>Investigaciones concluidas</h3><p>Los planos desbloqueados se fabrican desde el panel de Fabricación.</p></div>
+      <div className="research-source-list scroll-region">{completedProjects.map((project) => {
+        const recipeNames = getBlueprintRecipeIds(project.blueprintId).map((recipeId) => CRAFTING_RECIPES.find((recipe) => recipe.id === recipeId)?.name).filter(Boolean);
+        return <div className="research-source-row" key={project.id}><div><b>{project.title}</b><span>{recipeNames.join(' · ')}</span></div><Badge tone="teal">COMPLETADO</Badge></div>;
+      })}</div>
+    </section>}
   </div>;
 }
 
@@ -752,7 +859,10 @@ function BestiaryPanel({ state, act }: { state: GameState; act: (action: GameAct
         {!creature.bond && bondedCount >= MAX_BONDED_CREATURES && <p className="creature-action-note" role="note">Límite activo: libera una criatura vinculada antes de intentar otro vínculo.</p>}
         {creature.anatomy && <details className="anatomy-disclosure"><summary>ANATOMÍA · {creature.bodyPlan ?? 'plan corporal no clasificado'} · {creature.anatomy.length} nodos raíz</summary><AnatomyTree nodes={creature.anatomy} /></details>}
       </div>
-      <button className="target-button" title={state.expedition ? 'La fauna exterior no es alcanzable desde una Cicatriz; usa las acciones de caza dimensional' : creature.locationId === state.currentLocationId ? 'Atacar criatura' : 'La criatura no está en este sector'} onClick={() => act({ type: 'attack', targetId: creature.id })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.bond?.ownerId === state.player.id || creature.locationId !== state.currentLocationId}><Crosshair size={16} /><span>{creature.health <= 0 ? 'NEUTRALIZADA' : creature.bond?.ownerId === state.player.id ? 'VINCULADA' : state.expedition ? 'EN EXPEDICIÓN' : creature.locationId === state.currentLocationId ? `${creature.health}/${creature.maxHealth}` : 'FUERA DE SECTOR'}</span></button>
+      <div className="creature-target-actions">
+        <button className="target-button" aria-label={`Atacar ${creature.name} con estilo automático`} title={state.expedition ? 'La fauna exterior no es alcanzable desde una Cicatriz; usa las acciones de caza dimensional' : creature.locationId === state.currentLocationId ? 'Usa fuego disponible y recurre al combate cuerpo a cuerpo si no tienes munición.' : 'La criatura no está en este sector'} onClick={() => act({ type: 'attack', targetId: creature.id, style: 'auto' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.bond?.ownerId === state.player.id || creature.locationId !== state.currentLocationId}><Crosshair size={16} /><span>{creature.health <= 0 ? 'NEUTRALIZADA' : creature.bond?.ownerId === state.player.id ? 'VINCULADA' : state.expedition ? 'EN EXPEDICIÓN' : creature.locationId === state.currentLocationId ? `ATACAR · ${creature.health}/${creature.maxHealth}` : 'FUERA DE SECTOR'}</span></button>
+        <button className="melee-target-button" aria-label={`Atacar ${creature.name} cuerpo a cuerpo`} title="Elige combate cuerpo a cuerpo; no consume munición." onClick={() => act({ type: 'attack', targetId: creature.id, style: 'melee' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.bond?.ownerId === state.player.id || creature.locationId !== state.currentLocationId}><Zap size={14} /><span>CUERPO A CUERPO</span></button>
+      </div>
     </article>;})}{creatures.length === 0 && <div className="empty-state"><Eye size={25} /><b>Sin firmas registradas</b><span>Explora un territorio para empezar el bestiario.</span></div>}</div>
   </div>;
 }
@@ -828,7 +938,7 @@ function ScarsPanel({ state, act }: { state: GameState; act: (action: GameAction
   const scars = state.scars;
   return <div className="content-panel scars-panel">
     <div className="section-intro"><div><div className="eyebrow">LECTURAS UMBRAL // EXTRACCIÓN NO GARANTIZADA</div><h2>Cicatrices conocidas</h2><p>Los umbrales no son permanentes: el tiempo puede disiparlos, pero su lectura queda archivada.</p></div><ActionButton icon={ScanLine} tone="primary" onClick={() => act({ type: 'scan' })}>Rastrear umbral</ActionButton></div>
-    {state.expedition && activeScar && <section className="expedition-console"><div className="expedition-head"><div><div className="eyebrow"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</div><h3>{activeScar.name}</h3><span className="scar-biome">{activeScar.biomeName ?? activeScar.environment} · {activeScar.dimension}</span></div><Badge tone={activeScar.instability >= 70 ? 'danger' : 'amber'}>{activeScar.instability}% INESTABILIDAD</Badge></div><div className="instability-meter"><span role="progressbar" aria-label="Inestabilidad de la Cicatriz" aria-valuemin={0} aria-valuemax={100} aria-valuenow={activeScar.instability} style={{ transform: `scaleX(${percent(activeScar.instability, 100) / 100})` }} /></div><div className="expedition-data"><div><small>VENTANA</small><b>{state.expedition.extractionWindow} acciones</b></div><div><small>HALLAZGOS EN CAMPO</small><b>{state.expedition.collected.length} objetos</b></div><div><small>EVENTOS REGISTRADOS</small><b>{state.expedition.discovered.length}</b></div></div><div className="button-row"><ActionButton icon={Eye} onClick={() => act({ type: 'exploreScar', mode: 'survey' })}>Analizar entorno</ActionButton><ActionButton icon={Backpack} onClick={() => act({ type: 'exploreScar', mode: 'salvage' })}>Recuperar botín</ActionButton><ActionButton icon={Crosshair} onClick={() => act({ type: 'exploreScar', mode: 'hunt' })}>Rastrear fauna</ActionButton><ActionButton icon={Zap} tone="danger" onClick={() => act({ type: 'extract' })}>Extraer ahora</ActionButton></div></section>}
+    {state.expedition && activeScar && <section className="expedition-console"><div className="expedition-head"><div><div className="eyebrow"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</div><h3>{activeScar.name}</h3><span className="scar-biome">{activeScar.biomeName ?? activeScar.environment} · {activeScar.dimension}</span></div><Badge tone={activeScar.instability >= 70 ? 'danger' : 'amber'}>{activeScar.instability}% INESTABILIDAD</Badge></div><div className="instability-meter"><span role="progressbar" aria-label="Inestabilidad de la Cicatriz" aria-valuemin={0} aria-valuemax={100} aria-valuenow={activeScar.instability} style={{ transform: `scaleX(${percent(activeScar.instability, 100) / 100})` }} /></div><div className="expedition-data"><div><small>VENTANA</small><b>{state.expedition.extractionWindow} acciones</b></div><div><small>HALLAZGOS EN CAMPO</small><b>{state.expedition.collected.length} objetos</b></div><div><small>EVENTOS REGISTRADOS</small><b>{state.expedition.discovered.length}</b></div></div><div className="button-row"><ActionButton icon={Eye} onClick={() => act({ type: 'exploreScar', mode: 'survey' })}>Analizar entorno</ActionButton><ActionButton icon={Backpack} onClick={() => act({ type: 'exploreScar', mode: 'salvage' })}>Recuperar botín</ActionButton><ActionButton icon={Crosshair} onClick={() => act({ type: 'exploreScar', mode: 'hunt' })}>Caza · automático</ActionButton><ActionButton icon={Zap} onClick={() => act({ type: 'exploreScar', mode: 'hunt', combatStyle: 'melee' })}>Caza cuerpo a cuerpo</ActionButton><ActionButton icon={Zap} tone="danger" onClick={() => act({ type: 'extract' })}>Extraer ahora</ActionButton></div></section>}
     <div className="scar-list scroll-region" role="region" aria-label="Cicatrices conocidas" tabIndex={0}>{scars.map((scar) => {
       const origin = state.locations.find((location) => location.id === scar.originLocationId);
       const species = scar.discovered ? Array.from(new Set(state.creatures.filter((creature) => creature.locationId === scar.id && (creature.discovered || state.knownCreatureIds.includes(creature.id))).map((creature) => creature.species))) : [];
@@ -965,6 +1075,8 @@ function PanelView({ state, selectedPanel, act }: { state: GameState; selectedPa
   switch (selectedPanel) {
     case 'mundo': return <WorldPanel state={state} />;
     case 'inventario': return <InventoryPanel state={state} act={act} />;
+    case 'fabricacion': return <CraftingPanel state={state} act={act} />;
+    case 'investigacion': return <ResearchPanel state={state} act={act} />;
     case 'mapa': return <MapPanel state={state} act={act} />;
     case 'bestiario': return <BestiaryPanel state={state} act={act} />;
     case 'facciones': return <FactionsPanel state={state} act={act} />;
@@ -1214,7 +1326,7 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
         <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> TIEMPO DE MUNDO // DÍA {game.day} · {String(game.hour).padStart(2, '0')}:00</div><h1>{panelTitles[presentation.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{game.player.profession}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
         <div className="main-panel"><PanelView state={game} selectedPanel={presentation.selectedPanel} act={(action) => void act(action)} /></div>
         {lastRoll && <div className={`last-roll ${lastRoll.success ? 'success' : 'failure'}`}><div className="roll-icon"><Crosshair size={15} /></div><div><small>RESOLUCIÓN DEL MOTOR · {lastRoll.label}</small><b>{lastRoll.total} <i>vs</i> {lastRoll.target} <span>{lastRoll.success ? 'ÉXITO' : 'FALLO'}</span></b></div><button onClick={() => setLastRoll(undefined)} aria-label="Cerrar resultado"><X size={14} /></button></div>}
-        <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear Cicatriz</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
+        <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'hunt', combatStyle: 'melee' })}><Zap size={14} />Caza cuerpo a cuerpo</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear Cicatriz</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
         <CommandDock onSubmit={submitCommand} busy={busy} />
         <footer className="main-footer"><span>EL MOTOR RESUELVE · EL NARRADOR DESCRIBE</span><span>SEMILLA {game.seed} // {multiplayer ? 'MUNDO COMPARTIDO' : 'GUARDADO LOCAL'}</span></footer>
       </main>

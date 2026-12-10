@@ -8,9 +8,11 @@ export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sell
 export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
 export type MissionObjectiveType = 'visit' | 'scan' | 'survey' | 'recover' | 'hunt';
 export type BloodlineTier = 'inferior' | 'intermedio' | 'superior';
+export type ResearchMethod = 'procedural' | 'reverse_engineering' | 'information_theft';
+export type ResearchDomain = 'armamento' | 'proteccion' | 'herramientas' | 'ciberware' | 'arquitectura' | 'medicina';
 export const MAX_BONDED_CREATURES = 2;
 export const MAX_BEAST_POWERS = 3;
-export const GAME_SCHEMA_VERSION = 8;
+export const GAME_SCHEMA_VERSION = 9;
 
 export interface Attributes {
   fuerza: number;
@@ -295,6 +297,22 @@ export interface Mission {
   risk: RiskBand;
 }
 
+export interface ResearchProject {
+  id: string;
+  seed: string;
+  method: ResearchMethod;
+  domain: ResearchDomain;
+  blueprintId: string;
+  title: string;
+  description: string;
+  targetId?: string;
+  progress: number;
+  requiredProgress: number;
+  status: 'active' | 'completed';
+  createdAtTick: number;
+  completedAtTick?: number;
+}
+
 export interface WorldEvent {
   id: string;
   tick: number;
@@ -344,6 +362,8 @@ export interface GameState {
   settlements: Settlement[];
   scars: Scar[];
   missions: Mission[];
+  researchProjects: ResearchProject[];
+  unlockedRecipeIds: string[];
   events: WorldEvent[];
   journal: JournalEntry[];
   discoveries: string[];

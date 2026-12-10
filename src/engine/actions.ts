@@ -1,7 +1,9 @@
-import type { ActionOutcome, BloodlineTier, Creature, Environment, GameState, Item, JournalEntry, MarketListing, WorldEvent } from './types';
+import type { ActionOutcome, BloodlineTier, Creature, Environment, GameState, Item, JournalEntry, MarketListing, ResearchDomain, ResearchMethod, WorldEvent } from './types';
 import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from './types';
+import { buildCraftedBuilding, consumeCraftingMaterials, CRAFTING_RECIPES, getCraftingAvailability, getRecipeById, isRecipeUnlocked } from './crafting';
+import { getBlueprintRecipeIds, getResearchBlueprintById, getResearchBlueprintForDomain, getResearchDomainForFaction, getResearchDomainForItem, getMethodName, isBlueprintCompleted } from './research';
 import type { FieldActionPorts } from './fieldActionPorts';
-import { createRng, forkSeed, intBetween } from './random';
+import { createRng, forkSeed, intBetween, pick } from './random';
 import { generateCreature, generateEncounter, generateFaction, generateItem, generateResource, generateTechnology } from '../generation/generators';
 import { getMarketPrice, getPlayerMarketRelationship } from '../world/simulation';
 import { missionIsReady, recordMissionProgress, recordRecoveredMissionProgress } from './missions';
@@ -16,9 +18,9 @@ export type GameAction =
   | { type: 'scout' }
   | { type: 'scan' }
   | { type: 'enterScar'; scarId: string }
-  | { type: 'exploreScar'; mode: 'survey' | 'salvage' | 'hunt' }
+  | { type: 'exploreScar'; mode: 'survey' | 'salvage' | 'hunt'; combatStyle?: 'auto' | 'ranged' | 'melee' }
   | { type: 'extract' }
-  | { type: 'attack'; targetId: string }
+  | { type: 'attack'; targetId: string; style?: 'auto' | 'ranged' | 'melee' }
   | { type: 'bondCreature'; targetId: string; method: 'domar' | 'esclavizar' }
   | { type: 'extractCreaturePower'; targetId: string }
   | { type: 'trainBloodline'; targetId: string }
@@ -26,7 +28,8 @@ export type GameAction =
   | { type: 'forage' }
   | { type: 'buy'; itemKey: string; quantity?: number }
   | { type: 'sell'; itemId: string; quantity?: number }
-  | { type: 'craft'; recipe: 'field_patch' | 'ammo_pack' | 'weapon_mod' }
+  | { type: 'craft'; recipeId: string }
+  | { type: 'research'; method: ResearchMethod; domain?: ResearchDomain; targetId?: string; projectId?: string }
   | { type: 'repair'; itemId: string }
   | { type: 'modify'; itemId: string }
   | { type: 'dismantle'; itemId: string }
@@ -127,7 +130,7 @@ function currentEnvironment(state: GameState): Environment {
   return state.locations.find((location) => location.id === state.currentLocationId)?.environment ?? 'neon';
 }
 
-function equippedStat(state: GameState, stat: string): number {
+function equippedStat(state: GameState, stat: string, excludedItemId?: string): number {
   const aliases: Record<string, string[]> = {
     damage: ['damage', 'daño'],
     defense: ['defense', 'proteccion', 'protección', 'resistencia'],
@@ -135,6 +138,7 @@ function equippedStat(state: GameState, stat: string): number {
   };
   const keys = aliases[stat] ?? [stat];
   return Object.values(state.player.equipped).reduce((sum, id) => {
+    if (!id || id === excludedItemId) return sum;
     const item = [...state.player.inventory, ...state.player.installedCyberware].find((candidate) => candidate.id === id);
     const value = item ? keys.reduce((total, key) => total + (item.stats[key] ?? 0), 0) : 0;
     return sum + value * (item ? item.condition / 100 : 0);
@@ -408,6 +412,23 @@ export function resolveCommand(state: GameState, text: string): GameAction {
     return { type: 'invalidCommand', text };
   }
   if (/\b(escanear|rastrear|buscar cicatriz|detectar umbral)\b/.test(command)) return { type: 'scan' };
+  if (/\b(investigar|investigacion procedural|analisis procedural|ingenieria inversa|robar informacion)\b/.test(command)) {
+    if (command.includes('ingenieria inversa')) {
+      const match = findNamed(state.player.inventory, (entry) => entry.name);
+      return match.entry ? { type: 'research', method: 'reverse_engineering', targetId: match.entry.id } : { type: 'invalidCommand', text };
+    }
+    if (command.includes('robar informacion')) {
+      const match = findNamed(state.factions, (entry) => entry.name);
+      return match.entry ? { type: 'research', method: 'information_theft', targetId: match.entry.id } : { type: 'invalidCommand', text };
+    }
+    const domain: ResearchDomain | undefined = command.includes('armamento') || command.includes('armas') ? 'armamento'
+      : command.includes('proteccion') || command.includes('armadura') ? 'proteccion'
+        : command.includes('herramientas') ? 'herramientas'
+          : command.includes('ciberware') || command.includes('implante') ? 'ciberware'
+            : command.includes('arquitectura') || command.includes('edificio') ? 'arquitectura'
+              : command.includes('medicina') || command.includes('biofibras') ? 'medicina' : undefined;
+    return domain ? { type: 'research', method: 'procedural', domain } : { type: 'invalidCommand', text };
+  }
   if (/\b(explorar|analizar|inspeccionar|sondear)\b/.test(command)) return state.expedition ? { type: 'exploreScar', mode: 'survey' } : { type: 'scout' };
   if (command.includes('saquear') || command.includes('recuperar botin') || command.includes('recolectar')) return state.expedition ? { type: 'exploreScar', mode: 'salvage' } : { type: 'forage' };
   if (command.includes('buscar recursos') || command.includes('forrajear')) return state.expedition ? { type: 'exploreScar', mode: 'salvage' } : { type: 'forage' };
@@ -458,16 +479,20 @@ export function resolveCommand(state: GameState, text: string): GameAction {
     return { type: 'dismantle', itemId: item.id };
   }
   if (/\b(fabricar|ensamblar)\b/.test(command)) {
-    if (command.includes('municion') || command.includes('ammo')) return { type: 'craft', recipe: 'ammo_pack' };
-    if (command.includes('modulo') || command.includes('arma')) return { type: 'craft', recipe: 'weapon_mod' };
-    if (command.includes('parche') || command.includes('sutura') || command.includes('campo')) return { type: 'craft', recipe: 'field_patch' };
+    const recipe = CRAFTING_RECIPES.find((entry) => command.includes(entry.id.replace(/_/g, ' ')) || command.includes(entry.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()));
+    if (recipe) return { type: 'craft', recipeId: recipe.id };
+    if (command.includes('municion') || command.includes('ammo')) return { type: 'craft', recipeId: 'ammo_pack' };
+    if (command.includes('modulo') || command.includes('arma')) return { type: 'craft', recipeId: 'weapon_mod' };
+    if (command.includes('parche') || command.includes('sutura') || command.includes('campo')) return { type: 'craft', recipeId: 'field_patch' };
     return { type: 'invalidCommand', text };
   }
   if (command.includes('cazar') || command.includes('atacar')) {
     const target = state.creatures.find((creature) => creature.locationId === state.currentLocationId && creature.health > 0
       && (!command.replace(/\b(cazar|atacar)\b/g, '').trim() || command.includes(creature.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase())));
-    if (target) return { type: 'attack', targetId: target.id };
-    return state.expedition ? { type: 'exploreScar', mode: 'hunt' } : { type: 'invalidCommand', text };
+    const style = command.includes('cuerpo a cuerpo') || command.includes('golpear') ? 'melee'
+      : command.includes('disparar') || command.includes('a distancia') ? 'ranged' : 'auto';
+    if (target) return { type: 'attack', targetId: target.id, style };
+    return state.expedition ? { type: 'exploreScar', mode: 'hunt', combatStyle: style } : { type: 'invalidCommand', text };
   }
   if (/\b(descansar|esperar|recuperar fuerzas)\b/.test(command)) return { type: 'wait' };
   if (/\b(aprender|estudiar|desbloquear)\b/.test(command)) {
@@ -600,15 +625,21 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       if (!scar || !isScarAccessible(scar)) return fail(state, 'El enlace ya no está activo; la extracción inmediata es la única opción.');
       const huntWeapon = action.mode === 'hunt' ? state.player.inventory.find((item) => item.id === state.player.equipped.arma) : undefined;
       const huntAmmoKey = action.mode === 'hunt' ? weaponAmmoKey(huntWeapon) : undefined;
-      if (huntAmmoKey && itemCount(state.player.inventory, huntAmmoKey) < 1) return fail(state, `El arma ${huntWeapon?.name ?? ''} está descargada. Compra o fabrica munición compatible antes de cazar.`);
+      const requestedHuntStyle = action.combatStyle ?? 'auto';
+      const hasHuntAmmo = Boolean(huntAmmoKey && itemCount(state.player.inventory, huntAmmoKey) > 0);
+      if (action.mode === 'hunt' && requestedHuntStyle === 'ranged' && !huntAmmoKey) return fail(state, 'No llevas un arma de fuego equipada; usa caza automática o cuerpo a cuerpo.');
+      if (action.mode === 'hunt' && requestedHuntStyle === 'ranged' && !hasHuntAmmo) return fail(state, `El arma ${huntWeapon?.name ?? ''} está descargada. Cambia a combate cuerpo a cuerpo o consigue munición compatible.`);
+      const huntRanged = action.mode === 'hunt' && (requestedHuntStyle === 'ranged' || (requestedHuntStyle === 'auto' && Boolean(huntAmmoKey && hasHuntAmmo)));
+      const huntCombatWeapon = action.mode === 'hunt' && huntRanged ? huntWeapon
+        : huntWeapon && !weaponAmmoKey(huntWeapon) ? huntWeapon : undefined;
       const instabilityCost = action.mode === 'survey' ? 5 : action.mode === 'salvage' ? 12 : 18;
       scar.instability = Math.min(100, scar.instability + instabilityCost + Math.floor(rng() * 5));
       scar.state = scar.instability >= 88 ? 'colapsando' : scar.instability >= 60 ? 'volatil' : scar.instability >= 25 ? 'estable' : 'latente';
       state.expedition.turns += 1;
       state.expedition.extractionWindow = Math.max(0, state.expedition.extractionWindow - 1);
-      const huntTerms = huntAmmoKey ? ['armas de fuego', 'precisión', 'táctica', 'interfaz neuronal'] : ['pelea', 'precisión', 'táctica', 'mejoras físicas', 'interfaz neuronal'];
+      const huntTerms = huntRanged ? ['armas de fuego', 'precisión', 'táctica', 'interfaz neuronal'] : ['pelea', 'combate cuerpo a cuerpo', 'precisión', 'táctica', 'mejoras físicas', 'interfaz neuronal'];
       const actionTerms = action.mode === 'survey' ? ['cicatriz', 'dimensional', 'análisis de cicatrices', 'xenobiología', 'percepción aumentada', 'espionaje'] : action.mode === 'salvage' ? ['electrónica', 'tecnología', 'tecnología dimensional', 'intrusión informática', 'acceso a sistemas'] : huntTerms;
-      const roll = rollCheck(state, `scar-${action.mode}`, action.mode === 'hunt' ? 'reflejos' : 'ingenio', actionTerms, Math.max(10, 14 + scar.instability / 8));
+      const roll = rollCheck(state, `scar-${action.mode}`, action.mode === 'hunt' && !huntRanged ? 'fuerza' : action.mode === 'hunt' ? 'reflejos' : 'ingenio', actionTerms, Math.max(10, 14 + scar.instability / 8));
       state.player.stamina = Math.max(0, state.player.stamina - (action.mode === 'hunt' ? 2 : 1));
       let narrative = '';
       let missionEvidence = '';
@@ -664,11 +695,12 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         if (creature) {
           creature.discovered = true;
           state.knownCreatureIds = Array.from(new Set([...state.knownCreatureIds, creature.id]));
-          if (huntAmmoKey) state.player.inventory = consumeByKey(state.player.inventory, huntAmmoKey, 1);
+          if (huntRanged && huntAmmoKey) state.player.inventory = consumeByKey(state.player.inventory, huntAmmoKey, 1);
           if (roll.success) {
-            const damage = Math.max(2, Math.floor((state.player.attributes.fuerza + getSkill(state, actionTerms) + equippedStat(state, 'damage') + intBetween(rng, 1, 5)) * weaponAffinityMultiplier(huntWeapon, creature)));
+            const excludedRangedWeapon = !huntRanged && huntWeapon && weaponAmmoKey(huntWeapon) ? huntWeapon.id : undefined;
+            const damage = Math.max(2, Math.floor((state.player.attributes.fuerza + getSkill(state, actionTerms) + equippedStat(state, 'damage', excludedRangedWeapon) + intBetween(rng, 1, 5)) * weaponAffinityMultiplier(huntCombatWeapon, creature)));
             creature.health = Math.max(0, creature.health - damage);
-            const affinityNote = weaponAffinityMultiplier(huntWeapon, creature) > 1 ? ' La afinidad del equipo explota una debilidad conocida.' : weaponAffinityMultiplier(huntWeapon, creature) < 1 ? ' La criatura resiste la afinidad de tu equipo.' : '';
+            const affinityNote = weaponAffinityMultiplier(huntCombatWeapon, creature) > 1 ? ' La afinidad del equipo explota una debilidad conocida.' : weaponAffinityMultiplier(huntCombatWeapon, creature) < 1 ? ' La criatura resiste la afinidad de tu equipo.' : '';
             if (creature.health <= 0) {
               creature.population = Math.max(0, creature.population - 1);
               const trophy = generateItem(actionSeed(state, `scar-trophy:${creature.id}`), creature.foodChain === 'apex' ? 'reliquia' : 'material', scar.environment, state.player.level, scar.biomeId);
@@ -722,7 +754,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
           specific.push({ id: makeId(state, 'evt-scar-event'), tick: state.worldTick, title: 'Evento dimensional', description: `${scar.name}: ${anomalyEvent}.`, kind: 'cicatriz', locationId: state.currentLocationId });
         }
       }
-      const rollLabel = action.mode === 'survey' ? 'Análisis de Cicatrices' : action.mode === 'salvage' ? 'Tecnología / Intrusión' : 'Armas de fuego / Pelea';
+      const rollLabel = action.mode === 'survey' ? 'Análisis de Cicatrices' : action.mode === 'salvage' ? 'Tecnología / Intrusión' : huntRanged ? 'Combate a distancia' : 'Combate cuerpo a cuerpo';
       return advance(state, action.mode === 'survey' ? 'Lectura de campo' : action.mode === 'salvage' ? 'Recuperación' : 'Contacto hostil', narrative, withRoll(rollLabel, roll), kind, specific, `Inestabilidad ${scar.instability}% · ventana de extracción ${state.expedition.extractionWindow} movimientos.`);
     }
     case 'extract': {
@@ -777,27 +809,32 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       if (creature.bond?.ownerId === state.player.id) return fail(state, 'No atacas a una criatura vinculada. Libérala antes si quieres romper el vínculo.');
       const weapon = state.player.inventory.find((item) => item.id === state.player.equipped.arma);
       const ammoKey = weaponAmmoKey(weapon);
-      if (ammoKey && itemCount(state.player.inventory, ammoKey) < 1) return fail(state, `El arma ${weapon?.name ?? ''} está descargada. Compra o fabrica munición compatible antes de disparar.`);
-      if (ammoKey) state.player.inventory = consumeByKey(state.player.inventory, ammoKey, 1);
-      const rangedWeapon = Boolean(ammoKey);
-      const combatTerms = rangedWeapon ? ['armas de fuego', 'precisión', 'táctica', 'interfaz neuronal'] : ['pelea', 'precisión', 'táctica', 'mejoras físicas', 'interfaz neuronal'];
+      const requestedStyle = action.style ?? 'auto';
+      const hasAmmo = Boolean(ammoKey && itemCount(state.player.inventory, ammoKey) > 0);
+      if (requestedStyle === 'ranged' && !ammoKey) return fail(state, 'No llevas un arma de fuego equipada. Elige combate cuerpo a cuerpo o equipa un arma compatible.');
+      if (requestedStyle === 'ranged' && !hasAmmo) return fail(state, `El arma ${weapon?.name ?? ''} está descargada. Elige combate cuerpo a cuerpo o consigue munición compatible.`);
+      const rangedWeapon = requestedStyle === 'ranged' || (requestedStyle === 'auto' && Boolean(ammoKey && hasAmmo));
+      if (rangedWeapon && ammoKey) state.player.inventory = consumeByKey(state.player.inventory, ammoKey, 1);
+      const combatWeapon = rangedWeapon || (weapon && !ammoKey) ? weapon : undefined;
+      const excludedRangedWeapon = !rangedWeapon && ammoKey ? weapon?.id : undefined;
+      const combatTerms = rangedWeapon ? ['armas de fuego', 'precisión', 'táctica', 'interfaz neuronal'] : ['pelea', 'combate cuerpo a cuerpo', 'precisión', 'táctica', 'mejoras físicas', 'interfaz neuronal'];
       const weaponSkill = getSkill(state, combatTerms);
       const fatiguePenalty = state.player.stamina < 4 ? 3 : state.player.stamina < 10 ? 1 : 0;
-      const weaponPrecision = Math.max(0, Math.floor(equippedStat(state, 'precision')));
+      const weaponPrecision = Math.max(0, Math.floor(equippedStat(state, 'precision', excludedRangedWeapon)));
       const attackTarget = Math.max(1, 10 + creature.threat * 2 + fatiguePenalty - weaponPrecision);
-      const attack = rollCheck(state, `combat-${creature.id}`, 'reflejos', combatTerms, attackTarget);
+      const attack = rollCheck(state, `combat-${creature.id}-${rangedWeapon ? 'ranged' : 'melee'}`, rangedWeapon ? 'reflejos' : 'fuerza', combatTerms, attackTarget);
       let narrative = '';
       let consequence: string | undefined;
-      const equipmentDamage = equippedStat(state, 'damage');
-      const affinityMultiplier = weaponAffinityMultiplier(weapon, creature);
+      const equipmentDamage = equippedStat(state, 'damage', excludedRangedWeapon);
+      const affinityMultiplier = weaponAffinityMultiplier(combatWeapon, creature);
       const exploitsWeakness = affinityMultiplier > 1;
       const meetsResistance = affinityMultiplier < 1;
-      state.player.stamina = Math.max(0, state.player.stamina - 2);
+      state.player.stamina = Math.max(0, state.player.stamina - (rangedWeapon ? 2 : 3));
       if (attack.success) {
         const damage = Math.max(1, Math.floor((state.player.attributes.fuerza + weaponSkill + equipmentDamage + intBetween(rng, 2, 6)) * affinityMultiplier));
         creature.health = Math.max(0, creature.health - damage);
         const affinityNote = exploitsWeakness ? 'La afinidad del equipo explota una debilidad conocida.' : meetsResistance ? 'La criatura resiste la afinidad de tu equipo.' : '';
-        narrative = `Tu ataque abre la guardia de ${creature.name}; pierde ${damage} de integridad y queda con ${creature.health}. ${affinityNote}`.trim();
+        narrative = `${rangedWeapon ? 'Disparas' : 'Golpeas cuerpo a cuerpo'} a ${creature.name}; pierde ${damage} de integridad y queda con ${creature.health}. ${affinityNote}`.trim();
         if (creature.health <= 0) {
           creature.population = Math.max(0, creature.population - 1);
           const levels = awardCharacterExperience(state, 18 + creature.threat * 3);
@@ -822,8 +859,9 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         state.player.stamina = Math.max(0, state.player.stamina - response.staminaLoss);
         narrative = `${response.narrative} El objetivo conserva ${creature.health} de integridad.`;
       }
-      const rollLabel = weaponPrecision > 0 ? `Armas de fuego / Pelea · precisión del arma −${weaponPrecision} al umbral` : 'Armas de fuego / Pelea';
-      return advance(state, `Combate · ${creature.name}`, narrative, withRoll(rollLabel, attack), 'combate', [], consequence);
+      const combatLabel = rangedWeapon ? 'Combate a distancia' : 'Combate cuerpo a cuerpo';
+      const rollLabel = weaponPrecision > 0 ? `${combatLabel} · precisión del equipo −${weaponPrecision} al umbral` : combatLabel;
+      return advance(state, `${combatLabel} · ${creature.name}`, narrative, withRoll(rollLabel, attack), 'combate', [], consequence);
     }
     case 'bondCreature': {
       if (state.expedition) return fail(state, 'Los vínculos de fauna se gestionan fuera de una Cicatriz.');
@@ -964,20 +1002,145 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       return advance(state, `Venta · ${item.name}`, `Entregas ${quantity} unidad(es) por ${total} créditos. La oferta local del objeto aumenta.`, undefined, 'accion');
     }
     case 'craft': {
-      const recipes = {
-        field_patch: { title: 'Parche de campo', need: 'fibra', amount: 2, category: 'consumible' as const },
-        ammo_pack: { title: 'Munición reacondicionada', need: 'metal', amount: 2, category: 'material' as const },
-        weapon_mod: { title: 'Módulo de arma', need: 'circuito', amount: 2, category: 'dispositivo' as const },
-      };
-      const recipe = recipes[action.recipe];
-      if (itemCount(state.player.inventory, recipe.need) < recipe.amount) return fail(state, `Fabricación detenida: hacen falta ${recipe.amount} unidades de componente compatible (${recipe.need}).`);
-      state.player.inventory = consumeByKey(state.player.inventory, recipe.need, recipe.amount);
-      const crafted = generateItem(actionSeed(state, `craft:${action.recipe}`), recipe.category, env, state.player.level, location?.biomeId);
-      crafted.name = recipe.title;
-      crafted.subtype = action.recipe === 'ammo_pack' ? 'municion_recuperada' : action.recipe;
-      if (action.recipe === 'ammo_pack') crafted.quantity = 4;
-      state.player.inventory = addItem(state.player.inventory, crafted);
-      return advance(state, `Fabricación · ${recipe.title}`, `Consumes ${recipe.amount} componentes ${recipe.need} y ensamblas ${crafted.name}.`, undefined, 'accion');
+      const recipe = getRecipeById(action.recipeId);
+      if (!recipe) return fail(state, 'No existe ese plano de fabricación.');
+      if (!isRecipeUnlocked(recipe, state.unlockedRecipeIds)) return fail(state, `El plano «${recipe.name}» sigue bloqueado. Investiga su disciplina antes de fabricarlo.`);
+      const availability = getCraftingAvailability(recipe, state.player.inventory);
+      if (!availability.available) return fail(state, `Fabricación detenida: faltan ${availability.missing.map((entry) => `${entry.amount} ${entry.key}`).join(', ')}.`);
+      if (recipe.output.kind === 'building') {
+        const buildingType = recipe.output.type;
+        if (state.expedition) return fail(state, 'No se pueden desplegar estructuras permanentes dentro de una Cicatriz.');
+        if (!location) return fail(state, 'No se encuentra el sector donde construir.');
+        if (location.buildings.some((building) => building.type === buildingType)) return fail(state, `Este sector ya cuenta con un edificio de tipo «${buildingType}».`);
+      }
+
+      state.player.inventory = consumeCraftingMaterials(state.player.inventory, recipe.materials);
+      if (recipe.output.kind === 'item') {
+        const output = recipe.output;
+        const crafted = generateItem(actionSeed(state, `craft:${recipe.id}`), output.category, env, state.player.level, location?.biomeId);
+        crafted.name = output.name;
+        crafted.subtype = output.subtype;
+        crafted.description = output.description;
+        crafted.quantity = output.quantity ?? 1;
+        if (output.slot) crafted.slot = output.slot;
+        if (output.stats) crafted.stats = { ...crafted.stats, ...output.stats };
+        if (output.properties) crafted.properties = Array.from(new Set([...crafted.properties, ...output.properties]));
+        state.player.inventory = addItem(state.player.inventory, crafted);
+        awardSkillExperience(state, ['artesanía', 'ingeniería', 'mecánica', 'electrónica'], 4);
+        return advance(state, `Fabricación · ${recipe.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y produces ${crafted.quantity} ${crafted.name}.`, undefined, 'accion');
+      }
+
+      if (!location) return fail(state, 'No se encuentra el sector donde construir.');
+      const output = recipe.output;
+      const buildingSeed = actionSeed(state, `craft:${recipe.id}`);
+      const building = buildCraftedBuilding(buildingSeed, output);
+      location.buildings.push(building);
+      awardSkillExperience(state, ['arquitectura', 'ingeniería', 'mecánica'], 4);
+      return advance(state, `Construcción · ${building.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y construyes ${building.name} en ${location.name}. Servicios: ${building.services.join(', ')}.`, undefined, 'descubrimiento');
+    }
+    case 'research': {
+      if (action.method === 'information_theft' && state.expedition) return fail(state, 'La extracción de archivos requiere acceso a una red exterior; no puedes hacerlo dentro de una Cicatriz.');
+
+      let project = action.projectId ? state.researchProjects.find((candidate) => candidate.id === action.projectId) : undefined;
+      if (action.projectId && !project) return fail(state, 'El proyecto de investigación ya no está disponible.');
+      let blueprint = project ? getResearchBlueprintById(project.blueprintId) : undefined;
+      let targetId = project?.targetId;
+
+      if (!project) {
+        if (action.method === 'procedural') {
+          if (!action.domain) return fail(state, 'Elige una disciplina para iniciar el análisis procedural.');
+          blueprint = getResearchBlueprintForDomain(action.domain);
+        } else if (action.method === 'reverse_engineering') {
+          const item = state.player.inventory.find((candidate) => candidate.id === action.targetId);
+          if (!item) return fail(state, 'La ingeniería inversa requiere un objeto que esté en tu inventario.');
+          const domain = getResearchDomainForItem(item.category);
+          if (!domain) return fail(state, `No puedes inferir un plano útil a partir de materiales como «${item.name}».`);
+          blueprint = getResearchBlueprintForDomain(domain);
+          targetId = item.id;
+        } else {
+          const faction = state.factions.find((candidate) => candidate.id === action.targetId);
+          if (!faction) return fail(state, 'No hay una facción identificable para extraer información.');
+          blueprint = getResearchBlueprintForDomain(getResearchDomainForFaction(faction.kind));
+          targetId = faction.id;
+        }
+        if (!blueprint) return fail(state, 'No hay un campo de investigación compatible con esa fuente.');
+        if (isBlueprintCompleted(blueprint.id, state.unlockedRecipeIds)) return fail(state, `Ya conoces todos los planos de «${blueprint.title}».`);
+        if (state.researchProjects.some((candidate) => candidate.status === 'active' && candidate.blueprintId === blueprint?.id)) {
+          return fail(state, `Ya hay un proyecto activo de «${blueprint.title}». Continúalo desde Investigación.`);
+        }
+        const projectSeed = actionSeed(state, `research:${blueprint.id}:${action.method}:${targetId ?? state.currentLocationId}`);
+        const projectRng = createRng(projectSeed);
+        const locationLabel = location?.biomeName ?? location?.name ?? env;
+        const source = action.method === 'procedural'
+          ? pick(projectRng, blueprint.proceduralTopics)
+          : action.method === 'reverse_engineering'
+            ? `Ingeniería inversa de ${state.player.inventory.find((item) => item.id === targetId)?.name ?? 'un artefacto'}`
+            : `Archivo interceptado de ${state.factions.find((faction) => faction.id === targetId)?.name ?? 'una facción'}`;
+        const description = action.method === 'procedural'
+          ? `Protocolo generado a partir de ${source} y las condiciones de ${locationLabel}.`
+          : action.method === 'reverse_engineering'
+            ? `Descompones los principios de diseño de ${state.player.inventory.find((item) => item.id === targetId)?.name ?? 'el objeto'}.`
+            : 'La fuente confirma que existe un archivo técnico; el contenido aún requiere verificación.';
+        project = {
+          id: makeId(state, `research-${blueprint.id}`),
+          seed: projectSeed,
+          method: action.method,
+          domain: blueprint.domain,
+          blueprintId: blueprint.id,
+          title: `${source} · ${blueprint.title}`,
+          description,
+          ...(targetId ? { targetId } : {}),
+          progress: 0,
+          requiredProgress: blueprint.requiredProgress,
+          status: 'active',
+          createdAtTick: state.worldTick,
+        };
+        state.researchProjects.push(project);
+      }
+
+      if (!blueprint) return fail(state, 'El plano asociado a esta investigación ya no está catalogado.');
+      if (project.status === 'completed') return fail(state, 'Ese proyecto ya concluyó; sus planos están disponibles en Fabricación.');
+      const factionTarget = project.method === 'information_theft'
+        ? state.factions.find((faction) => faction.id === project.targetId)
+        : undefined;
+      if (project.method === 'information_theft' && !factionTarget) return fail(state, 'La facción de origen ya no está disponible para verificar la filtración.');
+
+      const terms = project.method === 'procedural'
+        ? ['investigación', 'ciencia', 'análisis', 'xenobiología', 'tecnología']
+        : project.method === 'reverse_engineering'
+          ? ['ingeniería', 'mecánica', 'electrónica', 'tecnología', 'artesanía']
+          : ['sigilo', 'espionaje', 'intrusión', 'hackeo', 'negociación'];
+      const attribute = project.method === 'information_theft' ? 'reflejos' : 'ingenio';
+      const roll = rollCheck(state, `research:${project.id}`, attribute, terms, 12 + blueprint.difficulty);
+      state.player.stamina = Math.max(0, state.player.stamina - 1);
+      if (roll.success) project.progress = Math.min(project.requiredProgress, project.progress + 1 + (roll.total - roll.target >= 8 ? 1 : 0));
+      const specificEvents: WorldEvent[] = [];
+      let narrative = roll.success
+        ? `La operación de ${getMethodName(project.method).toLowerCase()} confirma evidencia para «${project.title}» (${project.progress}/${project.requiredProgress}).`
+        : `La evidencia no alcanza para validar el paso de «${project.title}». El proyecto conserva su progreso (${project.progress}/${project.requiredProgress}).`;
+      if (!roll.success && factionTarget) {
+        state.player.factionStanding[factionTarget.id] = Math.max(-100, (state.player.factionStanding[factionTarget.id] ?? 0) - 2);
+        narrative += ` La filtración deja rastros y tu reputación con ${factionTarget.name} cae 2 puntos.`;
+      }
+      if (project.progress >= project.requiredProgress) {
+        const recipeIds = getBlueprintRecipeIds(project.blueprintId);
+        state.unlockedRecipeIds = Array.from(new Set([...state.unlockedRecipeIds, ...recipeIds]));
+        project.status = 'completed';
+        project.completedAtTick = state.worldTick;
+        const recipes = CRAFTING_RECIPES.filter((recipe) => recipeIds.includes(recipe.id)).map((recipe) => recipe.name);
+        narrative += ` Investigación completada: desbloqueas ${recipes.join(', ')}.`;
+        if (factionTarget) narrative += ` La filtración confirma: ${factionTarget.hiddenInfo}`;
+        specificEvents.push({
+          id: makeId(state, `evt-research-${project.id}`),
+          tick: state.worldTick,
+          title: `Planos desbloqueados · ${blueprint.title}`,
+          description: `${project.title}: ${recipes.join(', ')}.`,
+          kind: 'jugador',
+          locationId: state.currentLocationId,
+        });
+      }
+      const rollLabel = `${getMethodName(project.method)} · ${blueprint.title}`;
+      return advance(state, `Investigación · ${blueprint.title}`, narrative, withRoll(rollLabel, roll), 'descubrimiento', specificEvents);
     }
     case 'repair': {
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);

@@ -2,6 +2,8 @@ import type { PanelId } from './preferences';
 
 const panelCommands: Array<[RegExp, PanelId]> = [
   [/\b(inventario|carga|equipo)\b/, 'inventario'],
+  [/\b(fabricacion|fabricar|construccion|construir)\b/, 'fabricacion'],
+  [/\b(investigacion|investigar|ingenieria inversa|robar informacion)\b/, 'investigacion'],
   [/\b(mapa|cartografia|rutas)\b/, 'mapa'],
   [/\b(bestiario|fauna|criaturas)\b/, 'bestiario'],
   [/\b(facciones|alianzas|organizaciones)\b/, 'facciones'],
