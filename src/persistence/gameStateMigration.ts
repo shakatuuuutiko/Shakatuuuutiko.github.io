@@ -2,6 +2,8 @@ import { GAME_SCHEMA_VERSION, MAX_BEAST_POWERS, MAX_BONDED_CREATURES, type GameS
 import { hashSeed } from '../engine/random';
 import { getChunkId, LEGACY_CHUNK_ID, parseChunkId } from '../world/chunkCoordinates';
 import { getBiomeEnvironmentById } from '../generation/biome-index';
+import { CRAFTING_RECIPES } from '../engine/crafting';
+import { getBlueprintRecipeIds, getResearchBlueprintById, RESEARCH_METHODS } from '../engine/research';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -276,17 +278,30 @@ export function migrateGameState(value: unknown): GameState {
   if (!Array.isArray(state.knownCreatureIds)) state.knownCreatureIds = [];
   if (!Array.isArray(state.researchProjects)) throw new Error('La lista de investigaciones no es válida.');
   if (!Array.isArray(state.unlockedRecipeIds)) throw new Error('La lista de planos desbloqueados no es válida.');
-  const researchProjects = recordArray(state.researchProjects, 'researchProjects', [
-    'id', 'seed', 'method', 'domain', 'blueprintId', 'title', 'description',
-    'progress', 'requiredProgress', 'status', 'createdAtTick',
-  ]);
   stringArray(state.unlockedRecipeIds, 'unlockedRecipeIds');
+  const knownRecipeIds = new Set(CRAFTING_RECIPES.map((recipe) => recipe.id));
+  const unlockedRecipeIds = [...new Set(state.unlockedRecipeIds)];
+  for (const recipeId of unlockedRecipeIds) {
+    if (!knownRecipeIds.has(recipeId)) throw new Error(`El plano desbloqueado ${recipeId} no existe en el catálogo de fabricación.`);
+  }
+  state.unlockedRecipeIds = unlockedRecipeIds;
+  const unlockedRecipeSet = new Set(unlockedRecipeIds);
+  const researchProjects = recordArray(state.researchProjects, 'researchProjects', [
+    'id', 'seed', 'method', 'domain', 'blueprintId', 'title', 'description', 'status',
+  ]);
+  const projectIds = new Set<string>();
+  const validResearchMethods = new Set<string>(RESEARCH_METHODS.map((method) => method.id));
   for (const [index, project] of researchProjects.entries()) {
     const path = `researchProjects[${index}]`;
     for (const key of ['id', 'seed', 'blueprintId', 'title', 'description'] as const) stringField(project, key, path);
-    if (!['procedural', 'reverse_engineering', 'information_theft'].includes(String(project.method))) throw new Error(`${path}.method no es válido.`);
+    if (projectIds.has(project.id as string)) throw new Error(`${path}.id está duplicado.`);
+    projectIds.add(project.id as string);
+    if (!validResearchMethods.has(String(project.method))) throw new Error(`${path}.method no es válido.`);
     if (!['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina'].includes(String(project.domain))) throw new Error(`${path}.domain no es válido.`);
     if (!['active', 'completed'].includes(String(project.status))) throw new Error(`${path}.status no es válido.`);
+    const blueprint = getResearchBlueprintById(project.blueprintId as string);
+    if (!blueprint) throw new Error(`${path}.blueprintId no existe en el catálogo de investigación.`);
+    if (project.domain !== blueprint.domain) throw new Error(`${path}.domain no coincide con el plano ${blueprint.id}.`);
     numberField(project, 'progress', path);
     numberField(project, 'requiredProgress', path);
     numberField(project, 'createdAtTick', path);
@@ -295,7 +310,11 @@ export function migrateGameState(value: unknown): GameState {
     boundedNumberField(project, 'createdAtTick', path, 0, Number.MAX_SAFE_INTEGER);
     optionalStringField(project, 'targetId', path);
     if (project.completedAtTick !== undefined) boundedNumberField(project, 'completedAtTick', path, 0, Number.MAX_SAFE_INTEGER);
-    if (project.status === 'completed' && project.progress !== project.requiredProgress) throw new Error(`${path} figura completado sin alcanzar el progreso requerido.`);
+    if (project.status === 'completed') {
+      if (project.progress !== project.requiredProgress) throw new Error(`${path} figura completado sin alcanzar el progreso requerido.`);
+      const missingRecipes = getBlueprintRecipeIds(blueprint.id).filter((recipeId) => !unlockedRecipeSet.has(recipeId));
+      if (missingRecipes.length > 0) throw new Error(`${path} figura completado sin los planos desbloqueados: ${missingRecipes.join(', ')}.`);
+    }
   }
   if (!Array.isArray(state.loadedChunkIds)) {
     state.loadedChunkIds = [...new Set(locations.map((location) => String(location.chunkId ?? LEGACY_CHUNK_ID)))];
@@ -338,7 +357,7 @@ export function migrateGameState(value: unknown): GameState {
   const inventoryIds = new Set(inventoryItems.map((item) => item.id as string));
   const cyberwareIds = new Set(cyberwareItems.map((item) => item.id as string));
   const itemsById = new Map([...inventoryItems, ...cyberwareItems].map((item) => [item.id as string, item]));
-  const validSlots = new Set(['arma', 'torso', 'cabeza', 'implante']);
+  const validSlots = new Set(['arma', 'torso', 'cabeza', 'implante', 'herramienta']);
   for (const [slot, itemId] of Object.entries(equipped)) {
     if (!validSlots.has(slot)) throw new Error(`La ranura de equipo ${slot} no existe.`);
     const item = itemsById.get(itemId as string);

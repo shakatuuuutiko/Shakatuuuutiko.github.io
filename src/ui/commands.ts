@@ -14,7 +14,11 @@ const panelCommands: Array<[RegExp, PanelId]> = [
   [/\b(registro|bitacora|mundo)\b/, 'mundo'],
 ];
 
+const navigationCue = /\b(abrir|ir a|ir al|ve a|ver|mostrar|muestra|panel|pestana|seccion)\b/;
+const purePanelCommand = /^(el |la |los |las |al |a )?(inventario|carga|equipo|fabricacion|fabricar|construccion|construir|investigacion|investigar|ingenieria inversa|robar informacion|mapa|cartografia|rutas|bestiario|fauna|criaturas|facciones|alianzas|organizaciones|mercado|comercio|precios|misiones|contratos|cicatrices|portales|anomalias|progresion|habilidades|implantes|registro|bitacora|mundo)$/;
+
 export function parsePanelNavigation(text: string): PanelId | undefined {
   const command = text.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (!navigationCue.test(command) && !purePanelCommand.test(command)) return undefined;
   return panelCommands.find(([pattern]) => pattern.test(command))?.[1];
 }

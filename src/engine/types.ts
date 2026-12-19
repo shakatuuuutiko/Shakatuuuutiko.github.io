@@ -45,7 +45,7 @@ export interface Item {
   quantity: number;
   value: number;
   weight: number;
-  slot?: 'arma' | 'torso' | 'cabeza' | 'implante';
+  slot?: 'arma' | 'torso' | 'cabeza' | 'implante' | 'herramienta';
   stats: Record<string, number>;
   properties: string[];
   material: string;
@@ -70,7 +70,7 @@ export interface Character {
   inventory: Item[];
   installedCyberware: Item[];
   beastPowers: BeastPower[];
-  equipped: Partial<Record<'arma' | 'torso' | 'cabeza' | 'implante', string>>;
+  equipped: Partial<Record<'arma' | 'torso' | 'cabeza' | 'implante' | 'herramienta', string>>;
   cyberwareLoad: number;
   cyberwareLimit: number;
   factionStanding: Record<string, number>;

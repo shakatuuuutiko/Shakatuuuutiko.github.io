@@ -12,7 +12,7 @@ import {
   generateScar,
   generateSettlement,
 } from '../generation/generators';
-import { advanceWorld } from '../world/simulation';
+import { advanceProductionWorld } from './world';
 
 export const productionFieldActionPorts: FieldActionPorts = {
   generateCreature,
@@ -23,7 +23,7 @@ export const productionFieldActionPorts: FieldActionPorts = {
   generateNpc,
   generateScar,
   generateSettlement,
-  advanceWorld,
+  advanceWorld: advanceProductionWorld,
 };
 
 /** Application boundary: keeps the deterministic engine independent of field-action adapters. */

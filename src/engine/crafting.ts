@@ -54,21 +54,21 @@ export const CRAFTING_RECIPES: readonly CraftingRecipe[] = [
     name: 'Módulo de arma',
     description: 'Una pieza de ajuste universal que mejora el equipo durante una modificación.',
     materials: [{ key: 'circuito', amount: 2 }],
-    output: { kind: 'item', category: 'dispositivo', name: 'Módulo de arma', subtype: 'modulo_arma', description: 'Componente de precisión para modificaciones.', properties: ['modificación'] },
+    output: { kind: 'item', category: 'dispositivo', name: 'Módulo de arma', subtype: 'modulo_arma', description: 'Componente de precisión para modificaciones. Se consume al modificar equipo y añade +1 adicional a su atributo principal.', properties: ['modificación'] },
   },
   {
     id: 'field_toolkit',
     name: 'Kit de herramientas',
     description: 'Útiles reparables para mantenimiento básico y trabajo de campo.',
     materials: [{ key: 'metal', amount: 2 }, { key: 'circuito', amount: 1 }],
-    output: { kind: 'item', category: 'herramienta', name: 'Kit de herramientas', subtype: 'herramienta_mantenimiento', description: 'Herramientas modulares para reparar y desmontar equipo.', stats: { ingenio: 1 }, properties: ['mantenimiento', 'modular'] },
+    output: { kind: 'item', category: 'herramienta', name: 'Kit de herramientas', subtype: 'herramienta_mantenimiento', description: 'Herramientas modulares para reparar y desmontar equipo. Equipado en la ranura de herramienta: +15 a la reparación y +1 a las tiradas de ingenio.', slot: 'herramienta', stats: { ingenio: 1 }, properties: ['mantenimiento', 'modular'] },
   },
   {
     id: 'field_filter',
     name: 'Filtro portátil',
     description: 'Un filtro mecánico de una sola etapa para agua con sedimentos.',
     materials: [{ key: 'fibra', amount: 2 }, { key: 'metal', amount: 1 }],
-    output: { kind: 'item', category: 'herramienta', name: 'Filtro portátil', subtype: 'herramienta_filtrado', description: 'Reduce impurezas en agua de campo.', properties: ['filtrado de agua'] },
+    output: { kind: 'item', category: 'herramienta', name: 'Filtro portátil', subtype: 'herramienta_filtrado', description: 'Filtro mecánico de una etapa para agua con sedimentos. Equipado en la ranura de herramienta: reduce la radiación al descansar (-3) y en 1 el incremento al viajar por páramo o marisma.', slot: 'herramienta', properties: ['filtrado de agua'] },
   },
   {
     id: 'melee_knife',
@@ -100,7 +100,7 @@ export const CRAFTING_RECIPES: readonly CraftingRecipe[] = [
     description: 'Sensores portátiles para catalogar materiales y anomalías del entorno.',
     materials: [{ key: 'circuito', amount: 2 }, { key: 'metal', amount: 1 }],
     researchId: 'research-tools',
-    output: { kind: 'item', category: 'herramienta', name: 'Kit de prospección', subtype: 'herramienta_prospeccion', description: 'Instrumentos reutilizables para análisis de campo.', stats: { ingenio: 2 }, properties: ['análisis', 'prospección'] },
+    output: { kind: 'item', category: 'herramienta', name: 'Kit de prospección', subtype: 'herramienta_prospeccion', description: 'Instrumentos reutilizables para análisis de campo. Equipado en la ranura de herramienta: +2 a las tiradas de ingenio y +1 unidad al forrajear con éxito.', slot: 'herramienta', stats: { ingenio: 2 }, properties: ['análisis', 'prospección'] },
   },
   {
     id: 'analysis_implant',
@@ -116,7 +116,7 @@ export const CRAFTING_RECIPES: readonly CraftingRecipe[] = [
     description: 'Un módulo desplegable para descanso y almacenamiento seguro.',
     materials: [{ key: 'metal', amount: 4 }, { key: 'fibra', amount: 3 }, { key: 'circuito', amount: 1 }],
     researchId: 'research-architecture',
-    output: { kind: 'building', type: 'refugio', name: 'Refugio de campaña', description: 'Módulo desplegable para descanso y resguardo temporal.', services: ['descanso', 'almacenamiento'] },
+    output: { kind: 'building', type: 'refugio', name: 'Refugio de campaña', description: 'Módulo desplegable para descanso y resguardo temporal. En su sector, descansar recupera más integridad y energía.', services: ['descanso', 'almacenamiento'] },
   },
   {
     id: 'field_workshop',
@@ -124,7 +124,7 @@ export const CRAFTING_RECIPES: readonly CraftingRecipe[] = [
     description: 'Una mesa de montaje con herramientas y energía para reparaciones avanzadas.',
     materials: [{ key: 'metal', amount: 3 }, { key: 'circuito', amount: 3 }, { key: 'fibra', amount: 1 }],
     researchId: 'research-architecture',
-    output: { kind: 'building', type: 'taller', name: 'Taller modular', description: 'Puesto permanente para mantenimiento y fabricación avanzada.', services: ['fabricación', 'reparación'] },
+    output: { kind: 'building', type: 'taller', name: 'Taller modular', description: 'Puesto permanente para mantenimiento y fabricación avanzada. En su sector, reparar suma +15 y las piezas fabricadas empiezan con +10 de condición.', services: ['fabricación', 'reparación'] },
   },
   {
     id: 'field_medkit',

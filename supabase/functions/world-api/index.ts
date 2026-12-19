@@ -1,15 +1,13 @@
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { createCharacter, professions } from '../../../src/engine/character.ts';
-import type { GameAction } from '../../../src/engine/actions.ts';
 import type { Character, GameState, WorldChunkState } from '../../../src/engine/types.ts';
-import { CRAFTING_RECIPES } from '../../../src/engine/crafting.ts';
-import { RESEARCH_BLUEPRINTS, RESEARCH_METHODS } from '../../../src/engine/research.ts';
 import { performGameAction } from '../../../src/application/actions.ts';
 import { createInitialWorld } from '../../../src/generation/generators.ts';
 import { migrateGameState } from '../../../src/persistence/gameStateMigration.ts';
 import { advanceInactiveWorldChunk } from '../../../src/world/chunkState.ts';
 import { getChunkNeighborhoodIds, LEGACY_CHUNK_ID } from '../../../src/world/chunkCoordinates.ts';
 import { composeGameState, newCharacterState, splitGameState, type CharacterState, type WorldState } from '../shared/state.ts';
+import { ActionRequestError, parseAction } from '../shared/actionValidation.ts';
 
 type JsonRecord = Record<string, unknown>;
 const corsHeaders = {
@@ -35,59 +33,6 @@ function text(value: unknown, label: string, maxLength: number): string {
     throw new RequestError(`${label} no es válido.`, 400);
   }
   return value.trim();
-}
-
-function parseAction(value: unknown): GameAction {
-  if (!isRecord(value) || typeof value.type !== 'string') throw new RequestError('La acción no es válida.', 400);
-  const requiredText: Record<string, string[]> = {
-    travel: ['locationId'], enterScar: ['scarId'], exploreScar: ['mode'], attack: ['targetId'],
-    buy: ['itemKey'], sell: ['itemId'], craft: ['recipeId'], research: ['method'], repair: ['itemId'], modify: ['itemId'],
-    dismantle: ['itemId'], installCyberware: [], equip: ['itemId'], useItem: ['itemId'],
-    joinFaction: ['factionId'], foundOrganization: ['name'], interactNpc: ['npcId', 'approach'],
-    learnSkill: ['name'], train: ['skillId'], acceptMission: ['missionId'], completeMission: ['missionId'],
-    invalidCommand: ['text'], command: ['text'],
-    wait: [], scout: [], scan: [], extract: [], forage: [],
-  };
-  const required = requiredText[value.type];
-  if (!required) throw new RequestError('Ese tipo de acción no está permitido.', 400);
-  for (const key of required) {
-    if (typeof value[key] !== 'string' || (value[key] as string).length > 1000) {
-      throw new RequestError(`Falta un valor válido para ${key}.`, 400);
-    }
-  }
-  if (value.type === 'exploreScar' && !['survey', 'salvage', 'hunt'].includes(String(value.mode))) {
-    throw new RequestError('El modo de exploración no es válido.', 400);
-  }
-  if (value.type === 'exploreScar' && value.combatStyle !== undefined && !['auto', 'ranged', 'melee'].includes(String(value.combatStyle))) {
-    throw new RequestError('El estilo de combate no es válido.', 400);
-  }
-  if (value.type === 'attack' && value.style !== undefined && !['auto', 'ranged', 'melee'].includes(String(value.style))) {
-    throw new RequestError('El estilo de combate no es válido.', 400);
-  }
-  if (value.type === 'craft' && !CRAFTING_RECIPES.some((recipe) => recipe.id === value.recipeId)) {
-    throw new RequestError('La receta no es válida.', 400);
-  }
-  if (value.type === 'research') {
-    if (!RESEARCH_METHODS.some((method) => method.id === value.method)) throw new RequestError('El método de investigación no es válido.', 400);
-    for (const key of ['domain', 'targetId', 'projectId']) {
-      if (value[key] !== undefined && (typeof value[key] !== 'string' || (value[key] as string).length > 1000)) {
-        throw new RequestError(`El valor de ${key} no es válido.`, 400);
-      }
-    }
-    if (value.domain !== undefined && !RESEARCH_BLUEPRINTS.some((blueprint) => blueprint.domain === value.domain)) {
-      throw new RequestError('La disciplina de investigación no es válida.', 400);
-    }
-    if ((value.method === 'reverse_engineering' || value.method === 'information_theft') && typeof value.targetId !== 'string') {
-      throw new RequestError('Este método requiere un objeto o una facción como fuente.', 400);
-    }
-  }
-  if (value.type === 'interactNpc' && !['conversar', 'negociar', 'presionar'].includes(String(value.approach))) {
-    throw new RequestError('El enfoque de interacción no es válido.', 400);
-  }
-  if (value.quantity !== undefined && (typeof value.quantity !== 'number' || !Number.isInteger(value.quantity) || value.quantity < 1 || value.quantity > 1000)) {
-    throw new RequestError('La cantidad solicitada no es válida.', 400);
-  }
-  return value as GameAction;
 }
 
 function requireEnvironment(name: string): string {
@@ -463,9 +408,10 @@ Deno.serve(async (request) => {
     const data = await handleOperation(parsed, user.id, user.client);
     return Response.json({ data }, { headers: corsHeaders });
   } catch (error) {
-    const status = error instanceof RequestError ? error.status : 500;
+    const requestError = error instanceof RequestError || error instanceof ActionRequestError;
+    const status = requestError ? (error as RequestError | ActionRequestError).status : 500;
     if (status >= 500) console.error('world-api operation failed', error);
-    const message = error instanceof RequestError ? error.message : 'No se pudo completar la operación del mundo.';
+    const message = requestError ? (error as RequestError | ActionRequestError).message : 'No se pudo completar la operación del mundo.';
     return Response.json({ error: message }, { status, headers: corsHeaders });
   }
 });
