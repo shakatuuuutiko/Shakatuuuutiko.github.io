@@ -1,5 +1,5 @@
 import type { FactionKind, ItemCategory, ResearchDomain, ResearchMethod } from './types';
-import { CRAFTING_RECIPES } from './crafting';
+import { CRAFTING_RECIPES } from './crafting.ts';
 
 export interface ResearchBlueprint {
   id: string;
@@ -70,7 +70,7 @@ export const RESEARCH_BLUEPRINTS: readonly ResearchBlueprint[] = [
 
 export const RESEARCH_METHODS: ReadonlyArray<{ id: ResearchMethod; name: string; description: string }> = [
   { id: 'procedural', name: 'Análisis procedural', description: 'Formula hipótesis a partir del entorno, materiales y señales locales.' },
-  { id: 'reverse_engineering', name: 'Ingeniería inversa', description: 'Estudia un objeto propio para reconstruir su principio de diseño.' },
+  { id: 'reverse_engineering', name: 'Ingeniería inversa', description: 'Estudia y consume una unidad de un objeto propio para reconstruir su principio de diseño; requiere un banco de estudio exterior.' },
   { id: 'information_theft', name: 'Robo de información', description: 'Filtra archivos de una facción; una operación fallida puede dañar la reputación.' },
 ];
 

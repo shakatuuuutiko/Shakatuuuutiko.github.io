@@ -623,7 +623,7 @@ function InventoryPanel({ state, act }: { state: GameState; act: (action: GameAc
   const slots: Record<string, string | undefined> = player.equipped;
   return <div className="content-panel">
     <div className="section-intro"><div><div className="eyebrow">INVENTARIO // MASA ESTIMADA {items.reduce((sum, item) => sum + item.weight * item.quantity, 0).toFixed(1)} KG</div><h2>Carga recuperada</h2><p>{items.reduce((sum, item) => sum + item.quantity, 0)} unidades · {player.credits} créditos disponibles</p></div><Badge tone="amber">{items.length} referencias</Badge></div>
-    <div className="equipment-slots"><div className="slot-title">PLATAFORMA ACTIVA</div>{(['arma', 'torso', 'cabeza', 'implante'] as const).map((slot) => {
+    <div className="equipment-slots"><div className="slot-title">PLATAFORMA ACTIVA</div>{(['arma', 'torso', 'cabeza', 'implante', 'herramienta'] as const).map((slot) => {
       const id = slots[slot];
       const item = [...items, ...player.installedCyberware].find((entry) => entry.id === id);
       return <div className="equipment-slot" key={slot}><span>{slot}</span><b>{item?.name ?? 'Sin asignar'}</b><small title={item?.contextBiomeName}>{item ? `${item.condition}% · ${item.rarity.replace('_', ' ')} · ${item.contextBiomeName ?? item.material}` : 'Ranura libre'}</small></div>;
@@ -691,14 +691,14 @@ function ResearchPanel({ state, act }: { state: GameState; act: (action: GameAct
     return Boolean(blueprint && isAvailable(blueprint.id));
   });
   return <div className="content-panel">
-    <div className="section-intro"><div><h2>Investigación aplicada</h2><p>Avanza un proyecto por operación. El análisis genera hipótesis, el desmontaje estudia objetos propios y una filtración fallida puede deteriorar relaciones.</p></div><Badge tone="amber">{activeProjects.length} activos · {state.unlockedRecipeIds.length} planos</Badge></div>
+    <div className="section-intro"><div><h2>Investigación aplicada</h2><p>Avanza un proyecto por operación. El análisis procedural trabaja desde el entorno; la ingeniería inversa consume una unidad de un objeto propio y exige un banco de estudio exterior; una filtración fallida puede deteriorar relaciones.</p></div><Badge tone="amber">{activeProjects.length} activos · {state.unlockedRecipeIds.length} planos</Badge></div>
     {activeProjects.length > 0 && <section className="research-project-list" aria-label="Proyectos activos">
       {activeProjects.map((project) => {
         const progress = Math.min(project.progress, project.requiredProgress);
         const method = RESEARCH_METHODS.find((entry) => entry.id === project.method)?.name ?? 'Investigación';
         return <article className="research-project-row" key={project.id}>
           <div className="research-project-copy"><div className="item-title"><h3>{project.title}</h3><Badge tone="amber">{method}</Badge></div><p>{project.description}</p><div className="research-progress"><div><span>PROGRESO</span><b>{progress}/{project.requiredProgress}</b></div><div className="research-progress-track" role="progressbar" aria-label={`Progreso de ${project.title}`} aria-valuemin={0} aria-valuemax={project.requiredProgress} aria-valuenow={progress}><span style={{ transform: `scaleX(${percent(progress, project.requiredProgress) / 100})` }} /></div></div></div>
-          <ActionButton icon={ChevronRight} tone="primary" disabled={Boolean(state.expedition) && project.method === 'information_theft'} title={state.expedition && project.method === 'information_theft' ? 'La extracción de archivos requiere una red exterior.' : undefined} onClick={() => act({ type: 'research', method: project.method, projectId: project.id })}>Avanzar</ActionButton>
+          <ActionButton icon={ChevronRight} tone="primary" disabled={Boolean(state.expedition) && (project.method === 'information_theft' || project.method === 'reverse_engineering')} title={state.expedition && project.method === 'information_theft' ? 'La extracción de archivos requiere una red exterior.' : state.expedition && project.method === 'reverse_engineering' ? 'La ingeniería inversa requiere un banco de estudio exterior.' : undefined} onClick={() => act({ type: 'research', method: project.method, projectId: project.id })}>Avanzar</ActionButton>
         </article>;
       })}
     </section>}
@@ -717,7 +717,7 @@ function ResearchPanel({ state, act }: { state: GameState; act: (action: GameAct
       {reverseTargets.length > 0 ? <div className="research-source-list scroll-region">{reverseTargets.map((item) => {
         const domain = getResearchDomainForItem(item.category);
         const blueprint = domain ? getResearchBlueprintForDomain(domain) : undefined;
-        return <div className="research-source-row" key={item.id}><div><b>{item.name}</b><span>{item.category} · {item.rarity.replace('_', ' ')} · {blueprint?.title ?? 'Plano compatible'}</span></div><ActionButton icon={Eye} onClick={() => act({ type: 'research', method: 'reverse_engineering', targetId: item.id })}>Estudiar</ActionButton></div>;
+        return <div className="research-source-row" key={item.id}><div><b>{item.name}</b><span>{item.category} · {item.rarity.replace('_', ' ')} · {blueprint?.title ?? 'Plano compatible'}</span></div><ActionButton icon={Eye} disabled={Boolean(state.expedition)} title={state.expedition ? 'La ingeniería inversa requiere un banco de estudio exterior.' : undefined} onClick={() => act({ type: 'research', method: 'reverse_engineering', targetId: item.id })}>Estudiar</ActionButton></div>;
       })}</div> : <p className="quiet-empty">No tienes objetos compatibles para estudiar o ya completaste sus planos.</p>}
     </section>
     <section className="research-method-section">

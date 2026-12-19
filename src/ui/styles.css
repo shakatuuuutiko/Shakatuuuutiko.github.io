@@ -246,7 +246,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .empty-state span { max-width: 340px; font-size: 12px; line-height: 1.7; }
 
 /* Inventory */
-.equipment-slots { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; padding: 12px; margin-bottom: 13px; border: 1px solid var(--line); background: rgba(8,13,19,.52); }
+.equipment-slots { display: grid; grid-template-columns: repeat(5, 1fr); gap: 7px; padding: 12px; margin-bottom: 13px; border: 1px solid var(--line); background: rgba(8,13,19,.52); }
 .slot-title { grid-column: 1 / -1; color: var(--muted); font-size: 11px; letter-spacing: .12em; }
 .equipment-slot { display: grid; gap: 4px; min-width: 0; padding: 9px; border: 1px solid rgba(150,194,205,.1); background: rgba(255,255,255,.015); }
 .equipment-slot span { color: var(--teal); font-size: 11px; text-transform: uppercase; }

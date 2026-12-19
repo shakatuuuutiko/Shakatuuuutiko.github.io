@@ -3,6 +3,7 @@ import { performAction, resolveCommand } from '../src/engine/actions';
 import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from '../src/engine/creatureSupport';
 import type { FieldActionPorts } from '../src/engine/fieldActionPorts';
 import { performGameAction, productionFieldActionPorts } from '../src/application/actions';
+import { advanceProductionWorld, productionWorldSimulationPorts } from '../src/application/world';
 import { isScarAccessible } from '../src/engine/scars';
 import { createInitialWorld, generateCreature, generateCreatureVariant, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
 import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
@@ -12,6 +13,7 @@ import { ITEM_COMPONENT_CATALOG, MATERIAL_CATALOG } from '../src/generation/cata
 import { LOCATION_VARIANTS, MISSION_CONTRACTS, NPC_BEHAVIOR_CATALOG, NPC_ROLE_CATALOG, NPC_TRAIT_CATALOG, WORLD_EVENT_CATALOG } from '../src/generation/catalog-fragments/worldContent';
 import { ANOMALY_CATALOG, DIMENSIONAL_SCAR_TEMPLATES, FACTION_PROFILE_CATALOG } from '../src/generation/catalog-fragments/scarsAndFactions';
 import { advanceWorld, calculateScarDissipationChance, getMarketPrice, getPlayerMarketRelationship } from '../src/world/simulation';
+import type { MarketItemFactory, MarketItemRequest } from '../src/world/ports';
 import { advanceInactiveWorldChunk, createWorldChunkState } from '../src/world/chunkState';
 import { getAdjacentChunkCoordinates, getChunkId, getChunkNeighborhoodIds, LEGACY_CHUNK_ID } from '../src/world/chunkCoordinates';
 import { getElapsedGameHours, REAL_MILLISECONDS_PER_GAME_HOUR } from '../src/world/clock';
@@ -23,11 +25,15 @@ import { restoreLegacyPresentation } from '../src/ui/preferences';
 import { getCraftingMaterialCount } from '../src/engine/crafting';
 import { getResearchDomainForFaction, RESEARCH_BLUEPRINTS } from '../src/engine/research';
 import { splitGameState, composeGameState, newCharacterState } from '../supabase/functions/shared/state';
+import { ActionRequestError, parseAction } from '../supabase/functions/shared/actionValidation';
 import type { GameState } from '../src/engine/types';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`Smoke test failed: ${message}`);
 }
+
+const advanceTestWorld = (current: GameState, protectedScarIds?: ReadonlySet<string>) =>
+  advanceWorld(current, protectedScarIds, productionWorldSimulationPorts);
 
 function setCraftingMaterials(game: GameState, amounts: Record<string, number>): void {
   const location = game.locations.find((entry) => entry.id === game.currentLocationId);
@@ -154,7 +160,16 @@ const reverseResearchState = createInitialWorld('reverse-research-seed', createC
 maximizeResearchChecks(reverseResearchState);
 const reverseTarget = reverseResearchState.player.inventory.find((item) => item.category === 'arma');
 assert(reverseTarget, 'reverse engineering requires an ownable equipment target');
+const reverseTargetQuantity = reverseTarget.quantity;
 let reverseResearch = performAction(reverseResearchState, { type: 'research', method: 'reverse_engineering', targetId: reverseTarget.id }).state;
+const reverseTargetRemaining = reverseResearch.player.inventory.find((item) => item.id === reverseTarget.id);
+assert(
+  reverseTargetQuantity > 1 ? reverseTargetRemaining?.quantity === reverseTargetQuantity - 1 : !reverseTargetRemaining,
+  'reverse engineering must consume one unit of the studied item when the project starts',
+);
+if (!reverseTargetRemaining) {
+  assert(reverseResearch.player.equipped.arma !== reverseTarget.id, 'consuming the last unit of an equipped item must clear its equipment slot');
+}
 const reverseProjectId = reverseResearch.researchProjects.find((project) => project.blueprintId === 'research-armament')?.id;
 assert(reverseProjectId, 'reverse engineering must create a project tied to its source item');
 for (let index = 0; index < 5 && reverseResearch.researchProjects.some((project) => project.id === reverseProjectId && project.status === 'active'); index += 1) {
@@ -334,7 +349,7 @@ enslavedSupportFixture.creatures.find((creature) => creature.id === supportCreat
 const enslavedSupport = performAction(enslavedSupportFixture, { type: 'forage' });
 assert((enslavedSupport.roll?.total ?? 0) - (unpoweredCheck.roll?.total ?? 0) === 4 && getCreatureBondSupportBonus(enslavedSupportFixture.creatures.find((creature) => creature.id === supportCreature.id)!) === 2, 'a high-loyalty enslaved creature must give stronger but temporary assistance');
 let fadingSupportState = structuredClone(enslavedSupportFixture);
-for (let hour = 0; hour < 6; hour += 1) fadingSupportState = advanceWorld(fadingSupportState).state;
+for (let hour = 0; hour < 6; hour += 1) fadingSupportState = advanceTestWorld(fadingSupportState).state;
 const fadingSupportCreature = fadingSupportState.creatures.find((creature) => creature.id === supportCreature.id)!;
 assert(fadingSupportCreature.bond?.loyalty === 19 && getCreatureBondSupportBonus(fadingSupportCreature) === 1, 'neglected enslavement must weaken companion assistance as loyalty decays');
 const combinedSupportState = structuredClone(supportFixture);
@@ -355,7 +370,7 @@ const enslavedState = performAction(enslaveState, { type: 'bondCreature', target
 const enslavedCreature = enslavedState.creatures.find((creature) => creature.id === enslaveTarget.id)!;
 assert(enslavedCreature.bond?.kind === 'esclavizada' && enslavedCreature.bond.loyalty === 25, 'enslavement must create a distinct, low-loyalty bond');
 let rebellionState = enslavedState;
-for (let hour = 0; hour < 25; hour += 1) rebellionState = advanceWorld(rebellionState).state;
+for (let hour = 0; hour < 25; hour += 1) rebellionState = advanceTestWorld(rebellionState).state;
 assert(!rebellionState.creatures.find((creature) => creature.id === enslaveTarget.id)?.bond && rebellionState.events.some((event) => event.title === 'Criatura liberada'), 'enslaved creatures must eventually break free if loyalty is neglected');
 const lineageTrainingState = structuredClone(state);
 const lineageTarget = lineageTrainingState.creatures.find((creature) => creature.locationId === lineageTrainingState.currentLocationId)!;
@@ -445,7 +460,7 @@ const observedFieldPorts: FieldActionPorts = {
   generateLocation: (...args) => { fieldPortCalls.location += 1; return productionFieldActionPorts.generateLocation(...args); },
   generateScar: (...args) => { fieldPortCalls.scar += 1; return productionFieldActionPorts.generateScar(...args); },
   generateEncounter: (...args) => { fieldPortCalls.encounter += 1; return productionFieldActionPorts.generateEncounter(...args); },
-  advanceWorld: (nextState) => { fieldPortCalls.advance += 1; return advanceWorld(nextState); },
+  advanceWorld: (nextState) => { fieldPortCalls.advance += 1; return advanceProductionWorld(nextState); },
 };
 const reproducibleScoutA = performGameAction(structuredClone(state), { type: 'scout' });
 const reproducibleScoutB = performGameAction(structuredClone(state), { type: 'scout' });
@@ -464,6 +479,37 @@ const blockedScout = performGameAction(blockedFieldState, { type: 'scout' }, obs
 const blockedScan = performGameAction(blockedFieldState, { type: 'scan' }, observedFieldPorts);
 assert(blockedScout.state.tick === blockedFieldState.tick && blockedScan.state.tick === blockedFieldState.tick, 'blocked field actions must not consume a tick');
 assert(fieldPortCalls.location === 0 && fieldPortCalls.scar === 0 && fieldPortCalls.encounter === 0 && fieldPortCalls.advance === 0, 'blocked field actions must not call generation or world-advance ports');
+
+const makeInjectedMarketFactory = (requests: MarketItemRequest[]): MarketItemFactory => (request) => {
+  requests.push({ ...request });
+  const item = generateItem(request.seed, request.category, request.environment, request.level, request.biomeId);
+  item.id = `injected-${item.id}`;
+  item.properties = [...item.properties, 'factory-injected'];
+  return item;
+};
+let marketFactoryFixture: GameState | undefined;
+let marketFactoryResult: ReturnType<typeof advanceWorld> | undefined;
+let marketFactoryRequests: MarketItemRequest[] = [];
+for (let attempt = 0; attempt < 40 && !marketFactoryFixture; attempt += 1) {
+  const seed = `market-factory-${attempt}`;
+  const fixture = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
+  const requests: MarketItemRequest[] = [];
+  const advanced = advanceWorld(structuredClone(fixture), undefined, { generateMarketItem: makeInjectedMarketFactory(requests) });
+  if (requests.length > 0) {
+    marketFactoryFixture = fixture;
+    marketFactoryResult = advanced;
+    marketFactoryRequests = requests;
+  }
+}
+assert(marketFactoryFixture && marketFactoryResult && marketFactoryRequests.length > 0, 'the market simulation fixture must exercise the injected merchandise factory');
+assert(marketFactoryResult.state.npcs.some((npc) => npc.inventory.some((item) => item.id.startsWith('injected-') && item.properties.includes('factory-injected'))), 'NPC purchases must keep merchandise supplied by the injected factory');
+const replayRequests: MarketItemRequest[] = [];
+const marketFactoryReplay = advanceWorld(structuredClone(marketFactoryFixture), undefined, { generateMarketItem: makeInjectedMarketFactory(replayRequests) });
+assert(JSON.stringify(replayRequests) === JSON.stringify(marketFactoryRequests), 'the same seed and tick must request the same merchandise from the injected factory');
+assert(JSON.stringify(marketFactoryReplay.state) === JSON.stringify(marketFactoryResult.state) && JSON.stringify(marketFactoryReplay.events) === JSON.stringify(marketFactoryResult.events), 'an injected merchandise factory must preserve deterministic world advancement');
+const productionAdvanceA = advanceProductionWorld(structuredClone(state));
+const productionAdvanceB = advanceProductionWorld(structuredClone(state));
+assert(JSON.stringify(productionAdvanceA.state) === JSON.stringify(productionAdvanceB.state), 'the production world adapter must remain reproducible with the generated merchandise factory');
 
 const sourceLocation = structuredClone(state.locations[0]!);
 const destinationLocation = structuredClone(state.locations[1]!);
@@ -488,7 +534,7 @@ for (let attempt = 0; attempt < 100 && !migrationConserved; attempt += 1) {
   migrationFixture.scars = [];
   migrationFixture.creatures = [structuredClone(migrationGroup), structuredClone(mergeGroup)];
   const beforePopulation = migrationFixture.creatures.reduce((sum, creature) => sum + creature.population, 0);
-  const advanced = advanceWorld(migrationFixture).state;
+  const advanced = advanceTestWorld(migrationFixture).state;
   const afterPopulation = advanced.creatures.reduce((sum, creature) => sum + creature.population, 0);
   migrationConserved = advanced.creatures.length === 1 && afterPopulation === beforePopulation;
 }
@@ -527,7 +573,7 @@ economySettlement.consumption = ['agua'];
 economySettlement.resources.agua = 100;
 economyState.npcs = [];
 economyState.factions = [];
-const flowedEconomy = advanceWorld(economyState).state.settlements.find((settlement) => settlement.locationId === local.id);
+const flowedEconomy = advanceTestWorld(economyState).state.settlements.find((settlement) => settlement.locationId === local.id);
 assert((flowedEconomy?.market.find((entry) => entry.itemKey === 'filtro_resp')?.stock ?? 0) > 0, 'filter production must replenish the matching filter listing');
 assert((flowedEconomy?.market.find((entry) => entry.itemKey === 'agua_filtrada')?.stock ?? 20) < 20, 'water consumption must deplete the matching water listing');
 assert(
@@ -627,13 +673,13 @@ assert(calculateScarDissipationChance(100, 10000) === 0.22, 'dissipation risk mu
 let dissipationClock = makeScarClock('scar-dissipation-seed');
 let repeatedDissipationClock = makeScarClock('scar-dissipation-seed');
 const dissipationScarId = dissipationClock.scars[0]!.id;
-dissipationClock = advanceWorld(dissipationClock).state;
-repeatedDissipationClock = advanceWorld(repeatedDissipationClock).state;
+dissipationClock = advanceTestWorld(dissipationClock).state;
+repeatedDissipationClock = advanceTestWorld(repeatedDissipationClock).state;
 assert(dissipationClock.scars[0]?.state !== 'disipada', 'a newly generated Scar must receive a short grace period before autonomous dissipation can begin');
 let dissipationSteps = 0;
 while (dissipationClock.scars[0]?.state !== 'disipada' && dissipationSteps < 500) {
-  dissipationClock = advanceWorld(dissipationClock).state;
-  repeatedDissipationClock = advanceWorld(repeatedDissipationClock).state;
+  dissipationClock = advanceTestWorld(dissipationClock).state;
+  repeatedDissipationClock = advanceTestWorld(repeatedDissipationClock).state;
   dissipationSteps += 1;
 }
 const dissipationEvent = dissipationClock.events.find((event) => event.title === 'Disipación de Cicatriz');
@@ -649,12 +695,12 @@ assert(blockedDissipatedCommand.type === 'invalidCommand', 'text commands must n
 let protectedClock = makeScarClock('scar-expedition-protection-seed');
 const protectedScar = protectedClock.scars[0]!;
 protectedClock.expedition = { scarId: protectedScar.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
-for (let step = 0; step < 100; step += 1) protectedClock = advanceWorld(protectedClock).state;
+for (let step = 0; step < 100; step += 1) protectedClock = advanceTestWorld(protectedClock).state;
 assert(isScarAccessible(protectedClock.scars[0]!), 'the active expedition portal must be protected from passive dissipation while the player is inside');
 protectedClock.expedition = undefined;
 let resumedDissipationSteps = 0;
 while (protectedClock.scars[0]?.state !== 'disipada' && resumedDissipationSteps < 500) {
-  protectedClock = advanceWorld(protectedClock).state;
+  protectedClock = advanceTestWorld(protectedClock).state;
   resumedDissipationSteps += 1;
 }
 assert(protectedClock.scars[0]?.state === 'disipada', 'passive dissipation must resume after the active expedition ends');
@@ -665,7 +711,7 @@ terminalSealedScar.collapsed = true;
 terminalSealedScar.instability = 100;
 const archivedScar = { ...terminalSealedScar, id: `${terminalSealedScar.id}-archived`, state: 'disipada' as const, collapsed: false, dissipatedAtTick: 0 };
 terminalClock.scars = [terminalSealedScar, archivedScar];
-for (let step = 0; step < 100; step += 1) terminalClock = advanceWorld(terminalClock).state;
+for (let step = 0; step < 100; step += 1) terminalClock = advanceTestWorld(terminalClock).state;
 assert(terminalClock.scars[0]?.state === 'sellada' && terminalClock.scars[0]?.collapsed && terminalClock.scars[1]?.state === 'disipada' && terminalClock.scars[1]?.dissipatedAtTick === 0, 'sealed and dissipated terminal Scar states must not be reconsidered by later world ticks');
 const preDissipationSave = structuredClone(state);
 preDissipationSave.schemaVersion = 2;
@@ -1028,4 +1074,304 @@ assert(migrateGameState(fatalAttack.state).player.health === 0, 'a terminal char
 const afterDeath = performAction(fatalAttack.state, { type: 'wait' });
 assert(afterDeath.state.tick === fatalAttack.state.tick && afterDeath.state.player.health === 0, 'a dead character must not take further world turns or recover');
 
-console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing.');
+assert(parsePanelNavigation('fabricar kit de herramientas') === undefined && parsePanelNavigation('investigar armamento') === undefined, 'crafting and research commands with arguments must pass through to the mechanical resolver instead of switching panels');
+assert(parsePanelNavigation('fabricar') === 'fabricacion' && parsePanelNavigation('abrir investigación') === 'investigacion', 'bare panel commands and explicit navigation cues must keep working');
+const kitCommand = resolveCommand(state, 'fabricar kit de herramientas');
+assert(kitCommand.type === 'craft' && kitCommand.recipeId === 'field_toolkit', 'crafting commands must resolve tool recipes by name and id syntax');
+const armorCommand = resolveCommand(state, 'fabricar armadura');
+assert(armorCommand.type === 'craft' && armorCommand.recipeId === 'reinforced_armor', 'crafting armor must resolve the armor recipe instead of a weapon module');
+const weaponCommand = resolveCommand(state, 'fabricar arma');
+assert(weaponCommand.type === 'craft' && weaponCommand.recipeId === 'weapon_mod', 'referencing a weapon in crafting must resolve the weapon module recipe');
+const knifeCommand = resolveCommand(state, 'fabricar cuchillo');
+assert(knifeCommand.type === 'craft' && knifeCommand.recipeId === 'melee_knife', 'short weapon synonyms must resolve their catalogue recipe');
+const researchCommand = resolveCommand(state, 'investigar armamento');
+assert(researchCommand.type === 'research' && researchCommand.method === 'procedural' && researchCommand.domain === 'armamento', 'research commands must reach the engine with method and domain');
+
+const parsedProjectAction = parseAction({ type: 'research', method: 'reverse_engineering', projectId: 'project-1' });
+assert(parsedProjectAction.type === 'research', 'action validation must accept continuing an existing reverse-engineering project without a target');
+function assertActionRejected(value: unknown, label: string): void {
+  let rejected = false;
+  try {
+    parseAction(value);
+  } catch (error) {
+    rejected = error instanceof ActionRequestError && error.status === 400;
+  }
+  assert(rejected, `action validation must reject ${label}`);
+}
+assertActionRejected({ type: 'research', method: 'reverse_engineering' }, 'reverse engineering without a source item or project');
+assertActionRejected({ type: 'research', method: 'information_theft' }, 'information theft without a faction target or project');
+assertActionRejected({ type: 'research', method: 'telepatia', domain: 'herramientas' }, 'unknown research methods');
+assertActionRejected({ type: 'research', method: 'procedural', domain: 'alquimia' }, 'unknown research domains');
+assertActionRejected({ type: 'craft', recipeId: 'not_a_recipe' }, 'unknown crafting recipes');
+assertActionRejected({ type: 'teleport' }, 'unknown action types');
+assertActionRejected({ type: 'exploreScar', mode: 'loot' }, 'invalid Scar exploration modes');
+assertActionRejected({ type: 'buy', itemKey: 'x', quantity: 0 }, 'non-positive quantities');
+assert(parseAction({ type: 'craft', recipeId: 'field_toolkit' }).type === 'craft', 'valid catalogue crafting actions must pass validation');
+
+const toolBase = createInitialWorld('field-tools-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'field-tools-seed'));
+setCraftingMaterials(toolBase, { metal: 8, circuito: 4, fibra: 4 });
+toolBase.unlockedRecipeIds = ['survey_kit'];
+const toolkitCraftOutcome = performAction(toolBase, { type: 'craft', recipeId: 'field_toolkit' });
+const filterCraftOutcome = performAction(toolkitCraftOutcome.state, { type: 'craft', recipeId: 'field_filter' });
+const surveyCraftOutcome = performAction(filterCraftOutcome.state, { type: 'craft', recipeId: 'survey_kit' });
+const toolState = surveyCraftOutcome.state;
+const toolkitItem = toolState.player.inventory.find((item) => item.subtype === 'herramienta_mantenimiento');
+const filterItem = toolState.player.inventory.find((item) => item.subtype === 'herramienta_filtrado');
+const surveyItem = toolState.player.inventory.find((item) => item.subtype === 'herramienta_prospeccion');
+assert(toolkitItem && filterItem && surveyItem, 'crafted field tools must appear in inventory');
+assert(toolkitItem.slot === 'herramienta' && filterItem.slot === 'herramienta' && surveyItem.slot === 'herramienta', 'field tools must occupy the tool slot');
+for (const item of [toolkitItem, filterItem, surveyItem]) item.condition = 100;
+const equipOutcome = performAction(toolState, { type: 'equip', itemId: toolkitItem.id });
+assert(equipOutcome.state.player.equipped.herramienta === toolkitItem.id, 'field tools must equip in the tool slot');
+
+toolState.player.attributes.ingenio = 10;
+for (const skill of toolState.player.skills) skill.rank = 20;
+const forkWithTool = (itemId: string) => {
+  const clone = structuredClone(toolState);
+  clone.player.equipped.herramienta = itemId;
+  return clone;
+};
+const foragePlain = performAction(structuredClone(toolState), { type: 'forage' });
+const forageWithSurvey = performAction(forkWithTool(surveyItem.id), { type: 'forage' });
+const forageWithToolkit = performAction(forkWithTool(toolkitItem.id), { type: 'forage' });
+const plainForageQty = foragePlain.state.player.inventory.reduce((sum, item) => sum + item.quantity, 0) - toolState.player.inventory.reduce((sum, item) => sum + item.quantity, 0);
+const surveyForageQty = forageWithSurvey.state.player.inventory.reduce((sum, item) => sum + item.quantity, 0) - toolState.player.inventory.reduce((sum, item) => sum + item.quantity, 0);
+const toolkitForageQty = forageWithToolkit.state.player.inventory.reduce((sum, item) => sum + item.quantity, 0) - toolState.player.inventory.reduce((sum, item) => sum + item.quantity, 0);
+assert(forageWithToolkit.roll?.label.includes('herramienta +1') && forageWithToolkit.narrative.includes('Modificadores: herramienta +1'), 'equipped toolkit must add its ingenuity bonus to rolls and the narrative modifier note');
+assert(forageWithSurvey.roll?.label.includes('herramienta +2'), 'equipped survey kit must add two points to ingenuity rolls');
+assert(surveyForageQty === plainForageQty + 1 && toolkitForageQty === plainForageQty, 'survey kit must add exactly one extra forage unit while other tools do not');
+
+const repairBase = structuredClone(toolState);
+const repairLocation = repairBase.locations.find((entry) => entry.id === repairBase.currentLocationId);
+if (repairLocation) repairLocation.buildings = [];
+setCraftingMaterials(repairBase, { metal: 2 });
+const repairTarget = repairBase.player.inventory.find((item) => item.id === surveyItem.id);
+assert(repairTarget, 'repair fixture must retain the survey kit item');
+repairTarget.condition = 20;
+const repairWithKitState = structuredClone(repairBase);
+repairWithKitState.player.equipped.herramienta = toolkitItem.id;
+const repairWithout = performAction(repairBase, { type: 'repair', itemId: repairTarget.id });
+const repairWith = performAction(repairWithKitState, { type: 'repair', itemId: repairTarget.id });
+assert(repairWithout.state.player.inventory.find((item) => item.id === repairTarget.id)?.condition === 55, 'baseline repair must restore 35 condition without a toolkit');
+assert(repairWith.state.player.inventory.find((item) => item.id === repairTarget.id)?.condition === 70 && repairWith.narrative.includes('kit de herramientas +15'), 'equipped maintenance toolkit must add +15 to repair without consuming extra materials');
+
+const waitFilterBase = structuredClone(toolState);
+waitFilterBase.player.health = 10;
+waitFilterBase.player.stamina = 5;
+waitFilterBase.player.radiation = 50;
+const waitWithoutFilter = performAction(structuredClone(waitFilterBase), { type: 'wait' });
+const waitFilterState = structuredClone(waitFilterBase);
+waitFilterState.player.equipped.herramienta = filterItem.id;
+const waitWithFilter = performAction(waitFilterState, { type: 'wait' });
+assert(waitWithoutFilter.state.player.radiation === 50 && waitWithFilter.state.player.radiation === 47, 'field filter must reduce radiation by 3 when resting');
+
+const travelBase = structuredClone(toolState);
+travelBase.player.radiation = 0;
+const filterTravelOrigin = travelBase.locations.find((entry) => entry.id === travelBase.currentLocationId);
+const filterTravelDestination = travelBase.locations.find((entry) => entry.id !== travelBase.currentLocationId);
+assert(filterTravelOrigin && filterTravelDestination, 'travel fixture needs two locations');
+filterTravelDestination.environment = 'paramo';
+filterTravelDestination.danger = 10;
+if (!filterTravelOrigin.connections.includes(filterTravelDestination.id)) filterTravelOrigin.connections.push(filterTravelDestination.id);
+const travelWithoutFilter = performAction(structuredClone(travelBase), { type: 'travel', locationId: filterTravelDestination.id });
+const travelFilterState = structuredClone(travelBase);
+travelFilterState.player.equipped.herramienta = filterItem.id;
+const travelWithFilter = performAction(travelFilterState, { type: 'travel', locationId: filterTravelDestination.id });
+assert(travelWithoutFilter.state.currentLocationId === filterTravelDestination.id && travelWithFilter.state.currentLocationId === filterTravelDestination.id, 'travel fixture must reach its connected waste destination');
+assert(travelWithoutFilter.state.player.radiation > 0 && travelWithFilter.state.player.radiation === Math.max(0, travelWithoutFilter.state.player.radiation - 1), 'field filter must reduce travel contamination by one in the waste');
+
+function addServiceBuilding(game: GameState, services: string[], type: string): void {
+  const locationEntry = game.locations.find((entry) => entry.id === game.currentLocationId);
+  if (!locationEntry) throw new Error('Service fixture requires a current location.');
+  locationEntry.buildings.push({
+    id: `building-test-${type}`,
+    seed: `seed-test-${type}`,
+    name: `Instalación de prueba ${type}`,
+    type,
+    description: 'Fixture de servicios de edificio.',
+    condition: 100,
+    era: 'reconstruccion',
+    services,
+  });
+}
+
+const shelterState = createInitialWorld('building-services-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'building-services-seed'));
+const shelterLocation = shelterState.locations.find((entry) => entry.id === shelterState.currentLocationId);
+assert(shelterLocation, 'shelter fixture needs its current location');
+shelterLocation.buildings = [];
+addServiceBuilding(shelterState, ['descanso', 'almacenamiento'], 'refugio');
+shelterState.player.health = 1;
+shelterState.player.stamina = 0;
+const shelterWait = performAction(shelterState, { type: 'wait' });
+const expectedShelterHealth = Math.min(shelterState.player.maxHealth, 1 + (shelterLocation.settlementId ? 4 : 2) + 4);
+const expectedShelterStamina = Math.min(shelterState.player.maxStamina, 6 + 2 + 2);
+assert(shelterWait.state.player.health === expectedShelterHealth && shelterWait.state.player.stamina === expectedShelterStamina, 'rest and storage services must raise waiting recovery by the documented amounts');
+assert(shelterWait.narrative.includes('refugio acelera') && shelterWait.narrative.includes('almacenamiento seguro'), 'waiting must report the building services that applied');
+
+const workshopBase = createInitialWorld('workshop-service-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'workshop-service-seed'));
+const workshopLocation = workshopBase.locations.find((entry) => entry.id === workshopBase.currentLocationId);
+if (workshopLocation) workshopLocation.buildings = [];
+setCraftingMaterials(workshopBase, { metal: 10, circuito: 4, fibra: 6 });
+const workshopWithout = performAction(structuredClone(workshopBase), { type: 'craft', recipeId: 'field_toolkit' });
+const workshopState = structuredClone(workshopBase);
+addServiceBuilding(workshopState, ['fabricación', 'reparación'], 'taller');
+const workshopWith = performAction(workshopState, { type: 'craft', recipeId: 'field_toolkit' });
+const kitWithoutWorkshop = workshopWithout.state.player.inventory.find((item) => item.subtype === 'herramienta_mantenimiento');
+const kitWithWorkshop = workshopWith.state.player.inventory.find((item) => item.subtype === 'herramienta_mantenimiento');
+assert(kitWithoutWorkshop && kitWithWorkshop, 'workshop crafting fixture must produce the toolkit');
+assert(kitWithWorkshop.condition === Math.min(100, kitWithoutWorkshop.condition + 10) && workshopWith.narrative.includes('+10 de condición inicial'), 'workshop fabrication service must add 10 initial condition to crafted items');
+const workshopRepairState = structuredClone(workshopWith.state);
+workshopRepairState.player.equipped = {};
+const workshopRepairTarget = workshopRepairState.player.inventory.find((item) => item.id === kitWithWorkshop.id);
+assert(workshopRepairTarget, 'workshop repair fixture must retain the crafted item');
+workshopRepairTarget.condition = 10;
+const workshopRepair = performAction(workshopRepairState, { type: 'repair', itemId: workshopRepairTarget.id });
+assert(workshopRepair.state.player.inventory.find((item) => item.id === workshopRepairTarget.id)?.condition === 60 && workshopRepair.narrative.includes('taller de reparación +15'), 'workshop repair service must add +15 to repair');
+
+const modifyBase = createInitialWorld('field-modify-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'field-modify-seed'));
+setCraftingMaterials(modifyBase, { metal: 6, circuito: 6, fibra: 2 });
+modifyBase.unlockedRecipeIds = ['melee_knife'];
+const knifeCraft = performAction(modifyBase, { type: 'craft', recipeId: 'melee_knife' });
+const modifyFixture = performAction(knifeCraft.state, { type: 'craft', recipeId: 'weapon_mod' });
+const modifyKnifeBase = modifyFixture.state.player.inventory.find((item) => item.subtype === 'cuchillo_cuerpo_a_cuerpo');
+const modifyModule = modifyFixture.state.player.inventory.find((item) => item.subtype === 'modulo_arma');
+assert(modifyKnifeBase && modifyModule, 'modify fixture must craft the target weapon and a weapon module');
+const modifyWithModuleState = structuredClone(modifyFixture.state);
+const modifyWithModule = performAction(modifyWithModuleState, { type: 'modify', itemId: modifyKnifeBase.id });
+const moduleKnife = modifyWithModule.state.player.inventory.find((item) => item.id === modifyKnifeBase.id);
+assert(moduleKnife, 'modified weapon must remain in inventory');
+assert(moduleKnife.stats.daño === (modifyKnifeBase.stats.daño ?? 0) + 2 && moduleKnife.condition === Math.max(1, modifyKnifeBase.condition - 8) && moduleKnife.properties.includes('modificación de campo'), 'weapon module modification must add +2 damage, cost 8 condition and tag the item');
+assert(!modifyWithModule.state.player.inventory.some((item) => item.subtype === 'modulo_arma') && modifyWithModule.narrative.includes('Consumes un módulo de arma'), 'modifying with a weapon module must consume the module');
+const modifyCircuitState = structuredClone(modifyFixture.state);
+modifyCircuitState.player.inventory = modifyCircuitState.player.inventory.filter((item) => item.subtype !== 'modulo_arma');
+const circuitCountBefore = modifyCircuitState.player.inventory.filter((item) => item.subtype === 'circuito' || item.name === 'circuito').reduce((sum, item) => sum + item.quantity, 0);
+const modifyWithCircuit = performAction(modifyCircuitState, { type: 'modify', itemId: modifyKnifeBase.id });
+const circuitKnife = modifyWithCircuit.state.player.inventory.find((item) => item.id === modifyKnifeBase.id);
+const circuitCountAfter = modifyWithCircuit.state.player.inventory.filter((item) => item.subtype === 'circuito' || item.name === 'circuito').reduce((sum, item) => sum + item.quantity, 0);
+assert(circuitKnife?.stats.daño === (modifyKnifeBase.stats.daño ?? 0) + 1 && circuitCountAfter === circuitCountBefore - 1, 'modifying without a module must fall back to one circuit for a +1 improvement');
+
+const blockedReverseState = createInitialWorld('expedition-reverse-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'expedition-reverse-seed'));
+maximizeResearchChecks(blockedReverseState);
+const blockedReverseTarget = blockedReverseState.player.inventory.find((item) => item.category === 'arma');
+const blockedReverseScar = blockedReverseState.scars[0];
+assert(blockedReverseTarget && blockedReverseScar, 'expedition reverse-engineering fixture needs a weapon and a Scar');
+blockedReverseState.expedition = { scarId: blockedReverseScar.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
+const blockedReverseStart = performAction(blockedReverseState, { type: 'research', method: 'reverse_engineering', targetId: blockedReverseTarget.id });
+assert(blockedReverseStart.state.tick === blockedReverseState.tick && blockedReverseStart.narrative.includes('banco de estudio exterior'), 'reverse engineering must be blocked when starting inside an expedition');
+assert(blockedReverseStart.state.player.inventory.find((item) => item.id === blockedReverseTarget.id)?.quantity === blockedReverseTarget.quantity, 'blocked reverse engineering must not consume its source item');
+
+const reverseActiveState = createInitialWorld('active-reverse-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'active-reverse-seed'));
+maximizeResearchChecks(reverseActiveState);
+const activeReverseTarget = reverseActiveState.player.inventory.find((item) => item.category === 'arma');
+assert(activeReverseTarget, 'active reverse-engineering fixture needs a weapon');
+const reverseStarted = performAction(reverseActiveState, { type: 'research', method: 'reverse_engineering', targetId: activeReverseTarget.id });
+const activeReverseProject = reverseStarted.state.researchProjects[0];
+assert(activeReverseProject, 'active reverse-engineering fixture must create a project');
+const reverseActiveExpedition = structuredClone(reverseStarted.state);
+const reverseActiveScar = reverseActiveExpedition.scars[0];
+assert(reverseActiveScar, 'active reverse-engineering fixture needs a Scar');
+reverseActiveExpedition.expedition = { scarId: reverseActiveScar.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
+const blockedReverseContinue = performAction(reverseActiveExpedition, { type: 'research', method: 'procedural', projectId: activeReverseProject.id });
+assert(blockedReverseContinue.state.tick === reverseActiveExpedition.tick && blockedReverseContinue.narrative.includes('banco de estudio exterior'), 'continuing a reverse-engineering project must stay blocked inside an expedition even if the requested method differs');
+
+const blockedTheftState = createInitialWorld('expedition-theft-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'expedition-theft-seed'));
+const blockedTheftFaction = blockedTheftState.factions[0];
+const blockedTheftScar = blockedTheftState.scars[0];
+assert(blockedTheftFaction && blockedTheftScar, 'expedition theft fixture needs a faction and a Scar');
+blockedTheftState.expedition = { scarId: blockedTheftScar.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
+const blockedTheftStart = performAction(blockedTheftState, { type: 'research', method: 'information_theft', targetId: blockedTheftFaction.id });
+assert(blockedTheftStart.state.tick === blockedTheftState.tick && blockedTheftStart.narrative.includes('red exterior'), 'information theft must be blocked when starting inside an expedition');
+const theftActiveState = createInitialWorld('active-theft-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'active-theft-seed'));
+const activeTheftFaction = theftActiveState.factions[0];
+assert(activeTheftFaction, 'active theft fixture needs a faction');
+const theftStarted = performAction(theftActiveState, { type: 'research', method: 'information_theft', targetId: activeTheftFaction.id });
+const activeTheftProject = theftStarted.state.researchProjects[0];
+assert(activeTheftProject, 'active theft fixture must create a project');
+const theftExpedition = structuredClone(theftStarted.state);
+const theftExpeditionScar = theftExpedition.scars[0];
+assert(theftExpeditionScar, 'active theft fixture needs a Scar');
+theftExpedition.expedition = { scarId: theftExpeditionScar.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
+const blockedTheftContinue = performAction(theftExpedition, { type: 'research', method: 'reverse_engineering', projectId: activeTheftProject.id });
+assert(blockedTheftContinue.state.tick === theftExpedition.tick && blockedTheftContinue.narrative.includes('red exterior'), 'continuing an information-theft project must stay blocked inside an expedition even if the requested method differs');
+
+let theftFailStanding = -1;
+let theftFailProgress = -1;
+let theftFailNarrative = '';
+for (let attempt = 0; attempt < 20 && theftFailStanding < 0; attempt += 1) {
+  const failureSeed = `theft-failure-seed-${attempt}`;
+  const candidate = createInitialWorld(failureSeed, createCharacter('Nara Voss', 'Técnico de ruinas', failureSeed));
+  candidate.player.attributes.reflejos = 0;
+  for (const skill of candidate.player.skills) skill.rank = 0;
+  const faction = candidate.factions[0];
+  assert(faction, 'theft failure fixture needs a faction');
+  const started = performAction(candidate, { type: 'research', method: 'information_theft', targetId: faction.id });
+  const project = started.state.researchProjects[0];
+  if (!project) continue;
+  started.state.player.factionStanding[faction.id] = 10;
+  const continued = performAction(started.state, { type: 'research', method: 'information_theft', projectId: project.id });
+  if (continued.narrative.includes('cae 2 puntos')) {
+    theftFailStanding = continued.state.player.factionStanding[faction.id] ?? -1;
+    theftFailProgress = continued.state.researchProjects.find((entry) => entry.id === project.id)?.progress ?? -1;
+    theftFailNarrative = continued.narrative;
+  }
+}
+assert(theftFailStanding === 8 && theftFailProgress === 0 && theftFailNarrative.includes('cae 2 puntos'), 'a failed information-theft verification must cost 2 reputation and leave progress unchanged');
+
+const researchSaveBase = structuredClone(state);
+researchSaveBase.researchProjects = [{
+  id: 'research-project-fixture',
+  seed: 'research-project-seed',
+  method: 'procedural',
+  domain: 'herramientas',
+  blueprintId: 'research-tools',
+  title: 'Instrumentación de campo',
+  description: 'Fixture de persistencia de investigación.',
+  progress: 0,
+  requiredProgress: 2,
+  status: 'active',
+  createdAtTick: 0,
+}];
+researchSaveBase.unlockedRecipeIds = [];
+assert(migrateGameState(structuredClone(researchSaveBase)).researchProjects.length === 1, 'valid research projects must survive save validation');
+function assertResearchSaveRejected(mutate: (save: GameState) => void, label: string): void {
+  const candidate = structuredClone(researchSaveBase);
+  mutate(candidate);
+  let rejected = false;
+  try {
+    migrateGameState(candidate);
+  } catch {
+    rejected = true;
+  }
+  assert(rejected, `save validation must reject ${label}`);
+}
+const unknownRecipeSave = structuredClone(researchSaveBase);
+unknownRecipeSave.unlockedRecipeIds = ['not_a_real_recipe'];
+let unknownRecipeRejected = false;
+try {
+  migrateGameState(unknownRecipeSave);
+} catch {
+  unknownRecipeRejected = true;
+}
+assert(unknownRecipeRejected, 'save validation must reject unknown unlocked recipe IDs');
+const duplicateRecipeSave = structuredClone(researchSaveBase);
+duplicateRecipeSave.unlockedRecipeIds = ['field_patch', 'field_patch'];
+assert(migrateGameState(duplicateRecipeSave).unlockedRecipeIds.length === 1, 'save validation must deduplicate repeated unlocked recipe IDs');
+assertResearchSaveRejected((save) => { (save.researchProjects[0] as unknown as Record<string, unknown>).blueprintId = 'research-unknown'; }, 'research projects with unknown blueprints');
+assertResearchSaveRejected((save) => { (save.researchProjects[0] as unknown as Record<string, unknown>).domain = 'medicina'; }, 'research projects whose domain does not match their blueprint');
+assertResearchSaveRejected((save) => { (save.researchProjects[0] as unknown as Record<string, unknown>).method = 'telepatia'; }, 'research projects with unknown methods');
+assertResearchSaveRejected((save) => { save.researchProjects.push({ ...save.researchProjects[0]! }); }, 'duplicate research project IDs');
+assertResearchSaveRejected((save) => {
+  const project = save.researchProjects[0]!;
+  project.status = 'completed';
+  project.progress = project.requiredProgress;
+  project.completedAtTick = 1;
+  save.unlockedRecipeIds = [];
+}, 'completed research projects without their unlocked plans');
+const completeResearchSave = structuredClone(researchSaveBase);
+completeResearchSave.researchProjects[0]!.status = 'completed';
+completeResearchSave.researchProjects[0]!.progress = completeResearchSave.researchProjects[0]!.requiredProgress;
+completeResearchSave.researchProjects[0]!.completedAtTick = 1;
+completeResearchSave.unlockedRecipeIds = ['survey_kit'];
+assert(migrateGameState(completeResearchSave).researchProjects[0]?.status === 'completed', 'completed research projects with all plans unlocked must pass validation');
+
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; field tools; building services; field modification; expedition research restrictions; save research validation.');

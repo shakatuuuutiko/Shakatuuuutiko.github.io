@@ -50,11 +50,11 @@ function itemCount(items: Item[], key: string): number {
   return items.filter((item) => item.subtype.includes(key) || item.name.toLowerCase().includes(key)).reduce((sum, item) => sum + item.quantity, 0);
 }
 
-function consumeByKey(items: Item[], key: string, amount: number): Item[] {
+function consumeByKey(items: Item[], key: string, amount: number, excludedId?: string): Item[] {
   let remaining = amount;
   const result: Item[] = [];
   for (const item of items) {
-    if (remaining > 0 && (item.subtype.includes(key) || item.name.toLowerCase().includes(key))) {
+    if (item.id !== excludedId && remaining > 0 && (item.subtype.includes(key) || item.name.toLowerCase().includes(key))) {
       const take = Math.min(item.quantity, remaining);
       remaining -= take;
       if (item.quantity > take) result.push({ ...item, quantity: item.quantity - take });
@@ -128,6 +128,47 @@ function awardSkillExperience(state: GameState, terms: string[], amount: number)
 
 function currentEnvironment(state: GameState): Environment {
   return state.locations.find((location) => location.id === state.currentLocationId)?.environment ?? 'neon';
+}
+
+function normalizeText(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function equippedTool(state: GameState): Item | undefined {
+  const toolId = state.player.equipped.herramienta;
+  if (!toolId) return undefined;
+  return state.player.inventory.find((item) => item.id === toolId && item.slot === 'herramienta' && item.condition > 0);
+}
+
+function toolHas(state: GameState, term: string): boolean {
+  const tool = equippedTool(state);
+  if (!tool) return false;
+  const needle = normalizeText(term);
+  return [tool.name, tool.subtype, ...tool.properties].some((value) => normalizeText(value).includes(needle));
+}
+
+function equippedToolBonus(state: GameState, stat: string): number {
+  const tool = equippedTool(state);
+  if (!tool) return 0;
+  return Math.round((tool.stats[stat] ?? 0) * tool.condition / 100);
+}
+
+function locationHasService(location: GameState['locations'][number] | undefined, services: string | string[]): boolean {
+  if (!location) return false;
+  const wanted = (Array.isArray(services) ? services : [services]).map(normalizeText);
+  return location.buildings.some((building) => building.services.some((service) => wanted.includes(normalizeText(service))));
+}
+
+function consumeOneItem(state: GameState, itemId: string): void {
+  state.player.inventory = state.player.inventory.flatMap((candidate) => {
+    if (candidate.id !== itemId) return [candidate];
+    return candidate.quantity > 1 ? [{ ...candidate, quantity: candidate.quantity - 1 }] : [];
+  });
+  if (!state.player.inventory.some((candidate) => candidate.id === itemId)) {
+    for (const slot of Object.keys(state.player.equipped) as Array<keyof GameState['player']['equipped']>) {
+      if (state.player.equipped[slot] === itemId) delete state.player.equipped[slot];
+    }
+  }
 }
 
 function equippedStat(state: GameState, stat: string, excludedItemId?: string): number {
@@ -223,7 +264,7 @@ function advance(
   specificEvents: WorldEvent[] = [],
   consequence?: string,
 ): ActionOutcome {
-  const appliedModifiers = roll?.label.split(' · ').filter((part) => part.startsWith('eco de linaje') || part.startsWith('apoyo de fauna')) ?? [];
+  const appliedModifiers = roll?.label.split(' · ').filter((part) => part.startsWith('eco de linaje') || part.startsWith('apoyo de fauna') || part.startsWith('herramienta')) ?? [];
   if (appliedModifiers.length > 0) narrative += ` Modificadores: ${appliedModifiers.join(' · ')}.`;
   let prepared = state;
   const alreadyCharged = ['Lectura de campo', 'Recuperación', 'Contacto hostil'].includes(heading);
@@ -279,9 +320,10 @@ function rollCheck(state: GameState, salt: string, attribute: keyof GameState['p
       && getCreatureAffinityAttribute(creature) === attribute)
     .reduce((sum, creature) => sum + getCreatureBondSupportBonus(creature), 0));
   const appliedCompanionBonus = Math.min(companionBonus, Math.max(0, 3 - beastBonus));
-  const total = die + (state.player.attributes[attribute] + beastBonus + appliedCompanionBonus) * 2 + skill * 3;
+  const equipmentBonus = equippedToolBonus(state, attribute);
+  const total = die + (state.player.attributes[attribute] + beastBonus + appliedCompanionBonus) * 2 + skill * 3 + equipmentBonus;
   awardSkillExperience(state, skillTerms, 4);
-  return { total, target: difficulty, success: total >= difficulty, beastBonus, companionBonus: appliedCompanionBonus };
+  return { total, target: difficulty, success: total >= difficulty, beastBonus, companionBonus: appliedCompanionBonus, equipmentBonus };
 }
 
 function inheritLineageProgress(state: GameState, creature: Creature): Creature {
@@ -337,6 +379,7 @@ function withRoll(label: string, roll: ReturnType<typeof rollCheck>) {
   const modifiers = [
     roll.beastBonus ? `eco de linaje +${roll.beastBonus}` : '',
     roll.companionBonus ? `apoyo de fauna +${roll.companionBonus}` : '',
+    roll.equipmentBonus ? `herramienta +${roll.equipmentBonus}` : '',
   ].filter(Boolean);
   return { label: modifiers.length ? `${label} · ${modifiers.join(' · ')}` : label, total: roll.total, target: roll.target, success: roll.success };
 }
@@ -481,9 +524,24 @@ export function resolveCommand(state: GameState, text: string): GameAction {
   if (/\b(fabricar|ensamblar)\b/.test(command)) {
     const recipe = CRAFTING_RECIPES.find((entry) => command.includes(entry.id.replace(/_/g, ' ')) || command.includes(entry.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()));
     if (recipe) return { type: 'craft', recipeId: recipe.id };
-    if (command.includes('municion') || command.includes('ammo')) return { type: 'craft', recipeId: 'ammo_pack' };
-    if (command.includes('modulo') || command.includes('arma')) return { type: 'craft', recipeId: 'weapon_mod' };
-    if (command.includes('parche') || command.includes('sutura') || command.includes('campo')) return { type: 'craft', recipeId: 'field_patch' };
+    const fallbackRecipes: Array<[RegExp, string]> = [
+      [/\barmadura\b/, 'reinforced_armor'],
+      [/\bcarabina\b/, 'reconditioned_carbine'],
+      [/\bcuchillo\b/, 'melee_knife'],
+      [/\bmodulo\b/, 'weapon_mod'],
+      [/\barma\b/, 'weapon_mod'],
+      [/\bbotiquin\b/, 'field_medkit'],
+      [/\bfiltro\b/, 'field_filter'],
+      [/\brefugio\b/, 'field_shelter'],
+      [/\btaller\b/, 'field_workshop'],
+      [/\bimplante\b/, 'analysis_implant'],
+      [/\bprospeccion\b/, 'survey_kit'],
+      [/\bkit\b/, 'field_toolkit'],
+      [/\bmunicion\b|\bammo\b/, 'ammo_pack'],
+      [/\bparche\b|\bsutura\b/, 'field_patch'],
+    ];
+    const fallback = fallbackRecipes.find(([pattern]) => pattern.test(command));
+    if (fallback) return { type: 'craft', recipeId: fallback[1] };
     return { type: 'invalidCommand', text };
   }
   if (command.includes('cazar') || command.includes('atacar')) {
@@ -520,9 +578,21 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         state.player.stamina = Math.max(0, state.player.stamina - 2);
         return advance(state, 'Pausa táctica', 'El umbral no ofrece descanso. Pierdes 2 de energía mientras la presión dimensional sigue avanzando.', undefined, 'combate');
       }
-      state.player.stamina = Math.min(state.player.maxStamina, state.player.stamina + 6);
-      state.player.health = Math.min(state.player.maxHealth, state.player.health + (location?.settlementId ? 4 : 2));
-      return advance(state, 'Pausa táctica', 'El tiempo pasa mientras recuperas fuerzas. Las rutas y los mercados no esperan.', undefined, 'accion');
+      const restful = locationHasService(location, ['descanso', 'refugio']);
+      const storage = locationHasService(location, 'almacenamiento');
+      const filtered = toolHas(state, 'filtrado');
+      const staminaGain = 6 + (restful ? 2 : 0) + (storage ? 2 : 0);
+      const healthGain = (location?.settlementId ? 4 : 2) + (restful ? 4 : 0);
+      state.player.stamina = Math.min(state.player.maxStamina, state.player.stamina + staminaGain);
+      state.player.health = Math.min(state.player.maxHealth, state.player.health + healthGain);
+      if (filtered) state.player.radiation = Math.max(0, state.player.radiation - 3);
+      const serviceNotes = [
+        restful ? 'El refugio acelera la recuperación' : '',
+        storage ? 'El almacenamiento seguro repone suministros' : '',
+        filtered ? 'El filtro portátil limpia el agua y reduce la radiación' : '',
+      ].filter(Boolean);
+      const serviceNote = serviceNotes.length ? ` ${serviceNotes.join('; ')}.` : '';
+      return advance(state, 'Pausa táctica', `El tiempo pasa mientras recuperas fuerzas. Las rutas y los mercados no esperan.${serviceNote}`, undefined, 'accion');
     }
     case 'travel': {
       if (state.expedition) return fail(state, 'No puedes salir de una Cicatriz cambiando de sector. Usa la acción de extracción; mientras sigas dentro, el umbral conserva su presión.');
@@ -541,7 +611,10 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       state.discoveries = Array.from(new Set([...state.discoveries, destination.id]));
       const cost = Math.max(1, Math.ceil(destination.danger / 2));
       state.player.stamina = Math.max(0, state.player.stamina - cost);
-      if (destination.environment === 'paramo' || destination.environment === 'marisma') state.player.radiation = Math.min(100, state.player.radiation + intBetween(rng, 0, destination.danger));
+      if (destination.environment === 'paramo' || destination.environment === 'marisma') {
+        const contamination = Math.max(0, intBetween(rng, 0, destination.danger) - (toolHas(state, 'filtrado') ? 1 : 0));
+        state.player.radiation = Math.min(100, state.player.radiation + contamination);
+      }
       const completed = recordMissionProgress(state, 'visit', destination.id);
       const evidence = completed.length ? ` Evidencia de visita registrada para: ${completed.map((mission) => mission.title).join(', ')}.` : '';
       return advance(state, `Tránsito · ${destination.name}`, `Cruzas hasta ${destination.name}, en ${destination.region}. El riesgo local figura en ${destination.danger}/10.${evidence}`, undefined, 'accion');
@@ -953,9 +1026,11 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         return advance(state, 'Búsqueda de recursos', 'El terreno no entrega material aprovechable. Pierdes tiempo y energía; el mercado local mantiene sus precios.', withRoll('Supervivencia', roll), 'accion');
       }
       const material = generateResource(actionSeed(state, 'forage'), env, state.player.level, location?.biomeId);
-      material.quantity = intBetween(rng, 1, 3);
+      const surveyBonus = toolHas(state, 'prospeccion') ? 1 : 0;
+      material.quantity = intBetween(rng, 1, 3) + surveyBonus;
       state.player.inventory = addItem(state.player.inventory, material);
-      return advance(state, 'Búsqueda de recursos', `Recuperas ${material.quantity} unidad(es) de ${material.name} en ${location?.name ?? 'el sector'}.`, withRoll('Supervivencia', roll), 'descubrimiento');
+      const surveyNote = surveyBonus ? ' El kit de prospección permite conservar una unidad adicional.' : '';
+      return advance(state, 'Búsqueda de recursos', `Recuperas ${material.quantity} unidad(es) de ${material.name} en ${location?.name ?? 'el sector'}.${surveyNote}`, withRoll('Supervivencia', roll), 'descubrimiento');
     }
     case 'buy': {
       if (state.expedition) return fail(state, 'El mercado exterior no ejecuta compras mientras sigues dentro de una Cicatriz.');
@@ -1025,9 +1100,12 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         if (output.slot) crafted.slot = output.slot;
         if (output.stats) crafted.stats = { ...crafted.stats, ...output.stats };
         if (output.properties) crafted.properties = Array.from(new Set([...crafted.properties, ...output.properties]));
+        const workshopFabrication = locationHasService(location, 'fabricación');
+        if (workshopFabrication) crafted.condition = Math.min(100, crafted.condition + 10);
         state.player.inventory = addItem(state.player.inventory, crafted);
         awardSkillExperience(state, ['artesanía', 'ingeniería', 'mecánica', 'electrónica'], 4);
-        return advance(state, `Fabricación · ${recipe.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y produces ${crafted.quantity} ${crafted.name}.`, undefined, 'accion');
+        const workshopNote = workshopFabrication ? ' El taller modular mejora el acabado (+10 de condición inicial).' : '';
+        return advance(state, `Fabricación · ${recipe.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y produces ${crafted.quantity} ${crafted.name}.${workshopNote}`, undefined, 'accion');
       }
 
       if (!location) return fail(state, 'No se encuentra el sector donde construir.');
@@ -1039,12 +1117,14 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       return advance(state, `Construcción · ${building.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y construyes ${building.name} en ${location.name}. Servicios: ${building.services.join(', ')}.`, undefined, 'descubrimiento');
     }
     case 'research': {
-      if (action.method === 'information_theft' && state.expedition) return fail(state, 'La extracción de archivos requiere acceso a una red exterior; no puedes hacerlo dentro de una Cicatriz.');
-
       let project = action.projectId ? state.researchProjects.find((candidate) => candidate.id === action.projectId) : undefined;
       if (action.projectId && !project) return fail(state, 'El proyecto de investigación ya no está disponible.');
+      const method = project ? project.method : action.method;
+      if (method === 'information_theft' && state.expedition) return fail(state, 'La extracción de archivos requiere acceso a una red exterior; no puedes hacerlo dentro de una Cicatriz.');
+      if (method === 'reverse_engineering' && state.expedition) return fail(state, 'La ingeniería inversa requiere un banco de estudio exterior; no puedes hacerlo dentro de una Cicatriz.');
       let blueprint = project ? getResearchBlueprintById(project.blueprintId) : undefined;
       let targetId = project?.targetId;
+      let reverseSource: Item | undefined;
 
       if (!project) {
         if (action.method === 'procedural') {
@@ -1057,6 +1137,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
           if (!domain) return fail(state, `No puedes inferir un plano útil a partir de materiales como «${item.name}».`);
           blueprint = getResearchBlueprintForDomain(domain);
           targetId = item.id;
+          reverseSource = item;
         } else {
           const faction = state.factions.find((candidate) => candidate.id === action.targetId);
           if (!faction) return fail(state, 'No hay una facción identificable para extraer información.');
@@ -1068,23 +1149,25 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         if (state.researchProjects.some((candidate) => candidate.status === 'active' && candidate.blueprintId === blueprint?.id)) {
           return fail(state, `Ya hay un proyecto activo de «${blueprint.title}». Continúalo desde Investigación.`);
         }
-        const projectSeed = actionSeed(state, `research:${blueprint.id}:${action.method}:${targetId ?? state.currentLocationId}`);
+        const projectSeed = actionSeed(state, `research:${blueprint.id}:${method}:${targetId ?? state.currentLocationId}`);
         const projectRng = createRng(projectSeed);
         const locationLabel = location?.biomeName ?? location?.name ?? env;
-        const source = action.method === 'procedural'
+        const reverseName = reverseSource?.name ?? 'un artefacto';
+        const source = method === 'procedural'
           ? pick(projectRng, blueprint.proceduralTopics)
-          : action.method === 'reverse_engineering'
-            ? `Ingeniería inversa de ${state.player.inventory.find((item) => item.id === targetId)?.name ?? 'un artefacto'}`
+          : method === 'reverse_engineering'
+            ? `Ingeniería inversa de ${reverseName}`
             : `Archivo interceptado de ${state.factions.find((faction) => faction.id === targetId)?.name ?? 'una facción'}`;
-        const description = action.method === 'procedural'
+        const description = method === 'procedural'
           ? `Protocolo generado a partir de ${source} y las condiciones de ${locationLabel}.`
-          : action.method === 'reverse_engineering'
-            ? `Descompones los principios de diseño de ${state.player.inventory.find((item) => item.id === targetId)?.name ?? 'el objeto'}.`
+          : method === 'reverse_engineering'
+            ? `Descompones una unidad de ${reverseName}; los principios de diseño quedan registrados en el proyecto.`
             : 'La fuente confirma que existe un archivo técnico; el contenido aún requiere verificación.';
+        if (reverseSource) consumeOneItem(state, reverseSource.id);
         project = {
           id: makeId(state, `research-${blueprint.id}`),
           seed: projectSeed,
-          method: action.method,
+          method,
           domain: blueprint.domain,
           blueprintId: blueprint.id,
           title: `${source} · ${blueprint.title}`,
@@ -1147,21 +1230,27 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       if (!item) return fail(state, 'El objeto que intentas reparar no está en el inventario.');
       if (item.condition >= 100) return fail(state, `${item.name} no necesita reparación.`);
       if (itemCount(state.player.inventory, 'metal') < 1) return fail(state, 'Reparación bloqueada: falta una unidad de chatarra metálica.');
-      const repairAmount = 35 + Math.min(15, getSkill(state, ['electrónica']) * 2);
+      const toolkitBonus = toolHas(state, 'mantenimiento') ? 15 : 0;
+      const workshopBonus = locationHasService(location, 'reparación') ? 15 : 0;
+      const repairAmount = 35 + Math.min(15, getSkill(state, ['electrónica']) * 2) + toolkitBonus + workshopBonus;
       state.player.inventory = consumeByKey(state.player.inventory, 'metal', 1).map((candidate) => candidate.id === item.id ? { ...candidate, condition: Math.min(100, candidate.condition + repairAmount) } : candidate);
-      return advance(state, `Reparación · ${item.name}`, `Usas una unidad de chatarra metálica y recuperas hasta ${repairAmount} puntos de condición gracias a calibración electrónica.`);
+      const bonusNote = [toolkitBonus ? 'kit de herramientas +15' : '', workshopBonus ? 'taller de reparación +15' : ''].filter(Boolean).join(' · ');
+      return advance(state, `Reparación · ${item.name}`, `Usas una unidad de chatarra metálica y recuperas hasta ${repairAmount} puntos de condición gracias a calibración electrónica${bonusNote ? ` (${bonusNote})` : ''}.`);
     }
     case 'modify': {
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);
       if (!item) return fail(state, 'El objeto que intentas modificar no está en el inventario.');
-      if (itemCount(state.player.inventory, 'circuito') < 1) return fail(state, 'Modificación bloqueada: falta un circuito recuperable.');
-      const improvement = 1 + Math.floor(getSkill(state, ['electrónica', 'acceso a sistemas']) / 3);
-      state.player.inventory = consumeByKey(state.player.inventory, 'circuito', 1).map((candidate) => {
+      const hasModule = state.player.inventory.some((candidate) => candidate.id !== item.id && candidate.quantity > 0 && (candidate.subtype.includes('modulo_arma') || candidate.name.toLowerCase().includes('modulo_arma')));
+      const hasCircuit = state.player.inventory.some((candidate) => candidate.id !== item.id && candidate.quantity > 0 && (candidate.subtype.includes('circuito') || candidate.name.toLowerCase().includes('circuito')));
+      if (!hasModule && !hasCircuit) return fail(state, 'Modificación bloqueada: falta un módulo de arma o un circuito recuperable.');
+      const improvement = 1 + Math.floor(getSkill(state, ['electrónica', 'acceso a sistemas']) / 3) + (hasModule ? 1 : 0);
+      const materialKey = hasModule ? 'modulo_arma' : 'circuito';
+      state.player.inventory = consumeByKey(state.player.inventory, materialKey, 1, item.id).map((candidate) => {
         if (candidate.id !== item.id) return candidate;
         const statKey = candidate.category === 'arma' ? (candidate.stats.daño !== undefined ? 'daño' : 'damage') : candidate.category === 'armadura' ? (candidate.stats.proteccion !== undefined ? 'proteccion' : 'defense') : 'utilidad';
         return { ...candidate, condition: Math.max(1, candidate.condition - 8), stats: { ...candidate.stats, [statKey]: (candidate.stats[statKey] ?? 0) + improvement }, properties: [...candidate.properties, 'modificación de campo'] };
       });
-      return advance(state, `Modificación · ${item.name}`, `Instalas un circuito de ajuste: gana +${improvement} a su atributo principal gracias a tus aptitudes técnicas y pierde 8 puntos de condición.`);
+      return advance(state, `Modificación · ${item.name}`, `${hasModule ? 'Consumes un módulo de arma' : 'Instalas un circuito de ajuste'}: gana +${improvement} a su atributo principal gracias a tus aptitudes técnicas y pierde 8 puntos de condición.`);
     }
     case 'dismantle': {
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);
@@ -1195,7 +1284,10 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       if (!item) return fail(state, 'El objeto no figura en el inventario.');
       if (!item.slot || item.slot === 'implante') return fail(state, 'Esta pieza no ocupa una ranura de equipo válida. Los implantes requieren instalación.');
       state.player.equipped[item.slot] = item.id;
-      return advance(state, `Equipo · ${item.name}`, `Equipas ${item.name} en la ranura ${item.slot}. Su condición modifica las resoluciones de combate.`);
+      const effectNote = item.slot === 'herramienta'
+        ? 'Su efecto pasivo de herramienta depende de su condición.'
+        : 'Su condición modifica las resoluciones de combate.';
+      return advance(state, `Equipo · ${item.name}`, `Equipas ${item.name} en la ranura ${item.slot}. ${effectNote}`);
     }
     case 'useItem': {
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);

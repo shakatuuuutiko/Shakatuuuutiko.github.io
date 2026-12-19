@@ -29,12 +29,12 @@ export async function advanceLocalWorldClock(state: GameState, now = Date.now())
   if (!Number.isFinite(anchor)) throw new Error('El ancla del reloj local está dañada; exporta tu partida antes de continuar.');
   const elapsed = Math.min(getElapsedGameHours(anchor, now), MAX_CATCH_UP_GAME_HOURS);
   if (elapsed === 0) return null;
-  const { advanceWorld } = await import('../world/simulation');
+  const { advanceProductionWorld } = await import('../application/world');
   if (Number(localStorage.getItem(key)) !== anchor) return null;
   localStorage.setItem(key, String(anchor + elapsed * REAL_MILLISECONDS_PER_GAME_HOUR));
   return (current) => {
     let next = current;
-    for (let hour = 0; hour < elapsed; hour += 1) next = advanceWorld(next).state;
+    for (let hour = 0; hour < elapsed; hour += 1) next = advanceProductionWorld(next).state;
     return next;
   };
 }

@@ -10,7 +10,7 @@ import type {
   WorldEvent,
 } from '../engine/types';
 import { createRng, forkSeed } from '../engine/random';
-import { generateItem } from '../generation/generators';
+import type { WorldSimulationPorts } from './ports';
 import { getCreatureArchetypes } from '../generation/catalogs';
 import { canonicalEconomyKey } from '../generation/datasets';
 import { isScarAccessible } from '../engine/scars';
@@ -368,6 +368,7 @@ function advanceNpcMarkets(
   tick: number,
   rng: () => number,
   events: WorldEvent[],
+  ports: WorldSimulationPorts,
 ): Npc[] {
   const locationById = new Map(locations.map((location) => [location.id, location]));
   return npcs.map((source) => {
@@ -396,7 +397,13 @@ function advanceNpcMarkets(
       if (existing) existing.quantity += 1;
       else {
         const category = listing.category === 'recurso' ? 'material' : listing.category;
-        const item = generateItem(forkSeed(npc.seed, `trade:${tick}:${listing.itemKey}`), category, location.environment, 1, location.biomeId);
+        const item = ports.generateMarketItem({
+          seed: forkSeed(npc.seed, `trade:${tick}:${listing.itemKey}`),
+          category,
+          environment: location.environment,
+          level: 1,
+          biomeId: location.biomeId,
+        });
         item.name = listing.label;
         item.subtype = listing.itemKey;
         item.value = price;
@@ -447,15 +454,20 @@ function advanceFactionMarkets(
 }
 
 /** Advances one deterministic world hour and returns a new, immutable game state. */
-export function advanceWorld(state: GameState, protectedScarIds: ReadonlySet<string> = new Set(state.expedition ? [state.expedition.scarId] : [])): { state: GameState; events: WorldEvent[] } {
+export function advanceWorld(
+  state: GameState,
+  protectedScarIds: ReadonlySet<string> | undefined,
+  ports: WorldSimulationPorts,
+): { state: GameState; events: WorldEvent[] } {
   const tick = state.worldTick + 1;
   const rng = createRng(`${state.seed}:${tick}`);
   const events: WorldEvent[] = [];
+  const protectedIds = protectedScarIds ?? new Set(state.expedition ? [state.expedition.scarId] : []);
   let factions = advanceFactions(state.factions, tick, rng, events);
   const settlements = advanceSettlements(state.settlements, state.locations, tick, rng, events);
-  const scars = advanceScars(state.scars, state.seed, tick, protectedScarIds, events);
+  const scars = advanceScars(state.scars, state.seed, tick, protectedIds, events);
   const creatures = advanceCreatures(state.creatures, state.locations, scars, tick, rng, events);
-  const npcs = advanceNpcMarkets(state.npcs, settlements, state.locations, tick, rng, events);
+  const npcs = advanceNpcMarkets(state.npcs, settlements, state.locations, tick, rng, events, ports);
   factions = advanceFactionMarkets(factions, settlements, tick, rng, events);
 
   const hourTotal = Math.floor(Number.isFinite(state.hour) ? state.hour : 0) + 1;
