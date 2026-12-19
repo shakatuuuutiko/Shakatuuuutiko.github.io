@@ -11,6 +11,7 @@ import { learnableSkills, SKILL_UNLOCK_COST } from './character';
 import { isScarAccessible } from './scars';
 import { getAdjacentChunkCoordinates, getChunkId } from '../world/chunkCoordinates';
 import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from './creatureSupport';
+import { normalizeCommandText, parseCommandIntent } from './commandIntents';
 
 export type GameAction =
   | { type: 'wait' }
@@ -432,7 +433,7 @@ function salvageScarContent(state: GameState, scar: GameState['scars'][number]):
 }
 
 export function resolveCommand(state: GameState, text: string): GameAction {
-  const command = text.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const command = normalizeCommandText(text);
   const findNamed = <T,>(entries: readonly T[], getName: (entry: T) => string) => {
     const matches = entries.filter((entry) => {
       const name = getName(entry).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
@@ -441,7 +442,22 @@ export function resolveCommand(state: GameState, text: string): GameAction {
     return { entry: matches.length === 1 ? matches[0] : undefined, count: matches.length };
   };
   if (command.includes('extraer') || command.includes('evacuar')) return { type: 'extract' };
-  if (/\b(explorar|reconocer|cartografiar)\b/.test(command) && /(ruta|territorio|frontera|sector)/.test(command)) return { type: 'scout' };
+  const intent = parseCommandIntent(command);
+  if (intent.kind === 'ambiguous') return { type: 'invalidCommand', text };
+  if (intent.kind === 'searchScar') return { type: 'scan' };
+  if (intent.kind === 'exploreScar') return state.expedition ? { type: 'exploreScar', mode: 'survey' } : { type: 'scan' };
+  // Searching for fauna means locating local wildlife in the current sector. It never creates a
+  // Scar and never forces an attack when more than one local creature is present.
+  if (intent.kind === 'searchFauna') {
+    const candidates = state.creatures.filter(
+      (creature) =>
+        creature.locationId === state.currentLocationId && creature.health > 0 && !creature.bond?.ownerId
+    );
+    return candidates.length === 1
+      ? { type: 'attack', targetId: candidates[0]!.id }
+      : { type: 'invalidCommand', text };
+  }
+  if (intent.kind === 'exploreRoute') return { type: 'scout' };
   if (/\b(viajar|ir a|desplazarme|moverme)\b/.test(command)) {
     const destination = findNamed(state.locations, (entry) => entry.name);
     return destination.entry ? { type: 'travel', locationId: destination.entry.id } : { type: 'invalidCommand', text };
@@ -472,7 +488,6 @@ export function resolveCommand(state: GameState, text: string): GameAction {
               : command.includes('medicina') || command.includes('biofibras') ? 'medicina' : undefined;
     return domain ? { type: 'research', method: 'procedural', domain } : { type: 'invalidCommand', text };
   }
-  if (/\b(explorar|analizar|inspeccionar|sondear)\b/.test(command)) return state.expedition ? { type: 'exploreScar', mode: 'survey' } : { type: 'scout' };
   if (command.includes('saquear') || command.includes('recuperar botin') || command.includes('recolectar')) return state.expedition ? { type: 'exploreScar', mode: 'salvage' } : { type: 'forage' };
   if (command.includes('buscar recursos') || command.includes('forrajear')) return state.expedition ? { type: 'exploreScar', mode: 'salvage' } : { type: 'forage' };
   if (command.includes('crear organizacion') || command.includes('fundar')) {

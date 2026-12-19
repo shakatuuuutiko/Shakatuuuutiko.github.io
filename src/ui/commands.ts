@@ -1,4 +1,5 @@
 import type { PanelId } from './preferences';
+import { normalizeCommandText, parseCommandIntent } from '../engine/commandIntents';
 
 const panelCommands: Array<[RegExp, PanelId]> = [
   [/\b(inventario|carga|equipo)\b/, 'inventario'],
@@ -18,7 +19,10 @@ const navigationCue = /\b(abrir|ir a|ir al|ve a|ver|mostrar|muestra|panel|pestan
 const purePanelCommand = /^(el |la |los |las |al |a )?(inventario|carga|equipo|fabricacion|fabricar|construccion|construir|investigacion|investigar|ingenieria inversa|robar informacion|mapa|cartografia|rutas|bestiario|fauna|criaturas|facciones|alianzas|organizaciones|mercado|comercio|precios|misiones|contratos|cicatrices|portales|anomalias|progresion|habilidades|implantes|registro|bitacora|mundo)$/;
 
 export function parsePanelNavigation(text: string): PanelId | undefined {
-  const command = text.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const command = normalizeCommandText(text);
+  // Intent phrases such as "buscar criaturas" or "explorar brecha" are mechanical actions,
+  // even though they contain a word that also names a panel.
+  if (parseCommandIntent(command).kind !== 'none') return undefined;
   if (!navigationCue.test(command) && !purePanelCommand.test(command)) return undefined;
   return panelCommands.find(([pattern]) => pattern.test(command))?.[1];
 }

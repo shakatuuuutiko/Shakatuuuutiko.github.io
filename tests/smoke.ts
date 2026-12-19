@@ -617,6 +617,32 @@ for (const text of unresolvedCommands) {
   const rejected = performAction(before, parsed);
   assert(JSON.stringify(rejected.state) === JSON.stringify(before), `an unresolved command must not mutate or advance the world: ${text}`);
 }
+const semanticCommands: Array<[string, string]> = [
+  ['buscar criaturas', 'attack'],
+  ['explorar ruta', 'scout'],
+  ['explorar brecha', 'scan'],
+  ['explorar bestias', 'attack'],
+  ['buscar bestias', 'attack'],
+  ['localizar fauna', 'attack'],
+  ['reconocer el territorio', 'scout'],
+  ['sondear anomalias', 'scan'],
+];
+for (const [text, expected] of semanticCommands) {
+  assert(resolveCommand(state, text).type === expected, `a natural paraphrase must resolve by intent: ${text} -> ${expected}`);
+  assert(parsePanelNavigation(text) === undefined, `an action paraphrase must not become panel navigation: ${text}`);
+}
+const ambiguousCommands = [
+  'explorar criaturas y rutas',
+  'buscar bestias en la brecha',
+  'explorar fauna y fronteras',
+];
+for (const text of ambiguousCommands) {
+  const before = structuredClone(state);
+  const parsed = resolveCommand(before, text);
+  assert(parsed.type === 'invalidCommand', `an ambiguous paraphrase must stay unresolved: ${text}`);
+  const rejected = performGameAction(before, parsed, observedFieldPorts);
+  assert(JSON.stringify(rejected.state) === JSON.stringify(before), `an ambiguous paraphrase must not mutate or advance the world: ${text}`);
+}
 const wait = performAction(state, { type: 'wait' });
 assert(wait.state.tick === initialTick + 1 && wait.state.worldTick === state.worldTick && wait.state.day === state.day && wait.state.hour === state.hour, 'a valid action must not advance the real-time world clock');
 const forage = performAction(state, { type: 'forage' });
@@ -643,6 +669,9 @@ fieldPortCalls.encounter = 0;
 fieldPortCalls.advance = 0;
 const commandedScan = performGameAction(state, { type: 'command', text: 'rastrear Cicatriz' }, observedFieldPorts);
 assert(commandedScan.state.tick === state.tick + 1 && fieldPortCalls.scar === 1 && fieldPortCalls.encounter === 1 && fieldPortCalls.advance === 0, 'text commands resolving to scan must preserve generation ports without advancing shared time');
+fieldPortCalls.scar = 0;
+fieldPortCalls.encounter = 0;
+fieldPortCalls.advance = 0;
 const scarId = scan.state.scars[0]?.id;
 assert(scarId, 'the scan must create an accessible Scar');
 assert(scan.state.scars[0]?.originLocationId === state.currentLocationId, 'each discovered Scar must retain its surface origin');
@@ -1374,4 +1403,4 @@ completeResearchSave.researchProjects[0]!.completedAtTick = 1;
 completeResearchSave.unlockedRecipeIds = ['survey_kit'];
 assert(migrateGameState(completeResearchSave).researchProjects[0]?.status === 'completed', 'completed research projects with all plans unlocked must pass validation');
 
-console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; field tools; building services; field modification; expedition research restrictions; save research validation.');
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; field tools; building services; field modification; expedition research restrictions; save research validation.');

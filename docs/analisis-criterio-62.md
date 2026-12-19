@@ -31,6 +31,15 @@ El criterio 62 permanece **parcial** tras la Fase 0: el motor mantiene acoplamie
 
 Con esto queda resuelta la brecha 3: el mercado ya no decide cómo construir un objeto, sino qué petición determinista necesita. La generación concreta sigue viviendo en `src/generation/`, y la simulación puede probarse con una fábrica distinta sin arrastrar el catálogo global por ese camino. No cambia el criterio 62 a completo: permanecen los acoplamientos de otras familias de acciones y las pruebas narrativas/referenciales/integradas.
 
+## Resolución semántica de comandos (2026-12-19)
+
+- `src/engine/commandIntents.ts` normaliza texto y separa dominios (Cicatriz/brecha, ruta/frontera, fauna/criaturas) de verbos (buscar, explorar, reconocer, sondear). `resolveCommand()` usa la intención antes que las coincidencias literales.
+- `buscar criaturas`, `buscar bestias`, `localizar fauna` y `explorar bestias` resuelven como búsqueda de fauna local: solo son válidas con exactamente una criatura viva en el sector actual, y entonces apuntan a esa criatura (`attack`); sin coincidencia única devuelven `invalidCommand`. No generan una Cicatriz ni consumen el reloj compartido.
+- `explorar ruta`, `reconocer el territorio` → `scout`; `rastrear/escanear/buscar cicatriz` → `scan`; `sondear anomalias` → `scan`; `explorar brecha` → `exploreScar` (fuera de expedición, `scan`), es decir: buscar una brecha/explorar una brecha.
+- Las combinaciones de dominios incompatibles (`explorar criaturas y rutas`, `buscar bestias en la brecha`) se devuelven como `invalidCommand` y `performGameAction()` no muta ni avanza el tick. `parsePanelNavigation()` usa el mismo módulo para que una frase de acción no abra un panel por contener una palabra de panel.
+- Se retiró el fallback genérico de `explorar|analizar|inspeccionar|sondear`, de modo que frases sin dominio explícito (por ejemplo `explorar mercado`) ya no fuerzan scout o exploración de expedición.
+- Esto reduce falsos positivos y dependencias de texto registrado, pero no sustituye la validación de destino: un nombre propio sigue resolviéndose por las reglas existentes de viaje/cruce. El criterio 62 sigue **parcial**.
+
 ## Brechas observables y estado de resolución
 
 1. **Resuelta en esta iteración: estado de partida y presentación.** `GameState` ya no contiene `selectedPanel`/`narratorSettings`; panel y preferencias se actualizan y guardan aparte, `navigate` se retiró de `GameAction`, y la navegación escrita se intercepta en la UI. La compatibilidad de saves anteriores está cubierta por migración a esquema 4. La prueba asegura que enviar por error una frase de navegación al dominio no muta el estado ni avanza el tick; los tests estáticos exigen que `changePanel` use `setPresentation` y que `saveGame(game)` solo dependa de cambios mecánicos. Falta todavía la prueba UI→carga/guardado integrada enumerada en la brecha 6.
