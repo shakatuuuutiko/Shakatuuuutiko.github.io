@@ -618,12 +618,12 @@ for (const text of unresolvedCommands) {
   assert(JSON.stringify(rejected.state) === JSON.stringify(before), `an unresolved command must not mutate or advance the world: ${text}`);
 }
 const semanticCommands: Array<[string, string]> = [
-  ['buscar criaturas', 'scan'],
+  ['buscar criaturas', 'searchFauna'],
   ['explorar ruta', 'scout'],
   ['explorar brecha', 'scan'],
-  ['explorar bestias', 'scan'],
-  ['buscar bestias', 'scan'],
-  ['localizar fauna', 'scan'],
+  ['explorar bestias', 'searchFauna'],
+  ['buscar bestias', 'searchFauna'],
+  ['localizar fauna', 'searchFauna'],
   ['reconocer el territorio', 'scout'],
   ['sondear anomalias', 'scan'],
 ];

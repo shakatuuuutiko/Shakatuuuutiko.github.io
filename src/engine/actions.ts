@@ -27,6 +27,7 @@ export type ActionBase =
   | { type: 'trainBloodline'; targetId: string }
   | { type: 'releaseCreature'; targetId: string }
   | { type: 'forage' }
+  | { type: 'searchFauna' }
   | { type: 'buy'; itemKey: string; quantity?: number }
   | { type: 'sell'; itemId: string; quantity?: number }
   | { type: 'craft'; recipeId: string }
@@ -443,6 +444,12 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     });
     return { entry: matches.length === 1 ? matches[0] : undefined, count: matches.length };
   };
+  if (/\b(extraer|robar)\b/.test(command) && /\b(poder|capacidad|habilidad|eco)\b/.test(command)) {
+    const candidates = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0 && creature.bond?.ownerId === state.player.id);
+    const match = findNamed(candidates, (entry) => entry.name);
+    const target = match.entry ?? (candidates.length === 1 ? candidates[0] : undefined);
+    return target ? { type: 'extractCreaturePower', targetId: target.id } : { type: 'invalidCommand', text };
+  }
   if (command.includes('extraer') || command.includes('evacuar')) return { type: 'extract' };
   const intent = parseCommandIntent(command);
   if (intent.kind === 'ambiguous') return { type: 'invalidCommand', text };
@@ -451,7 +458,7 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
   // Searching for fauna means locating local wildlife in the current sector. It never creates a
   // Scar and never forces an attack.
   if (intent.kind === 'searchFauna') {
-    return state.expedition ? { type: 'exploreScar', mode: 'survey' } : { type: 'scan' };
+    return state.expedition ? { type: 'exploreScar', mode: 'survey' } : { type: 'searchFauna' };
   }
   if (intent.kind === 'exploreRoute') return { type: 'scout' };
   if (/\b(viajar|ir a|desplazarme|moverme)\b/.test(command)) {
@@ -555,9 +562,26 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     if (fallback) return { type: 'craft', recipeId: fallback[1] };
     return { type: 'invalidCommand', text };
   }
+  if (/\b(domar|esclavizar)\b/.test(command)) {
+    const candidates = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0 && !creature.bond?.ownerId);
+    const match = findNamed(candidates, (entry) => entry.name);
+    const targetText = command.replace(/\b(domar|esclavizar|a|al|la|el|una|un|bestia|bestias|criatura|criaturas|fauna|animal|animales)\b/g, '').trim();
+    const target = match.entry ?? (!match.count && !targetText && candidates.length === 1 ? candidates[0] : undefined);
+    const method = command.includes('esclavizar') ? 'esclavizar' : 'domar';
+    return target ? { type: 'bondCreature', targetId: target.id, method } : { type: 'invalidCommand', text };
+  }
+  if (/\b(liberar|soltar)\b/.test(command)) {
+    const candidates = state.creatures.filter((creature) => creature.bond?.ownerId === state.player.id);
+    const match = findNamed(candidates, (entry) => entry.name);
+    const targetText = command.replace(/\b(liberar|soltar|a|al|la|el|una|un|bestia|bestias|criatura|criaturas|vinculo|vínculo|animal|animales)\b/g, '').trim();
+    const target = match.entry ?? (!match.count && !targetText && candidates.length === 1 ? candidates[0] : undefined);
+    return target ? { type: 'releaseCreature', targetId: target.id } : { type: 'invalidCommand', text };
+  }
   if (command.includes('cazar') || command.includes('atacar')) {
-    const target = state.creatures.find((creature) => creature.locationId === state.currentLocationId && creature.health > 0
-      && (!command.replace(/\b(cazar|atacar)\b/g, '').trim() || command.includes(creature.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase())));
+    const candidates = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0);
+    const match = findNamed(candidates, (entry) => entry.name);
+    const targetText = command.replace(/\b(cazar|atacar|a|al|la|el|una|un|bestia|bestias|criatura|criaturas|fauna|animal|animales|monstruo|monstruos|disparar|golpear|cuerpo a cuerpo|a distancia)\b/g, '').trim();
+    const target = match.entry ?? (!match.count && !targetText && candidates.length === 1 ? candidates[0] : undefined);
     const style = command.includes('cuerpo a cuerpo') || command.includes('golpear') ? 'melee'
       : command.includes('disparar') || command.includes('a distancia') ? 'ranged' : 'auto';
     if (target) return { type: 'attack', targetId: target.id, style };
@@ -1102,6 +1126,28 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       state.player.inventory = addItem(state.player.inventory, material);
       const surveyNote = surveyBonus ? ' El kit de prospección permite conservar una unidad adicional.' : '';
       return advance(state, 'Búsqueda de recursos', `Recuperas ${material.quantity} unidad(es) de ${material.name} en ${location?.name ?? 'el sector'}.${surveyNote}`, withRoll('Supervivencia', roll), 'descubrimiento');
+    }
+    case 'searchFauna': {
+      if (state.expedition) return fail(state, 'Dentro de una Cicatriz no rastreas fauna exterior; usa el reconocimiento del umbral.');
+      if (!location) return fail(state, 'No hay un sector activo desde el que buscar fauna.');
+      const roll = rollCheck(state, 'search-fauna', 'percepcion', ['supervivencia', 'rastreo', 'caza', 'percepcion aumentada'], 8 + Math.floor(location.danger / 2));
+      const candidates = state.creatures.filter((creature) =>
+        creature.locationId === state.currentLocationId && creature.health > 0 && !creature.bond?.ownerId
+      );
+      if (!roll.success) {
+        state.player.stamina = Math.max(0, state.player.stamina - 1);
+        return advance(state, 'Búsqueda de fauna', `Rastreas huellas y señales en ${location.name}, pero no confirmas una presa clara.`, withRoll('Rastreo', roll), 'descubrimiento');
+      }
+      const newlyDiscovered = candidates.filter((creature) => !creature.discovered);
+      const revealed = newlyDiscovered.slice(0, Math.max(1, Math.min(3, 1 + Math.floor(roll.total / 8))));
+      for (const creature of revealed) {
+        creature.discovered = true;
+        state.discoveries = Array.from(new Set([...state.discoveries, creature.id]));
+      }
+      const listed = (revealed.length ? revealed : candidates.slice(0, 3)).map((creature) => creature.name);
+      const evidence = listed.length ? ` Rastros confirmados: ${listed.join(', ')}.` : ` No hay fauna viva registrada en ${location.name}; explora una ruta para encontrar nuevos territorios.`;
+      const discoveredNote = revealed.length ? ` Identificas ${revealed.length} presencia(s) local(es).` : ' Las señales coinciden con fauna ya registrada.';
+      return advance(state, 'Búsqueda de fauna', `Exploras el entorno buscando bestias sin iniciar combate.${discoveredNote}${evidence}`, withRoll('Rastreo', roll), 'descubrimiento');
     }
     case 'buy': {
       if (state.expedition) return fail(state, 'El mercado exterior no ejecuta compras mientras sigues dentro de una Cicatriz.');

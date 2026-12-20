@@ -93,20 +93,19 @@ export function parseCommandIntent(text: string): CommandIntent {
   }
 
   // "buscar criaturas"/"buscar bestias"/"localizar fauna" son búsqueda de fauna local.
+  // Solo cuando el verbo indica búsqueda/exploración; "cazar/atacar/domar bestia" deben seguir por sus handlers.
   if (search && fauna) {
-    if (scar && route) return { kind: 'ambiguous' };
     return { kind: 'searchFauna' };
   }
   if (fauna) {
-    return { kind: 'searchFauna' };
+    // Mención de fauna sin verbo de búsqueda/exploración: dejar que otros handlers (cazar/atacar/domar) decidan.
+    return { kind: 'none' };
   }
   if (scar) {
     if (search) return { kind: 'searchScar' };
-    if (explore) return { kind: 'exploreScar' };
     return { kind: 'none' };
   }
   if (route) {
-    if (explore) return { kind: 'exploreRoute' };
     return { kind: 'none' };
   }
   return { kind: 'none' };
