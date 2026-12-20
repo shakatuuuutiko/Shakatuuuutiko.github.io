@@ -84,10 +84,21 @@ export function parseCommandIntent(text: string): CommandIntent {
 
   if (domains > 1) return { kind: 'ambiguous' };
 
-  if (fauna) {
-    // "buscar criaturas" y "explorar bestias" son la misma intención: localizar fauna local.
-    if (search || explore) return { kind: 'searchFauna' };
+  // "explorar brecha" es buscar una brecha (cicatriz), no escanear.
+  if (explore) {
+    if (scar) return { kind: 'exploreScar' };
+    if (fauna && !scar && !route) return { kind: 'searchFauna' };
+    if (route && !scar && !fauna) return { kind: 'exploreRoute' };
     return { kind: 'none' };
+  }
+
+  // "buscar criaturas"/"buscar bestias"/"localizar fauna" son búsqueda de fauna local.
+  if (search && fauna) {
+    if (scar && route) return { kind: 'ambiguous' };
+    return { kind: 'searchFauna' };
+  }
+  if (fauna) {
+    return { kind: 'searchFauna' };
   }
   if (scar) {
     if (search) return { kind: 'searchScar' };

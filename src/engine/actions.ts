@@ -13,7 +13,7 @@ import { getAdjacentChunkCoordinates, getChunkId } from '../world/chunkCoordinat
 import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from './creatureSupport';
 import { normalizeCommandText, parseCommandIntent } from './commandIntents';
 
-export type GameAction =
+export type ActionBase =
   | { type: 'wait' }
   | { type: 'travel'; locationId: string }
   | { type: 'scout' }
@@ -46,6 +46,8 @@ export type GameAction =
   | { type: 'completeMission'; missionId: string }
   | { type: 'invalidCommand'; text: string }
   | { type: 'command'; text: string };
+
+export type GameAction = ActionBase | { type: 'repeat'; action: ActionBase; quantity: number };
 
 function itemCount(items: Item[], key: string): number {
   return items.filter((item) => item.subtype.includes(key) || item.name.toLowerCase().includes(key)).reduce((sum, item) => sum + item.quantity, 0);
@@ -432,7 +434,7 @@ function salvageScarContent(state: GameState, scar: GameState['scars'][number]):
   return item;
 }
 
-export function resolveCommand(state: GameState, text: string): GameAction {
+export function resolveCommand(state: GameState, text: string): ActionBase {
   const command = normalizeCommandText(text);
   const findNamed = <T,>(entries: readonly T[], getName: (entry: T) => string) => {
     const matches = entries.filter((entry) => {
@@ -447,15 +449,9 @@ export function resolveCommand(state: GameState, text: string): GameAction {
   if (intent.kind === 'searchScar') return { type: 'scan' };
   if (intent.kind === 'exploreScar') return state.expedition ? { type: 'exploreScar', mode: 'survey' } : { type: 'scan' };
   // Searching for fauna means locating local wildlife in the current sector. It never creates a
-  // Scar and never forces an attack when more than one local creature is present.
+  // Scar and never forces an attack.
   if (intent.kind === 'searchFauna') {
-    const candidates = state.creatures.filter(
-      (creature) =>
-        creature.locationId === state.currentLocationId && creature.health > 0 && !creature.bond?.ownerId
-    );
-    return candidates.length === 1
-      ? { type: 'attack', targetId: candidates[0]!.id }
-      : { type: 'invalidCommand', text };
+    return state.expedition ? { type: 'exploreScar', mode: 'survey' } : { type: 'scan' };
   }
   if (intent.kind === 'exploreRoute') return { type: 'scout' };
   if (/\b(viajar|ir a|desplazarme|moverme)\b/.test(command)) {
@@ -579,7 +575,67 @@ export function resolveCommand(state: GameState, text: string): GameAction {
   return { type: 'invalidCommand', text };
 }
 
+function parseRepeatCommand(text: string): { cleanText: string; quantity: number } | undefined {
+  const match = text.match(/\b(?:x\s*(\d+)|(\d+)\s*x)\b/i);
+  if (!match) return undefined;
+  const quantity = Number.parseInt(match[1] ?? match[2] ?? '', 10);
+  if (!Number.isFinite(quantity) || quantity <= 1) return undefined;
+  const cleanText = text
+    .replace(/\b(?:x\s*\d+|\d+\s*x)\b/i, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleanText ? { cleanText, quantity: Math.min(quantity, 20) } : undefined;
+}
+
 export function performAction(initial: GameState, requested: GameAction, fieldPorts?: FieldActionPorts): ActionOutcome {
+  if (requested.type === 'command') {
+    const repeated = parseRepeatCommand(requested.text);
+    if (repeated) {
+      const baseAction = resolveCommand(initial, repeated.cleanText);
+      if (baseAction.type === 'invalidCommand') return fail(structuredClone(initial), `No entiendo la orden "${requested.text}".`);
+      let state = structuredClone(initial);
+      const events: WorldEvent[] = [];
+      let outcome: ActionOutcome | undefined;
+      let executed = 0;
+      for (let index = 0; index < repeated.quantity; index += 1) {
+        outcome = performAction(state, baseAction, fieldPorts);
+        state = outcome.state;
+        events.push(...outcome.events);
+        executed += 1;
+        if (outcome.heading === 'Orden inválida' || outcome.heading === 'Señal perdida') break;
+      }
+      return {
+        state,
+        heading: `Repetición ×${executed}`,
+        narrative: outcome?.narrative ?? `Se ejecutó la orden ${executed} veces.`,
+        roll: outcome?.roll,
+        events,
+        consequence: outcome?.consequence,
+      };
+    }
+  }
+  if (requested.type === 'repeat') {
+    const quantity = Math.max(1, Math.min(Math.floor(requested.quantity), 20));
+    let state = structuredClone(initial);
+    const events: WorldEvent[] = [];
+    let outcome: ActionOutcome | undefined;
+    let executed = 0;
+    for (let index = 0; index < quantity; index += 1) {
+      outcome = performAction(state, requested.action, fieldPorts);
+      state = outcome.state;
+      events.push(...outcome.events);
+      executed += 1;
+      if (outcome.heading === 'Orden inválida' || outcome.heading === 'Señal perdida') break;
+    }
+    return {
+      state,
+      heading: `Repetición ×${executed}`,
+      narrative: outcome?.narrative ?? `Se ejecutó la orden ${executed} veces.`,
+      roll: outcome?.roll,
+      events,
+      consequence: outcome?.consequence,
+    };
+  }
   let state = structuredClone(initial);
   const action = requested.type === 'command' ? resolveCommand(state, requested.text) : requested;
   if (state.player.health <= 0) return fail(state, 'La señal biométrica se extinguió. Esta partida terminó; inicia una nueva para volver al campo.');

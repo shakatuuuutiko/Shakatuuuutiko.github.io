@@ -618,12 +618,12 @@ for (const text of unresolvedCommands) {
   assert(JSON.stringify(rejected.state) === JSON.stringify(before), `an unresolved command must not mutate or advance the world: ${text}`);
 }
 const semanticCommands: Array<[string, string]> = [
-  ['buscar criaturas', 'attack'],
+  ['buscar criaturas', 'scan'],
   ['explorar ruta', 'scout'],
   ['explorar brecha', 'scan'],
-  ['explorar bestias', 'attack'],
-  ['buscar bestias', 'attack'],
-  ['localizar fauna', 'attack'],
+  ['explorar bestias', 'scan'],
+  ['buscar bestias', 'scan'],
+  ['localizar fauna', 'scan'],
   ['reconocer el territorio', 'scout'],
   ['sondear anomalias', 'scan'],
 ];
@@ -643,6 +643,21 @@ for (const text of ambiguousCommands) {
   const rejected = performGameAction(before, parsed, observedFieldPorts);
   assert(JSON.stringify(rejected.state) === JSON.stringify(before), `an ambiguous paraphrase must not mutate or advance the world: ${text}`);
 }
+const repeatBase = structuredClone(state);
+const repeatManualStep1 = performAction(structuredClone(repeatBase), { type: 'command', text: 'buscar recursos' });
+const repeatManual = performAction(repeatManualStep1.state, { type: 'command', text: 'buscar recursos' });
+const repeatCommand = performAction(structuredClone(repeatBase), { type: 'command', text: 'buscar recursos x2' });
+const repeatCommandAgain = performAction(structuredClone(repeatBase), { type: 'command', text: 'buscar recursos x2' });
+assert(repeatCommand.heading === 'Repetición ×2', 'xN commands must report repeated execution');
+assert(repeatCommand.state.tick === repeatBase.tick + 2 && repeatCommand.state.worldTick === repeatBase.worldTick, 'xN commands must advance action ticks once per repetition without advancing shared world time');
+assert(JSON.stringify(repeatCommand.state) === JSON.stringify(repeatManual.state), 'xN command repetition must preserve per-action outcomes and determinism');
+assert(JSON.stringify(repeatCommand.state) === JSON.stringify(repeatCommandAgain.state), 'the same xN command from the same state must be deterministic');
+const repeatFauna = performAction(structuredClone(state), { type: 'command', text: 'buscar bestias x2' }, observedFieldPorts);
+assert(repeatFauna.heading === 'Repetición ×2', 'fauna search repetition must execute as a repeated search action');
+assert(repeatFauna.state.tick === state.tick + 2, 'repeated fauna search must consume one tick per repetition');
+assert(!repeatFauna.state.expedition, 'repeated fauna search must not force combat/expedition side effects');
+const repeatInvalid = performAction(structuredClone(state), { type: 'command', text: 'viajar a asentamiento inexistente x3' });
+assert(repeatInvalid.heading === 'Acción bloqueada' && repeatInvalid.state.tick === state.tick, 'repeated invalid commands must fail without consuming ticks');
 const wait = performAction(state, { type: 'wait' });
 assert(wait.state.tick === initialTick + 1 && wait.state.worldTick === state.worldTick && wait.state.day === state.day && wait.state.hour === state.hour, 'a valid action must not advance the real-time world clock');
 const forage = performAction(state, { type: 'forage' });
