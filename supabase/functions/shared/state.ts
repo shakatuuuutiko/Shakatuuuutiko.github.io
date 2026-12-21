@@ -38,6 +38,7 @@ function legacyChunk(world: WorldState): WorldChunkState | undefined {
 export function splitGameState(
   state: GameState,
   startLocationId: string,
+  sourceChunks?: readonly WorldChunkState[],
 ): { world: WorldState; character: CharacterState; chunks: WorldChunkState[] } {
   const {
     tick: _tick,
@@ -71,7 +72,7 @@ export function splitGameState(
     byChunk.set(id, createWorldChunkState({
       id,
       ...coordinates,
-      lastSimulatedWorldTick: state.worldTick,
+      lastSimulatedWorldTick: sourceChunks?.find((chunk) => chunk.id === id)?.lastSimulatedWorldTick ?? state.worldTick,
       locations: [],
       creatures: [],
       npcs: [],

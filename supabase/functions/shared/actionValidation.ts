@@ -1,8 +1,10 @@
-import type { GameAction } from '../../../src/engine/actions.ts';
+import type { ActionBase, GameAction } from '../../../src/engine/actions.ts';
 import { CRAFTING_RECIPES } from '../../../src/engine/crafting.ts';
 import { RESEARCH_BLUEPRINTS, RESEARCH_METHODS } from '../../../src/engine/research.ts';
 
 type JsonRecord = Record<string, unknown>;
+type FieldType = 'string' | 'number';
+type ActionSchema = { required: Record<string, FieldType>; optional: Record<string, FieldType> };
 
 export class ActionRequestError extends Error {
   constructor(message: string, readonly status: number) {
@@ -15,59 +17,107 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const REQUIRED_TEXT: Record<string, string[]> = {
-  travel: ['locationId'], enterScar: ['scarId'], exploreScar: ['mode'], attack: ['targetId'],
-  buy: ['itemKey'], sell: ['itemId'], craft: ['recipeId'], research: ['method'], repair: ['itemId'], modify: ['itemId'],
-  dismantle: ['itemId'], installCyberware: [], equip: ['itemId'], useItem: ['itemId'],
-  joinFaction: ['factionId'], foundOrganization: ['name'], interactNpc: ['npcId', 'approach'],
-  learnSkill: ['name'], train: ['skillId'], acceptMission: ['missionId'], completeMission: ['missionId'],
-  invalidCommand: ['text'], command: ['text'],
-  wait: [], scout: [], scan: [], extract: [], forage: [],
-};
-
-/** Validates an untrusted multiplayer action before it reaches the shared mechanical engine. */
-export function parseAction(value: unknown): GameAction {
-  if (!isRecord(value) || typeof value.type !== 'string') throw new ActionRequestError('La acción no es válida.', 400);
-  const required = REQUIRED_TEXT[value.type];
-  if (!required) throw new ActionRequestError('Ese tipo de acción no está permitido.', 400);
-  for (const key of required) {
-    if (typeof value[key] !== 'string' || (value[key] as string).length > 1000) {
+function validateField(key: string, value: unknown, type: FieldType): void {
+  if (type === 'number') {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 1000) {
       throw new ActionRequestError(`Falta un valor válido para ${key}.`, 400);
     }
+    return;
   }
-  if (value.type === 'exploreScar' && !['survey', 'salvage', 'hunt'].includes(String(value.mode))) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 1000) {
+    throw new ActionRequestError(`Falta un valor válido para ${key}.`, 400);
+  }
+}
+
+const ACTION_SCHEMAS: Record<string, ActionSchema> = {
+  travel: { required: { locationId: 'string' }, optional: {} },
+  scout: { required: {}, optional: {} },
+  scan: { required: {}, optional: {} },
+  enterScar: { required: { scarId: 'string' }, optional: {} },
+  exploreScar: { required: { mode: 'string' }, optional: { combatStyle: 'string' } },
+  extract: { required: {}, optional: {} },
+  attack: { required: { targetId: 'string' }, optional: { style: 'string' } },
+  bondCreature: { required: { targetId: 'string', method: 'string' }, optional: {} },
+  extractCreaturePower: { required: { targetId: 'string' }, optional: {} },
+  trainBloodline: { required: { targetId: 'string' }, optional: {} },
+  releaseCreature: { required: { targetId: 'string' }, optional: {} },
+  forage: { required: {}, optional: {} },
+  searchFauna: { required: {}, optional: {} },
+  buy: { required: { itemKey: 'string' }, optional: { quantity: 'number' } },
+  sell: { required: { itemId: 'string' }, optional: { quantity: 'number' } },
+  craft: { required: { recipeId: 'string' }, optional: {} },
+  research: { required: { method: 'string' }, optional: { domain: 'string', targetId: 'string', projectId: 'string' } },
+  repair: { required: { itemId: 'string' }, optional: {} },
+  modify: { required: { itemId: 'string' }, optional: {} },
+  dismantle: { required: { itemId: 'string' }, optional: {} },
+  installCyberware: { required: {}, optional: { itemId: 'string' } },
+  equip: { required: { itemId: 'string' }, optional: {} },
+  useItem: { required: { itemId: 'string' }, optional: {} },
+  joinFaction: { required: { factionId: 'string' }, optional: {} },
+  foundOrganization: { required: { name: 'string' }, optional: {} },
+  interactNpc: { required: { npcId: 'string', approach: 'string' }, optional: {} },
+  learnSkill: { required: { name: 'string' }, optional: {} },
+  train: { required: { skillId: 'string' }, optional: {} },
+  acceptMission: { required: { missionId: 'string' }, optional: {} },
+  completeMission: { required: { missionId: 'string' }, optional: {} },
+  invalidCommand: { required: { text: 'string' }, optional: {} },
+  command: { required: { text: 'string' }, optional: {} },
+  wait: { required: {}, optional: {} },
+  repeat: { required: { quantity: 'number' }, optional: {} },
+};
+
+/** Validates and sanitizes an untrusted multiplayer action before it reaches the shared engine. */
+export function parseAction(value: unknown, depth = 0): GameAction {
+  if (!isRecord(value) || typeof value.type !== 'string') throw new ActionRequestError('La acción no es válida.', 400);
+  const schema = Object.prototype.hasOwnProperty.call(ACTION_SCHEMAS, value.type)
+    ? ACTION_SCHEMAS[value.type]
+    : undefined;
+  if (!schema) throw new ActionRequestError('Ese tipo de acción no está permitido.', 400);
+
+  const clean: JsonRecord = { type: value.type };
+  for (const [key, type] of Object.entries(schema.required)) {
+    validateField(key, value[key], type);
+    clean[key] = value[key];
+  }
+  for (const [key, type] of Object.entries(schema.optional)) {
+    if (value[key] === undefined) continue;
+    validateField(key, value[key], type);
+    clean[key] = value[key];
+  }
+
+  if (value.type === 'repeat') {
+    if (depth > 0) throw new ActionRequestError('Las repeticiones no pueden anidarse.', 400);
+    if (!isRecord(value.action)) throw new ActionRequestError('La acción repetida no es válida.', 400);
+    clean.action = parseAction(value.action, depth + 1) as ActionBase;
+  }
+  if (value.type === 'bondCreature' && !['domar', 'esclavizar'].includes(String(clean.method))) {
+    throw new ActionRequestError('El método de vinculación no es válido.', 400);
+  }
+  if (value.type === 'exploreScar' && !['survey', 'salvage', 'hunt'].includes(String(clean.mode))) {
     throw new ActionRequestError('El modo de exploración no es válido.', 400);
   }
-  if (value.type === 'exploreScar' && value.combatStyle !== undefined && !['auto', 'ranged', 'melee'].includes(String(value.combatStyle))) {
+  if (value.type === 'exploreScar' && clean.combatStyle !== undefined && !['auto', 'ranged', 'melee'].includes(String(clean.combatStyle))) {
     throw new ActionRequestError('El estilo de combate no es válido.', 400);
   }
-  if (value.type === 'attack' && value.style !== undefined && !['auto', 'ranged', 'melee'].includes(String(value.style))) {
+  if (value.type === 'attack' && clean.style !== undefined && !['auto', 'ranged', 'melee'].includes(String(clean.style))) {
     throw new ActionRequestError('El estilo de combate no es válido.', 400);
   }
-  if (value.type === 'craft' && !CRAFTING_RECIPES.some((recipe) => recipe.id === value.recipeId)) {
+  if (value.type === 'craft' && !CRAFTING_RECIPES.some((recipe) => recipe.id === clean.recipeId)) {
     throw new ActionRequestError('La receta no es válida.', 400);
   }
   if (value.type === 'research') {
-    if (!RESEARCH_METHODS.some((method) => method.id === value.method)) throw new ActionRequestError('El método de investigación no es válido.', 400);
-    for (const key of ['domain', 'targetId', 'projectId']) {
-      if (value[key] !== undefined && (typeof value[key] !== 'string' || !(value[key] as string).trim() || (value[key] as string).length > 1000)) {
-        throw new ActionRequestError(`El valor de ${key} no es válido.`, 400);
-      }
-    }
-    if (value.domain !== undefined && !RESEARCH_BLUEPRINTS.some((blueprint) => blueprint.domain === value.domain)) {
+    if (!RESEARCH_METHODS.some((method) => method.id === clean.method)) throw new ActionRequestError('El método de investigación no es válido.', 400);
+    if (clean.domain !== undefined && !RESEARCH_BLUEPRINTS.some((blueprint) => blueprint.domain === clean.domain)) {
       throw new ActionRequestError('La disciplina de investigación no es válida.', 400);
     }
-    const hasTarget = typeof value.targetId === 'string' && value.targetId.trim().length > 0;
-    const hasProject = typeof value.projectId === 'string' && value.projectId.trim().length > 0;
-    if ((value.method === 'reverse_engineering' || value.method === 'information_theft') && !hasTarget && !hasProject) {
+    const hasTarget = typeof clean.targetId === 'string' && clean.targetId.trim().length > 0;
+    const hasProject = typeof clean.projectId === 'string' && clean.projectId.trim().length > 0;
+    if ((clean.method === 'reverse_engineering' || clean.method === 'information_theft') && !hasTarget && !hasProject) {
       throw new ActionRequestError('Este método requiere un objeto o una facción como fuente, o un proyecto existente.', 400);
     }
   }
-  if (value.type === 'interactNpc' && !['conversar', 'negociar', 'presionar'].includes(String(value.approach))) {
+  if (value.type === 'interactNpc' && !['conversar', 'negociar', 'presionar'].includes(String(clean.approach))) {
     throw new ActionRequestError('El enfoque de interacción no es válido.', 400);
   }
-  if (value.quantity !== undefined && (typeof value.quantity !== 'number' || !Number.isInteger(value.quantity) || value.quantity < 1 || value.quantity > 1000)) {
-    throw new ActionRequestError('La cantidad solicitada no es válida.', 400);
-  }
-  return value as unknown as GameAction;
+  return clean as unknown as GameAction;
 }

@@ -372,7 +372,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
       const state = composeGameState(worldState, characterState, updatedChunks.length ? updatedChunks : undefined);
       const outcome = performGameAction(state, action);
       if (outcome.state.actionCount === state.actionCount) return outcome;
-      const split = splitGameState(outcome.state, worldState.startLocationId);
+      const split = splitGameState(outcome.state, worldState.startLocationId, updatedChunks);
       const { data: version, error } = await client.rpc('commit_character_action_v2', {
         p_world_id: worldId,
         p_character_id: characterId,
@@ -384,11 +384,20 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
       });
       if (error) throw error;
       if (version !== null) {
-        const resultingChunks = await loadNeighborhoodChunks(client, worldId, split.character.currentChunkId);
-        return {
-          ...outcome,
-          state: composeGameState(split.world, split.character, resultingChunks),
-        };
+        try {
+          const resultingChunks = await loadNeighborhoodChunks(client, worldId, split.character.currentChunkId);
+          return {
+            ...outcome,
+            state: composeGameState(split.world, split.character, resultingChunks),
+          };
+        } catch {
+          // The action was already committed; falling back to the committed chunks avoids a 500
+          // that would invite the client to retry and duplicate the action.
+          return {
+            ...outcome,
+            state: composeGameState(split.world, split.character, split.chunks),
+          };
+        }
       }
     }
     throw new RequestError('El mundo cambió mientras se resolvía tu acción. Vuelve a intentarlo.', 409);

@@ -438,11 +438,19 @@ function salvageScarContent(state: GameState, scar: GameState['scars'][number]):
 export function resolveCommand(state: GameState, text: string): ActionBase {
   const command = normalizeCommandText(text);
   const findNamed = <T,>(entries: readonly T[], getName: (entry: T) => string) => {
+    const normalizedName = (entry: T) => getName(entry).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
     const matches = entries.filter((entry) => {
-      const name = getName(entry).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+      const name = normalizedName(entry);
       return Boolean(name) && command.includes(name);
     });
-    return { entry: matches.length === 1 ? matches[0] : undefined, count: matches.length };
+    if (matches.length === 0) return { entry: undefined, count: 0 };
+    const distinctNames = Array.from(new Set(matches.map(normalizedName)));
+    if (distinctNames.length === 1) return { entry: matches[0]!, count: 1 };
+    const longest = Math.max(...distinctNames.map((name) => name.length));
+    const specific = matches.filter((entry) => normalizedName(entry).length === longest);
+    return new Set(specific.map(normalizedName)).size === 1
+      ? { entry: specific[0]!, count: 1 }
+      : { entry: undefined, count: distinctNames.length };
   };
   if (/\b(extraer|robar)\b/.test(command) && /\b(poder|capacidad|habilidad|eco)\b/.test(command)) {
     const candidates = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0 && creature.bond?.ownerId === state.player.id);
@@ -461,7 +469,7 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     return state.expedition ? { type: 'exploreScar', mode: 'survey' } : { type: 'searchFauna' };
   }
   if (intent.kind === 'exploreRoute') return { type: 'scout' };
-  if (/\b(viajar|ir a|desplazarme|moverme)\b/.test(command)) {
+  if (/\b(viajar|ir a|ir al|desplazarme|moverme)\b/.test(command)) {
     const destination = findNamed(state.locations, (entry) => entry.name);
     return destination.entry ? { type: 'travel', locationId: destination.entry.id } : { type: 'invalidCommand', text };
   }
@@ -515,7 +523,11 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
       const label = entry.label.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
       return command.includes(label) || command.includes(entry.itemKey);
     }) ?? [];
-    return listings.length === 1 ? { type: 'buy', itemKey: listings[0]!.itemKey } : { type: 'invalidCommand', text };
+    const quantityMatch = command.match(/\b(?:comprar|adquirir)\s+(\d+)\b/);
+    const parsedQuantity = quantityMatch ? Number.parseInt(quantityMatch[1]!, 10) : 1;
+    if (!Number.isFinite(parsedQuantity) || parsedQuantity < 1) return { type: 'invalidCommand', text };
+    const quantity = Math.min(parsedQuantity, 20);
+    return listings.length === 1 ? { type: 'buy', itemKey: listings[0]!.itemKey, quantity } : { type: 'invalidCommand', text };
   }
   if (/\b(vender|ofrecer)\b/.test(command)) {
     const item = findNamed(state.player.inventory, (entry) => entry.name);
@@ -592,6 +604,12 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     const offer = findNamed(learnableSkills, (skill) => skill.name);
     return offer.entry ? { type: 'learnSkill', name: offer.entry.name } : { type: 'invalidCommand', text };
   }
+  if (/\b(entrenar|adiestrar)\b/.test(command) && /\b(linaje|sangre|estirpe)\b/.test(command)) {
+    const candidates = state.creatures.filter((creature) => creature.bond?.ownerId === state.player.id);
+    const match = findNamed(candidates, (entry) => entry.name);
+    const target = match.entry ?? (candidates.length === 1 ? candidates[0] : undefined);
+    return target ? { type: 'trainBloodline', targetId: target.id } : { type: 'invalidCommand', text };
+  }
   if (command.includes('entrenar')) {
     const skill = findNamed(state.player.skills, (entry) => entry.name);
     return skill.entry ? { type: 'train', skillId: skill.entry.id } : { type: 'invalidCommand', text };
@@ -599,34 +617,44 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
   return { type: 'invalidCommand', text };
 }
 
-function parseRepeatCommand(text: string): { cleanText: string; quantity: number } | undefined {
-  const match = text.match(/\b(?:x\s*(\d+)|(\d+)\s*x)\b/i);
+function parseRepeatCommand(text: string): { cleanText: string; quantity: number; clamped: boolean } | undefined {
+  const match = text.match(/(?:^|\s)(?:x\s*(\d+)|(\d+)\s*x)(?=\s|$)/i);
   if (!match) return undefined;
   const quantity = Number.parseInt(match[1] ?? match[2] ?? '', 10);
-  if (!Number.isFinite(quantity) || quantity <= 1) return undefined;
+  if (!Number.isFinite(quantity) || quantity === 1) return undefined;
   const cleanText = text
-    .replace(/\b(?:x\s*\d+|\d+\s*x)\b/i, ' ')
+    .replace(/(?:^|\s)(?:x\s*\d+|\d+\s*x)(?=\s|$)/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  return cleanText ? { cleanText, quantity: Math.min(quantity, 20) } : undefined;
+  return cleanText ? { cleanText, quantity: Math.min(quantity, 20), clamped: quantity > 20 } : undefined;
+}
+
+function shouldStopRepeat(outcome: ActionOutcome): boolean {
+  return outcome.heading === 'Orden inválida' || outcome.heading === 'Señal perdida' || outcome.heading === 'Acción bloqueada';
 }
 
 export function performAction(initial: GameState, requested: GameAction, fieldPorts?: FieldActionPorts): ActionOutcome {
   if (requested.type === 'command') {
     const repeated = parseRepeatCommand(requested.text);
     if (repeated) {
-      const baseAction = resolveCommand(initial, repeated.cleanText);
-      if (baseAction.type === 'invalidCommand') return fail(structuredClone(initial), `No entiendo la orden "${requested.text}".`);
+      if (repeated.quantity < 1) return fail(structuredClone(initial), `La repetición debe ser al menos ×1.`);
+      const initialAction = resolveCommand(initial, repeated.cleanText);
+      if (initialAction.type === 'invalidCommand') return fail(structuredClone(initial), `No entiendo la orden "${requested.text}".`);
       let state = structuredClone(initial);
       const events: WorldEvent[] = [];
       let outcome: ActionOutcome | undefined;
       let executed = 0;
       for (let index = 0; index < repeated.quantity; index += 1) {
+        const baseAction = resolveCommand(state, repeated.cleanText);
+        if (baseAction.type === 'invalidCommand') {
+          outcome = fail(state, `No entiendo la orden "${requested.text}".`);
+          return { ...outcome, events };
+        }
         outcome = performAction(state, baseAction, fieldPorts);
         state = outcome.state;
         events.push(...outcome.events);
         executed += 1;
-        if (outcome.heading === 'Orden inválida' || outcome.heading === 'Señal perdida') break;
+        if (shouldStopRepeat(outcome) || outcome.state.player.health <= 0) return { ...outcome, events };
       }
       return {
         state,
@@ -649,7 +677,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       state = outcome.state;
       events.push(...outcome.events);
       executed += 1;
-      if (outcome.heading === 'Orden inválida' || outcome.heading === 'Señal perdida') break;
+      if (shouldStopRepeat(outcome) || outcome.state.player.health <= 0) return { ...outcome, events };
     }
     return {
       state,
@@ -1130,7 +1158,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
     case 'searchFauna': {
       if (state.expedition) return fail(state, 'Dentro de una Cicatriz no rastreas fauna exterior; usa el reconocimiento del umbral.');
       if (!location) return fail(state, 'No hay un sector activo desde el que buscar fauna.');
-      const roll = rollCheck(state, 'search-fauna', 'percepcion', ['supervivencia', 'rastreo', 'caza', 'percepcion aumentada'], 8 + Math.floor(location.danger / 2));
+      const roll = rollCheck(state, 'search-fauna', 'ingenio', ['supervivencia', 'rastreo', 'caza', 'percepcion aumentada'], 8 + Math.floor(location.danger / 2));
       const candidates = state.creatures.filter((creature) =>
         creature.locationId === state.currentLocationId && creature.health > 0 && !creature.bond?.ownerId
       );
@@ -1143,10 +1171,15 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       for (const creature of revealed) {
         creature.discovered = true;
         state.discoveries = Array.from(new Set([...state.discoveries, creature.id]));
+        state.knownCreatureIds = Array.from(new Set([...state.knownCreatureIds, creature.id]));
       }
       const listed = (revealed.length ? revealed : candidates.slice(0, 3)).map((creature) => creature.name);
       const evidence = listed.length ? ` Rastros confirmados: ${listed.join(', ')}.` : ` No hay fauna viva registrada en ${location.name}; explora una ruta para encontrar nuevos territorios.`;
-      const discoveredNote = revealed.length ? ` Identificas ${revealed.length} presencia(s) local(es).` : ' Las señales coinciden con fauna ya registrada.';
+      const discoveredNote = !candidates.length
+        ? ' No hay rastros frescos que añadir al registro.'
+        : revealed.length
+          ? ` Identificas ${revealed.length} presencia(s) local(es).`
+          : ' Las señales coinciden con fauna ya registrada.';
       return advance(state, 'Búsqueda de fauna', `Exploras el entorno buscando bestias sin iniciar combate.${discoveredNote}${evidence}`, withRoll('Rastreo', roll), 'descubrimiento');
     }
     case 'buy': {
@@ -1346,11 +1379,11 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);
       if (!item) return fail(state, 'El objeto que intentas reparar no está en el inventario.');
       if (item.condition >= 100) return fail(state, `${item.name} no necesita reparación.`);
-      if (itemCount(state.player.inventory, 'metal') < 1) return fail(state, 'Reparación bloqueada: falta una unidad de chatarra metálica.');
+      if (itemCount(state.player.inventory.filter((candidate) => candidate.id !== item.id), 'metal') < 1) return fail(state, 'Reparación bloqueada: falta una unidad de chatarra metálica.');
       const toolkitBonus = toolHas(state, 'mantenimiento') ? 15 : 0;
       const workshopBonus = locationHasService(location, 'reparación') ? 15 : 0;
       const repairAmount = 35 + Math.min(15, getSkill(state, ['electrónica']) * 2) + toolkitBonus + workshopBonus;
-      state.player.inventory = consumeByKey(state.player.inventory, 'metal', 1).map((candidate) => candidate.id === item.id ? { ...candidate, condition: Math.min(100, candidate.condition + repairAmount) } : candidate);
+      state.player.inventory = consumeByKey(state.player.inventory, 'metal', 1, item.id).map((candidate) => candidate.id === item.id ? { ...candidate, condition: Math.min(100, candidate.condition + repairAmount) } : candidate);
       const bonusNote = [toolkitBonus ? 'kit de herramientas +15' : '', workshopBonus ? 'taller de reparación +15' : ''].filter(Boolean).join(' · ');
       return advance(state, `Reparación · ${item.name}`, `Usas una unidad de chatarra metálica y recuperas hasta ${repairAmount} puntos de condición gracias a calibración electrónica${bonusNote ? ` (${bonusNote})` : ''}.`);
     }

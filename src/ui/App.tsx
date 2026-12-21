@@ -470,7 +470,7 @@ function Badge({ children, tone = '' }: { children: React.ReactNode; tone?: stri
 function ActionButton({ children, onClick, icon: Icon, tone = '', disabled = false, title }: {
   children: React.ReactNode; onClick: () => void; icon?: LucideIcon; tone?: string; disabled?: boolean; title?: string;
 }) {
-  return <button className={`action-button ${tone}`} onClick={onClick} disabled={disabled} title={title}>
+  return <button type="button" className={`action-button ${tone}`} onClick={onClick} disabled={disabled} title={title}>
     {Icon && <Icon size={15} strokeWidth={1.8} />}<span>{children}</span>
   </button>;
 }
@@ -1059,14 +1059,14 @@ function SettingsModal({ state, presentation, onClose, onUpdate, onNew, onExport
   </section></div>;
 }
 
-function CommandDock({ onSubmit, busy }: { onSubmit: (text: string) => void; busy: boolean }) {
+function CommandDock({ onSubmit, busy }: { onSubmit: (text: string) => void | Promise<boolean>; busy: boolean }) {
   const [command, setCommand] = useState('');
-  const submit = (event: React.FormEvent) => {
+  const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     const text = command.trim();
     if (!text || busy) return;
-    onSubmit(text);
-    setCommand('');
+    const accepted = await onSubmit(text);
+    if (accepted !== false) setCommand('');
   };
   return <div className="command-dock"><div className="command-hint"><Terminal size={14} /><span>COMANDO / INTENCIÓN</span><small>El motor valida toda consecuencia</small></div><form onSubmit={submit}><span className="prompt-symbol">&gt;_</span><input value={command} onChange={(event) => setCommand(event.target.value)} placeholder="Escribe: escanear, explorar, extraer, descansar…" aria-label="Comando del juego" disabled={busy} /><button type="submit" disabled={!command.trim() || busy}>{busy ? <Activity size={16} className="spin" /> : <ChevronRight size={17} />}<span>EJECUTAR</span></button></form></div>;
 }
@@ -1224,8 +1224,8 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
     }
   }, []);
 
-  const act = useCallback(async (action: GameAction) => {
-    if (!game || busy || game.player.health <= 0) return;
+  const act = useCallback(async (action: GameAction): Promise<boolean> => {
+    if (!game || busy || game.player.health <= 0) return false;
     setBusy(true);
     try {
       const outcome = multiplayer
@@ -1235,7 +1235,7 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
       const next = outcome.state;
       if (next.actionCount === game.actionCount) {
         if (outcome.heading === 'Acción bloqueada') setToast(outcome.narrative);
-        return;
+        return false;
       }
       // Commit deterministic mechanics first: the autosave effect runs before any remote narration await.
       setGame(next);
@@ -1250,20 +1250,22 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
       }
       if (narration.warning) setToast(narration.warning);
       else if (outcome.heading === 'Acción bloqueada') setToast(outcome.narrative);
+      return true;
     } catch (error) {
       setToast(error instanceof Error ? error.message : 'La acción no pudo resolverse.');
+      return false;
     } finally {
       setBusy(false);
     }
   }, [game, busy, presentation.narratorSettings, multiplayer]);
 
-  const submitCommand = useCallback((text: string) => {
+  const submitCommand = useCallback(async (text: string): Promise<boolean> => {
     const panel = parsePanelNavigation(text);
     if (panel) {
       changePanel(panel);
-      return;
+      return true;
     }
-    void act({ type: 'command', text });
+    return act({ type: 'command', text });
   }, [act, changePanel]);
 
   const updateNarratorSettings = useCallback((narratorSettings: PresentationState['narratorSettings']) => {
@@ -1326,7 +1328,7 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
         <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> TIEMPO DE MUNDO // DÍA {game.day} · {String(game.hour).padStart(2, '0')}:00</div><h1>{panelTitles[presentation.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{game.player.profession}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
         <div className="main-panel"><PanelView state={game} selectedPanel={presentation.selectedPanel} act={(action) => void act(action)} /></div>
         {lastRoll && <div className={`last-roll ${lastRoll.success ? 'success' : 'failure'}`}><div className="roll-icon"><Crosshair size={15} /></div><div><small>RESOLUCIÓN DEL MOTOR · {lastRoll.label}</small><b>{lastRoll.total} <i>vs</i> {lastRoll.target} <span>{lastRoll.success ? 'ÉXITO' : 'FALLO'}</span></b></div><button onClick={() => setLastRoll(undefined)} aria-label="Cerrar resultado"><X size={14} /></button></div>}
-        <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'hunt', combatStyle: 'melee' })}><Zap size={14} />Caza cuerpo a cuerpo</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear Cicatriz</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
+        <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'hunt', combatStyle: 'melee' })}><Zap size={14} />Caza cuerpo a cuerpo</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear Cicatriz</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'searchFauna' })}><Eye size={14} />Buscar fauna</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
         <CommandDock onSubmit={submitCommand} busy={busy} />
         <footer className="main-footer"><span>EL MOTOR RESUELVE · EL NARRADOR DESCRIBE</span><span>SEMILLA {game.seed} // {multiplayer ? 'MUNDO COMPARTIDO' : 'GUARDADO LOCAL'}</span></footer>
       </main>

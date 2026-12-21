@@ -155,6 +155,20 @@ const restoredResearch = composeGameState(splitResearch.world, splitResearch.cha
 const freshCharacter = newCharacterState(createCharacter('Ivo Rook', 'Cazador de Cicatrices', 'fresh-research-character'), proceduralResearch.currentLocationId, splitResearch.world);
 const freshCharacterGame = composeGameState(splitResearch.world, freshCharacter, splitResearch.chunks);
 assert(!('researchProjects' in splitResearch.world) && restoredResearch.unlockedRecipeIds.includes('survey_kit') && freshCharacterGame.unlockedRecipeIds.length === 0, 'multiplayer research and learned plans must persist per character rather than leak through shared world state');
+const cursorChunkId = proceduralResearch.loadedChunkIds[0]!;
+const cursorSource = createWorldChunkState({
+  id: cursorChunkId,
+  x: 0,
+  y: 0,
+  lastSimulatedWorldTick: proceduralResearch.worldTick - 5,
+  locations: [],
+  creatures: [],
+  npcs: [],
+  settlements: [],
+  scars: [],
+});
+const splitWithCursor = splitGameState(proceduralResearch, proceduralResearch.currentLocationId, [cursorSource]);
+assert(splitWithCursor.chunks.find((chunk) => chunk.id === cursorChunkId)?.lastSimulatedWorldTick === proceduralResearch.worldTick - 5, 'splitting state must preserve the original per-chunk simulation cursor');
 
 const reverseResearchState = createInitialWorld('reverse-research-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'reverse-research-seed'));
 maximizeResearchChecks(reverseResearchState);
@@ -382,6 +396,10 @@ for (const member of lineageTrainingState.creatures.filter((creature) => creatur
 lineageTarget.bond = { kind: 'domada', ownerId: lineageTrainingState.player.id, loyalty: 75, bondedAtTick: 0 };
 const trainedLineage = performAction(lineageTrainingState, { type: 'trainBloodline', targetId: lineageTarget.id }).state;
 assert(trainedLineage.creatures.find((creature) => creature.id === lineageTarget.id)?.lineageTier === 'intermedio' && trainedLineage.player.credits === lineageTrainingState.player.credits - 25, 'paid lineage training must advance shared evolvable bloodlines');
+const lineageCommand = resolveCommand(lineageTrainingState, 'entrenar linaje');
+assert(lineageCommand.type === 'trainBloodline' && lineageCommand.targetId === lineageTarget.id, 'lineage training must be resolvable from natural text');
+const lineageTextOutcome = performAction(structuredClone(lineageTrainingState), { type: 'command', text: 'entrenar linaje' });
+assert(lineageTextOutcome.state.tick === lineageTrainingState.tick + 1 && lineageTextOutcome.state.player.credits === lineageTrainingState.player.credits - 25, 'the lineage-training command must execute the paid action once');
 assert(state.player.inventory.every((item) => item.contextBiomeId === state.locations.find((location) => location.id === state.currentLocationId)?.biomeId), 'starting equipment must retain the current location biome context');
 
 const oldBiomeSave = structuredClone(state);
@@ -631,6 +649,29 @@ for (const [text, expected] of semanticCommands) {
   assert(resolveCommand(state, text).type === expected, `a natural paraphrase must resolve by intent: ${text} -> ${expected}`);
   assert(parsePanelNavigation(text) === undefined, `an action paraphrase must not become panel navigation: ${text}`);
 }
+const contractionState = structuredClone(state);
+const contractionSource = contractionState.locations.find((entry) => entry.id === contractionState.currentLocationId)!;
+const contractionTarget = contractionState.locations.find((entry) => entry.id === contractionSource.connections[0])!;
+contractionTarget.name = 'Puesto-X90';
+const contractionResolved = resolveCommand(contractionState, `ir al ${contractionTarget.name}`);
+assert(contractionResolved.type === 'travel' && contractionResolved.locationId === contractionTarget.id, 'contracted travel phrasing must resolve its destination');
+const contractionRepeat = performAction(structuredClone(contractionState), { type: 'command', text: `ir al ${contractionTarget.name} x2` });
+assert(contractionRepeat.state.currentLocationId === contractionTarget.id, 'a generated name containing X90 must not be consumed as a repeat marker');
+const faunaState = structuredClone(state);
+const localFauna = faunaState.creatures.find((creature) => creature.locationId === faunaState.currentLocationId && creature.health > 0 && !creature.bond?.ownerId);
+assert(localFauna, 'fauna tracking test needs local wildlife');
+localFauna.discovered = false;
+faunaState.discoveries = faunaState.discoveries.filter((id) => id !== localFauna.id);
+faunaState.knownCreatureIds = faunaState.knownCreatureIds.filter((id) => id !== localFauna.id);
+faunaState.player.attributes.ingenio = 100;
+for (const skill of faunaState.player.skills) skill.rank = 10;
+const faunaOutcome = performAction(faunaState, { type: 'command', text: 'buscar criaturas' });
+assert(faunaOutcome.state.tick === faunaState.tick + 1 && faunaOutcome.state.scars.length === faunaState.scars.length && !faunaOutcome.state.expedition, 'fauna tracking must be a local search without Scar or expedition side effects');
+assert(faunaOutcome.state.knownCreatureIds.includes(localFauna.id) && faunaOutcome.state.discoveries.includes(localFauna.id), 'successful fauna tracking must persist the creature in both discovery indexes');
+const emptyFaunaState = structuredClone(faunaState);
+for (const creature of emptyFaunaState.creatures) if (creature.locationId === emptyFaunaState.currentLocationId) creature.health = 0;
+const emptyFaunaOutcome = performAction(emptyFaunaState, { type: 'searchFauna' });
+assert(emptyFaunaOutcome.narrative.includes('No hay rastros frescos') && !emptyFaunaOutcome.narrative.includes('ya registrada'), 'an empty sector must not claim both no fauna and already-known fauna');
 const ambiguousCommands = [
   'explorar criaturas y rutas',
   'buscar bestias en la brecha',
@@ -658,6 +699,10 @@ assert(repeatFauna.state.tick === state.tick + 2, 'repeated fauna search must co
 assert(!repeatFauna.state.expedition, 'repeated fauna search must not force combat/expedition side effects');
 const repeatInvalid = performAction(structuredClone(state), { type: 'command', text: 'viajar a asentamiento inexistente x3' });
 assert(repeatInvalid.heading === 'Acción bloqueada' && repeatInvalid.state.tick === state.tick, 'repeated invalid commands must fail without consuming ticks');
+const repeatZero = performAction(structuredClone(state), { type: 'command', text: 'buscar recursos x0' });
+assert(repeatZero.heading === 'Acción bloqueada' && repeatZero.state.tick === state.tick, 'x0 must not silently execute the action once');
+const blockedRepeat = performAction(structuredClone(state), { type: 'repeat', action: { type: 'buy', itemKey: 'inexistente' }, quantity: 3 });
+assert(blockedRepeat.heading === 'Acción bloqueada' && blockedRepeat.state.tick === state.tick, 'a repeated blocked action must surface the block without consuming ticks');
 const wait = performAction(state, { type: 'wait' });
 assert(wait.state.tick === initialTick + 1 && wait.state.worldTick === state.worldTick && wait.state.day === state.day && wait.state.hour === state.hour, 'a valid action must not advance the real-time world clock');
 const forage = performAction(state, { type: 'forage' });
@@ -1079,6 +1124,14 @@ ammoState.player.credits = 1000;
 const ammunitionPurchase = performAction(ammoState, { type: 'buy', itemKey: ammoListing.itemKey, quantity: 1 });
 const boughtAmmunition = ammunitionPurchase.state.player.inventory.find((item) => item.subtype === ammoListing.itemKey);
 assert(boughtAmmunition?.category === 'material' && !boughtAmmunition.slot, 'purchased ammunition must not become an equippable weapon');
+const bulkBuyState = structuredClone(state);
+const bulkSettlement = bulkBuyState.settlements.find((entry) => entry.locationId === bulkBuyState.currentLocationId);
+const rationListing = bulkSettlement?.market.find((listing) => listing.itemKey === 'racion_compacta');
+assert(rationListing && rationListing.stock >= 3, 'bulk purchase test needs a stocked ration listing');
+const rationStockBefore = rationListing.stock;
+const bulkBuy = performAction(bulkBuyState, { type: 'command', text: `comprar 3 ${rationListing.label.toLowerCase()}` });
+const rationStockAfter = bulkBuy.state.settlements.find((entry) => entry.locationId === bulkBuy.state.currentLocationId)?.market.find((listing) => listing.itemKey === 'racion_compacta')?.stock;
+assert(bulkBuy.state.tick === bulkBuyState.tick + 1 && rationStockAfter === rationStockBefore - 3, 'a leading quantity must buy that many units in one action');
 
 const dialogueState = createInitialWorld('canon-dialogue-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'canon-dialogue-seed'));
 const contact = dialogueState.npcs.find((npc) => npc.locationId === dialogueState.currentLocationId);
@@ -1148,8 +1201,27 @@ assertActionRejected({ type: 'research', method: 'telepatia', domain: 'herramien
 assertActionRejected({ type: 'research', method: 'procedural', domain: 'alquimia' }, 'unknown research domains');
 assertActionRejected({ type: 'craft', recipeId: 'not_a_recipe' }, 'unknown crafting recipes');
 assertActionRejected({ type: 'teleport' }, 'unknown action types');
+assertActionRejected({ type: '__proto__' }, 'prototype-key action types');
+assertActionRejected({ type: 'constructor' }, 'constructor-key action types');
 assertActionRejected({ type: 'exploreScar', mode: 'loot' }, 'invalid Scar exploration modes');
 assertActionRejected({ type: 'buy', itemKey: 'x', quantity: 0 }, 'non-positive quantities');
+const validDirectActions: Array<[unknown, string]> = [
+  [{ type: 'bondCreature', targetId: 'creature-1', method: 'domar' }, 'bondCreature'],
+  [{ type: 'extractCreaturePower', targetId: 'creature-1' }, 'extractCreaturePower'],
+  [{ type: 'trainBloodline', targetId: 'creature-1' }, 'trainBloodline'],
+  [{ type: 'releaseCreature', targetId: 'creature-1' }, 'releaseCreature'],
+  [{ type: 'searchFauna' }, 'searchFauna'],
+  [{ type: 'repeat', action: { type: 'forage' }, quantity: 3 }, 'repeat'],
+];
+for (const [payload, expected] of validDirectActions) {
+  assert(parseAction(payload).type === expected, `action validation must accept ${expected}`);
+}
+assertActionRejected({ type: 'bondCreature', targetId: 'creature-1' }, 'bonding without a method');
+assertActionRejected({ type: 'bondCreature', targetId: 'creature-1', method: 'domar!' }, 'invalid bond methods');
+assertActionRejected({ type: 'trainBloodline' }, 'lineage training without a target');
+assertActionRejected({ type: 'repeat', action: { type: 'repeat', action: { type: 'forage' }, quantity: 2 }, quantity: 2 }, 'nested repeats');
+const parsedRepeat = parseAction({ type: 'repeat', action: { type: 'forage' }, quantity: 3 });
+assert(parsedRepeat.type === 'repeat' && parsedRepeat.action.type === 'forage' && parsedRepeat.quantity === 3, 'validated repeats must keep their nested action and quantity');
 assert(parseAction({ type: 'craft', recipeId: 'field_toolkit' }).type === 'craft', 'valid catalogue crafting actions must pass validation');
 
 const toolBase = createInitialWorld('field-tools-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'field-tools-seed'));
@@ -1198,6 +1270,14 @@ const repairWithout = performAction(repairBase, { type: 'repair', itemId: repair
 const repairWith = performAction(repairWithKitState, { type: 'repair', itemId: repairTarget.id });
 assert(repairWithout.state.player.inventory.find((item) => item.id === repairTarget.id)?.condition === 55, 'baseline repair must restore 35 condition without a toolkit');
 assert(repairWith.state.player.inventory.find((item) => item.id === repairTarget.id)?.condition === 70 && repairWith.narrative.includes('kit de herramientas +15'), 'equipped maintenance toolkit must add +15 to repair without consuming extra materials');
+const selfRepairBase = structuredClone(repairBase);
+const selfRepairTarget = selfRepairBase.player.inventory.find((item) => item.id === repairTarget.id)!;
+selfRepairTarget.name = 'Pieza metalica';
+selfRepairTarget.subtype = 'metal';
+selfRepairTarget.condition = 20;
+selfRepairBase.player.inventory = selfRepairBase.player.inventory.filter((item) => item.id === selfRepairTarget.id || !(item.name.toLowerCase().includes('metal') || item.subtype.includes('metal')));
+const selfRepair = performAction(selfRepairBase, { type: 'repair', itemId: selfRepairTarget.id });
+assert(selfRepair.heading === 'Acción bloqueada' && selfRepair.state.player.inventory.some((item) => item.id === selfRepairTarget.id), 'repair must not consume the item being repaired as its own scrap material');
 
 const waitFilterBase = structuredClone(toolState);
 waitFilterBase.player.health = 10;
@@ -1418,4 +1498,4 @@ completeResearchSave.researchProjects[0]!.completedAtTick = 1;
 completeResearchSave.unlockedRecipeIds = ['survey_kit'];
 assert(migrateGameState(completeResearchSave).researchProjects[0]?.status === 'completed', 'completed research projects with all plans unlocked must pass validation');
 
-console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; field tools; building services; field modification; expedition research restrictions; save research validation.');
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation.');

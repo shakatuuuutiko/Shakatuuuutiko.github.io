@@ -20,6 +20,7 @@ const purePanelCommand = /^(el |la |los |las |al |a )?(inventario|carga|equipo|f
 
 export function parsePanelNavigation(text: string): PanelId | undefined {
   const command = normalizeCommandText(text);
+  if (/(?:^|\s)(?:x\s*\d+|\d+\s*x)(?=\s|$)/.test(command)) return undefined;
   // Intent phrases such as "buscar criaturas" or "explorar brecha" are mechanical actions,
   // even though they contain a word that also names a panel.
   if (parseCommandIntent(command).kind !== 'none') return undefined;

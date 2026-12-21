@@ -82,7 +82,7 @@ export function parseCommandIntent(text: string): CommandIntent {
 
   const domains = [scar, route, fauna].filter(Boolean).length;
 
-  if (domains > 1) return { kind: 'ambiguous' };
+  if ((search || explore) && domains > 1) return { kind: 'ambiguous' };
 
   // "explorar brecha" es buscar una brecha (cicatriz), no escanear.
   if (explore) {
