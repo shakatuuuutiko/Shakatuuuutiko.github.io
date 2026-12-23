@@ -1,3 +1,5 @@
+import type { WorldThemeId } from './multiverse';
+
 export type Rarity = 'comun' | 'poco_comun' | 'raro' | 'epico' | 'anomalo' | 'reliquia';
 export type Quality = 'improvisada' | 'estandar' | 'refinada' | 'experimental';
 export type Environment = 'neon' | 'paramo' | 'ruinas' | 'cicatriz' | 'marisma' | 'orbital' | 'subterraneo';
@@ -12,7 +14,7 @@ export type ResearchMethod = 'procedural' | 'reverse_engineering' | 'information
 export type ResearchDomain = 'armamento' | 'proteccion' | 'herramientas' | 'ciberware' | 'arquitectura' | 'medicina';
 export const MAX_BONDED_CREATURES = 2;
 export const MAX_BEAST_POWERS = 3;
-export const GAME_SCHEMA_VERSION = 9;
+export const GAME_SCHEMA_VERSION = 11;
 
 export interface Attributes {
   fuerza: number;
@@ -344,6 +346,10 @@ export interface Expedition {
 export interface GameState {
   schemaVersion: number;
   seed: string;
+  /** Multiverse theme governing the world's setting and presentation. */
+  themeId?: WorldThemeId;
+  /** Player-chosen name for this world in the Nexo library. */
+  worldName?: string;
   /** Total state-changing operations; not a measure of elapsed world time. */
   tick: number;
   /** Hours advanced by the world simulation. */

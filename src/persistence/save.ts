@@ -1,10 +1,12 @@
 import { GAME_SCHEMA_VERSION, type GameState } from '../engine/types';
+import { getWorldTheme, type WorldThemeId } from '../engine/multiverse';
 import { legacyPresentationSnapshot, migrateGameState } from './gameStateMigration';
 export { migrateGameState } from './gameStateMigration';
 
 const DB_NAME = 'cazadores-cicatrices';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE = 'partidas';
+const MUNDOS = 'mundos';
 const SAVE_KEY = 'principal';
 const EMERGENCY_KEY = 'cazadores-cicatrices:respaldo-v2';
 const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
@@ -24,6 +26,34 @@ export interface LoadedGame {
   legacyPresentation?: unknown;
 }
 
+export interface LocalWorldSummary {
+  key: string;
+  name: string;
+  themeId: WorldThemeId;
+  playerName: string;
+  profession: string;
+  seed: string;
+  day: number;
+  hour: number;
+  savedAt: number;
+}
+
+function summarizeWorld(envelope: SaveEnvelope): LocalWorldSummary {
+  const state = envelope.state;
+  const theme = getWorldTheme(state.themeId);
+  return {
+    key: state.seed,
+    name: state.worldName ?? `${state.player.name} · ${theme.name}`,
+    themeId: theme.id,
+    playerName: state.player.name,
+    profession: state.player.profession,
+    seed: state.seed,
+    day: state.day,
+    hour: state.hour,
+    savedAt: envelope.savedAt,
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -40,6 +70,7 @@ function openDatabase(): Promise<IDBDatabase> {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+      if (!db.objectStoreNames.contains(MUNDOS)) db.createObjectStore(MUNDOS);
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error('No se pudo abrir el almacén de partidas.'));
@@ -78,8 +109,9 @@ async function persistEnvelope(envelope: SaveEnvelope): Promise<void> {
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORE, 'readwrite');
+      const transaction = db.transaction([STORE, MUNDOS], 'readwrite');
       transaction.objectStore(STORE).put(envelope, SAVE_KEY);
+      transaction.objectStore(MUNDOS).put(envelope, envelope.state.seed);
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo guardar la partida.'));
       transaction.onabort = () => reject(transaction.error ?? new Error('Se canceló el guardado.'));
@@ -98,18 +130,7 @@ export async function saveGame(state: GameState): Promise<void> {
   await operation;
 }
 
-async function readDatabaseSave(): Promise<LoadedSave | null> {
-  const db = await openDatabase();
-  let stored: unknown;
-  try {
-    stored = await new Promise<unknown>((resolve, reject) => {
-      const request = db.transaction(STORE, 'readonly').objectStore(STORE).get(SAVE_KEY);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error('No se pudo leer la partida guardada.'));
-    });
-  } finally {
-    db.close();
-  }
+function parseEnvelope(stored: unknown): LoadedSave | null {
   if (stored === undefined) return null;
   if (isRecord(stored) && 'state' in stored) {
     const savedAt = typeof stored.savedAt === 'number' && Number.isFinite(stored.savedAt) ? stored.savedAt : 0;
@@ -126,25 +147,102 @@ async function readDatabaseSave(): Promise<LoadedSave | null> {
   return { savedAt: 0, state: migrateGameState(stored), needsRewrite: true, legacyPresentation: legacyPresentationSnapshot(stored) };
 }
 
-export async function loadGame(): Promise<LoadedGame | null> {
+async function readDatabaseSave(key = SAVE_KEY, store = STORE): Promise<LoadedSave | null> {
+  const db = await openDatabase();
+  let stored: unknown;
+  try {
+    stored = await new Promise<unknown>((resolve, reject) => {
+      const request = db.transaction(store, 'readonly').objectStore(store).get(key);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error ?? new Error('No se pudo leer la partida guardada.'));
+    });
+  } finally {
+    db.close();
+  }
+  return parseEnvelope(stored);
+}
+
+export async function loadGame(key = SAVE_KEY): Promise<LoadedGame | null> {
   await pendingWrite;
   let databaseSave: LoadedSave | null = null;
   let databaseError: unknown;
+  const isActiveSlot = key === SAVE_KEY;
   try {
-    databaseSave = await readDatabaseSave();
+    if (isActiveSlot) {
+      databaseSave = await readDatabaseSave(SAVE_KEY, STORE);
+    } else {
+      databaseSave = await readDatabaseSave(key, MUNDOS);
+      if (!databaseSave) {
+        const active = await readDatabaseSave(SAVE_KEY, STORE);
+        if (active?.state.seed === key) databaseSave = active;
+      }
+    }
   } catch (error: unknown) {
     databaseError = error;
   }
-  const emergencySave = readEmergencyBackup();
+  const emergencySave = isActiveSlot ? readEmergencyBackup() : null;
   if (!databaseSave && !emergencySave) {
     if (databaseError) throw databaseError;
     return null;
   }
   const chosen = emergencySave && (!databaseSave || emergencySave.savedAt > databaseSave.savedAt) ? emergencySave : databaseSave!;
-  if (chosen.needsRewrite || chosen === emergencySave) {
+  if (chosen.needsRewrite || chosen === emergencySave || !isActiveSlot) {
     try { await saveGame(chosen.state); } catch { /* The emergency snapshot still restores the game without IndexedDB. */ }
   }
   return { state: chosen.state, legacyPresentation: chosen.legacyPresentation };
+}
+
+export async function listSavedWorlds(): Promise<LocalWorldSummary[]> {
+  await pendingWrite;
+  const db = await openDatabase();
+  let stored: unknown[];
+  try {
+    stored = await new Promise<unknown[]>((resolve, reject) => {
+      const request = db.transaction(MUNDOS, 'readonly').objectStore(MUNDOS).getAll();
+      request.onsuccess = () => resolve(request.result ?? []);
+      request.onerror = () => reject(request.error ?? new Error('No se pudo leer la biblioteca de mundos.'));
+    });
+  } finally {
+    db.close();
+  }
+  const worlds = new Map<string, LocalWorldSummary>();
+  for (const entry of stored) {
+    try {
+      const parsed = parseEnvelope(entry);
+      if (parsed) worlds.set(parsed.state.seed, summarizeWorld(parsed));
+    } catch { /* Ignore an unreadable world entry without blocking the library. */ }
+  }
+  try {
+    const active = await readDatabaseSave(SAVE_KEY, STORE);
+    if (active && !worlds.has(active.state.seed)) worlds.set(active.state.seed, summarizeWorld(active));
+  } catch { /* The active save is optional when the world library is readable. */ }
+  return [...worlds.values()].sort((first, second) => second.savedAt - first.savedAt);
+}
+
+export async function deleteSavedWorld(key: string): Promise<void> {
+  await pendingWrite;
+  const db = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction([STORE, MUNDOS], 'readwrite');
+      transaction.objectStore(MUNDOS).delete(key);
+      const active = transaction.objectStore(STORE).get(SAVE_KEY);
+      active.onsuccess = () => {
+        const parsed = parseEnvelope(active.result);
+        if (parsed?.state.seed === key) transaction.objectStore(STORE).delete(SAVE_KEY);
+      };
+      active.onerror = () => reject(active.error ?? new Error('No se pudo comprobar la partida activa.'));
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo borrar el mundo.'));
+      transaction.onabort = () => reject(transaction.error ?? new Error('Se canceló el borrado.'));
+    });
+  } finally {
+    db.close();
+  }
+  const active = readEmergencyBackup();
+  if (active?.state.seed === key) {
+    try { if (typeof localStorage !== 'undefined') localStorage.removeItem(EMERGENCY_KEY); } catch { /* IndexedDB deletion is authoritative. */ }
+  }
 }
 
 export async function deleteGame(): Promise<void> {
@@ -152,8 +250,14 @@ export async function deleteGame(): Promise<void> {
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
-      const transaction = db.transaction(STORE, 'readwrite');
-      transaction.objectStore(STORE).delete(SAVE_KEY);
+      const transaction = db.transaction([STORE, MUNDOS], 'readwrite');
+      const active = transaction.objectStore(STORE).get(SAVE_KEY);
+      active.onsuccess = () => {
+        const parsed = parseEnvelope(active.result);
+        if (parsed) transaction.objectStore(MUNDOS).delete(parsed.state.seed);
+        transaction.objectStore(STORE).delete(SAVE_KEY);
+      };
+      active.onerror = () => reject(active.error ?? new Error('No se pudo leer la partida activa.'));
       transaction.oncomplete = () => resolve();
       transaction.onerror = () => reject(transaction.error ?? new Error('No se pudo borrar la partida.'));
       transaction.onabort = () => reject(transaction.error ?? new Error('Se canceló el borrado.'));
@@ -187,4 +291,8 @@ export async function importGame(file: File): Promise<LoadedGame> {
   const state = migrateGameState(parsed);
   await saveGame(state);
   return { state, legacyPresentation };
+}
+
+export async function readSavedWorld(key: string): Promise<LoadedGame | null> {
+  return loadGame(key);
 }

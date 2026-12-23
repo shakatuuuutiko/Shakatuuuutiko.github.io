@@ -1,4 +1,5 @@
 import { GAME_SCHEMA_VERSION } from '../engine/types';
+import { DEFAULT_WORLD_THEME_ID, getWorldTheme, type WorldTheme, type WorldThemeId } from '../engine/multiverse';
 import type { Building, Character, Creature, Environment, Faction, FactionKind, GameState, Item, ItemCategory, Location, Mission, MissionObjectiveType, Npc, Rarity, RiskBand, Scar, ScarState, Settlement, WorldEvent } from '../engine/types';
 import { createRng, forkSeed, hashSeed, intBetween, pick, weighted, shuffle } from '../engine/random';
 import { CANON_FACTIONS, ENVIRONMENT_DETAILS, EXTRA_FACTION_SEEDS, ITEM_CATEGORY_BASE_PRICE, ITEM_MODIFIERS, ITEM_PREFIXES, ITEM_PROPERTIES, NAME_FAMILY, NAME_GIVEN, QUALITY_MULTIPLIERS, RARITY_MULTIPLIERS, REGION_SEEDS } from './datasets';
@@ -16,6 +17,34 @@ const sample = <T,>(rng: () => number, values: readonly T[], min: number, max: n
 const rangedSeedIndex = (seed: number, length: number): number => ((Math.trunc(seed) % length) + length) % length;
 const NAME_OPENINGS = ['Ael', 'Bran', 'Cyr', 'Dara', 'Esh', 'Fera', 'Gor', 'Ira', 'Kelm', 'Luth', 'Mora', 'Ner', 'Oru', 'Pha', 'Ryn', 'Sola', 'Tav', 'Ura', 'Vey', 'Zan'];
 const NAME_ENDINGS = ['a', 'en', 'ir', 'os', 'um', 'eth', 'ara', 'or', 'is', 'uun', 'el', 'ai'];
+const THEME_TEXT_KEYS = new Set(['name', 'description', 'title', 'objective', 'activity', 'hiddenInfo', 'text', 'region', 'anomaly', 'ecosystem', 'extraction', 'dimension', 'source', 'label']);
+
+export interface CreateWorldOptions {
+  themeId?: WorldThemeId | string;
+  worldName?: string;
+}
+
+function localizeThemeText(value: unknown, theme: WorldTheme): unknown {
+  if (theme.id === DEFAULT_WORLD_THEME_ID) return value;
+  if (typeof value === 'string') {
+    return value
+      .replaceAll('Cicatrices', theme.terms.scars)
+      .replaceAll('Cicatriz', theme.terms.scar)
+      .replaceAll('cicatrices', theme.terms.scars.toLowerCase())
+      .replaceAll('cicatriz', theme.terms.scar.toLowerCase())
+      .replaceAll('créditos', theme.terms.credits)
+      .replaceAll('CHROME', theme.terms.chrome)
+      .replaceAll('Radiación', theme.terms.radiation)
+      .replaceAll('radiación', theme.terms.radiation.toLowerCase());
+  }
+  if (Array.isArray(value)) return value.map((entry) => localizeThemeText(entry, theme));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
+      key, THEME_TEXT_KEYS.has(key) ? localizeThemeText(entry, theme) : entry,
+    ]));
+  }
+  return value;
+}
 const MAIN_VARIANT_CHANCE = 0.7;
 const SUBVARIANT_CHANCE = 0.16;
 const TERTIARY_VARIANT_CHANCE = 0.18;
@@ -175,12 +204,18 @@ export function generateItem(seed: string | number, category?: ItemCategory, env
   };
 }
 
-export function generateCreature(seed: string | number, environment: Environment, locationId: string, biomeId?: string): Creature {
+export function generateCreature(seed: string | number, environment: Environment, locationId: string, biomeId?: string, allowedOrigins?: readonly NonNullable<Creature['origin']>[]): Creature {
   const rng = createRng(seed);
   const biome = getBiomeById(biomeId);
   const contextualBiome = biome?.environment === environment ? biome : undefined;
   const compatible = getCreatureArchetypes(environment, contextualBiome?.id);
-  const archetype = chooseCreatureArchetype(rng, compatible.length ? compatible : ALL_CREATURE_ARCHETYPES);
+  const themed = allowedOrigins?.length
+    ? compatible.filter((entry) => {
+        const origin = normalizeCreatureOrigin(entry.origin);
+        return origin !== undefined && allowedOrigins.includes(origin);
+      })
+    : [];
+  const archetype = chooseCreatureArchetype(rng, themed.length ? themed : compatible.length ? compatible : ALL_CREATURE_ARCHETYPES);
   const size = pick(rng, archetype.sizes);
   const catalogVariant = archetype.variant && archetype.variant !== 'base' ? archetype.variant : undefined;
   const variant = catalogVariant
@@ -418,9 +453,13 @@ const starterInventory = (seed: string, environment: Environment, biomeId?: stri
   generateItem(forkSeed(seed, 'starter-supplies'), 'consumible', environment, 1, biomeId),
 ];
 
-export function createInitialWorld(seed: string | number, player: Character): GameState {
+export function createInitialWorld(seed: string | number, player: Character, options: CreateWorldOptions = {}): GameState {
+  const theme = getWorldTheme(options.themeId);
+  const isCanonTheme = theme.id === DEFAULT_WORLD_THEME_ID;
   const rootSeed = asSeed(seed);
-  const layoutRng = createRng(forkSeed(seed, 'world-layout'));
+  const worldSeed = isCanonTheme ? rootSeed : forkSeed(rootSeed, `theme:${theme.id}`);
+  const localize = <T,>(value: T): T => localizeThemeText(value, theme) as T;
+  const layoutRng = createRng(forkSeed(worldSeed, 'world-layout'));
   const targetChunkCount = intBetween(layoutRng, 5, 8);
   const coordinates = [{ x: 0, y: 0 }];
   const coordinateKeys = new Set([getChunkId(0, 0)]);
@@ -437,13 +476,21 @@ export function createInitialWorld(seed: string | number, player: Character): Ga
     coordinateKeys.add(getChunkId(next.x, next.y));
   }
 
-  const locations: Location[] = coordinates.map((coordinate) => ({
-    ...generateLocation(forkSeed(seed, `site:${coordinate.x}:${coordinate.y}`)),
-    chunkId: getChunkId(coordinate.x, coordinate.y),
-    chunkX: coordinate.x,
-    chunkY: coordinate.y,
-    discovered: false,
-  }));
+  const locations: Location[] = coordinates.map((coordinate) => {
+    const environment = isCanonTheme ? undefined : pick(layoutRng, theme.environments);
+    const location = generateLocation(forkSeed(worldSeed, `site:${coordinate.x}:${coordinate.y}`), undefined, environment);
+    return localize({
+      ...location,
+      ...(isCanonTheme ? {} : {
+        region: pick(layoutRng, theme.regionNames),
+        description: `${location.description} ${pick(layoutRng, theme.traits)} de ${theme.name}.`,
+      }),
+      chunkId: getChunkId(coordinate.x, coordinate.y),
+      chunkX: coordinate.x,
+      chunkY: coordinate.y,
+      discovered: false,
+    });
+  });
   const locationByChunk = new Map(locations.map((location) => [location.chunkId!, location]));
   const connectionsById = new Map(locations.map((location) => [location.id, new Set<string>()]));
   const connect = (first: Location, second: Location) => {
@@ -471,12 +518,14 @@ export function createInitialWorld(seed: string | number, player: Character): Ga
     connections: [...connectionsById.get(location.id)!],
   }));
 
-  const startRng = createRng(forkSeed(seed, `story-start:${player.profession}`));
+  const startRng = createRng(forkSeed(worldSeed, `story-start:${player.profession}`));
   const startIndex = intBetween(startRng, 0, locationsWithLinks.length - 1);
   const startId = locationsWithLinks[startIndex]!.id;
   const factionCount = intBetween(layoutRng, 3, Math.min(5, locationsWithLinks.length));
-  const factions = Array.from({ length: factionCount }, (_, index) =>
-    generateFaction(forkSeed(seed, `faction:${index}`)));
+  const factions = Array.from({ length: factionCount }, (_, index) => {
+    const faction = generateFaction(forkSeed(worldSeed, `faction:${index}`), isCanonTheme ? undefined : pick(layoutRng, theme.factionKinds));
+    return localize(isCanonTheme ? faction : { ...faction, name: theme.factionNames[index % theme.factionNames.length]! });
+  });
   for (let index = 0; index < locationsWithLinks.length; index += 1) {
     const location = locationsWithLinks[index]!;
     const controllingFaction = factions[index % factions.length]!;
@@ -500,7 +549,7 @@ export function createInitialWorld(seed: string | number, player: Character): Ga
   }));
   const settlements = readyLocations.flatMap((location) => {
     if (location.id !== startId && layoutRng() >= 0.68) return [];
-    const settlement = generateSettlement(forkSeed(seed, `settlement:${location.chunkId}`), location.id, factions, location.biomeId);
+    const settlement = localize(generateSettlement(forkSeed(worldSeed, `settlement:${location.chunkId}`), location.id, factions, location.biomeId));
     location.population = settlement.population;
     location.settlementId = settlement.id;
     return [settlement];
@@ -510,29 +559,34 @@ export function createInitialWorld(seed: string | number, player: Character): Ga
     if (!settlementByLocation.has(location.id)) location.settlementId = undefined;
   }
   const startingLocation = readyLocations.find((location) => location.id === startId)!;
+  const origins = isCanonTheme ? undefined : theme.creatureOrigins;
   const creatures: Creature[] = readyLocations.flatMap((location) =>
-    generateEncounter(forkSeed(seed, `fauna:${location.chunkId}`), location.environment, location.id, 0, location.biomeId)
-      .map((creature) => ({ ...creature, discovered: location.id === startId })));
+    generateEncounter(forkSeed(worldSeed, `fauna:${location.chunkId}`), location.environment, location.id, 0, location.biomeId, origins)
+      .map((creature) => ({ ...localize(creature), discovered: location.id === startId })));
   const scarOrigin = pick(layoutRng, readyLocations);
-  const scar = generateScar(forkSeed(seed, 'scar-initial'), scarOrigin.environment, scarOrigin.biomeId);
+  const scar = localize(generateScar(forkSeed(worldSeed, 'scar-initial'), scarOrigin.environment, scarOrigin.biomeId));
+  if (!isCanonTheme) {
+    scar.name = pick(layoutRng, theme.scarNames);
+    scar.dimension = pick(layoutRng, theme.dimensionNames);
+  }
   scar.originLocationId = scarOrigin.id;
-  const scarResidents = generateEncounter(forkSeed(seed, `scar-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId)
-    .map((creature) => ({ ...creature, discovered: false }));
+  const scarResidents = generateEncounter(forkSeed(worldSeed, `scar-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId, origins)
+    .map((creature) => ({ ...localize(creature), discovered: false }));
   scar.residentCreatureIds = scarResidents.map((creature) => creature.id);
   scar.creatures = Array.from(new Set(scarResidents.map((creature) => creature.species)));
   const proceduralNpcs = readyLocations.flatMap((location, index) => [
     location.id === startId
-      ? generateSpecialNpc(forkSeed(seed, `npc-special-${index}`), location.id, factions, location.environment, location.biomeId)
-      : generateNpc(forkSeed(seed, `npc-${index}-a`), location.id, factions, location.environment, location.biomeId),
-    ...(location.settlementId && layoutRng() < 0.72 ? [generateNpc(forkSeed(seed, `npc-${index}-b`), location.id, factions, location.environment, location.biomeId)] : []),
+      ? localize(generateSpecialNpc(forkSeed(worldSeed, `npc-special-${index}`), location.id, factions, location.environment, location.biomeId))
+      : localize(generateNpc(forkSeed(worldSeed, `npc-${index}-a`), location.id, factions, location.environment, location.biomeId)),
+    ...(location.settlementId && layoutRng() < 0.72 ? [localize(generateNpc(forkSeed(worldSeed, `npc-${index}-b`), location.id, factions, location.environment, location.biomeId))] : []),
   ]);
   const npcs = proceduralNpcs;
   const missions = [
-    generateMission(forkSeed(seed, 'mission-signal'), readyLocations, factions),
-    generateMission(forkSeed(seed, 'mission-filter'), readyLocations, factions),
-    generateMission(forkSeed(seed, 'mission-manifest'), readyLocations, factions),
+    localize(generateMission(forkSeed(worldSeed, 'mission-signal'), readyLocations, factions)),
+    localize(generateMission(forkSeed(worldSeed, 'mission-filter'), readyLocations, factions)),
+    localize(generateMission(forkSeed(worldSeed, 'mission-manifest'), readyLocations, factions)),
   ];
-  const initialInventory = player.inventory.length ? player.inventory.map((item) => ({ ...item, stats: { ...item.stats }, properties: [...item.properties] })) : starterInventory(rootSeed, startingLocation.environment, startingLocation.biomeId);
+  const initialInventory = localize(player.inventory.length ? player.inventory.map((item) => ({ ...item, stats: { ...item.stats }, properties: [...item.properties] })) : starterInventory(rootSeed, startingLocation.environment, startingLocation.biomeId));
   const initialWeapon = initialInventory.find((item) => item.slot === 'arma');
   const weaponSubtype = initialWeapon?.subtype.toLowerCase() ?? '';
   const ammunitionKey = weaponSubtype.includes('emisor de pulso') ? 'celda_servicio'
@@ -556,17 +610,23 @@ export function createInitialWorld(seed: string | number, player: Character): Ga
   const startingCreature = creatures.find((creature) => creature.locationId === startId);
   const openingFaction = factions.find((faction) => faction.name === startingLocation.factionControl) ?? factions[0];
   const itemsForIntro = initialInventory.length;
-  const openingHour = intBetween(createRng(forkSeed(seed, 'opening-hour')), 16, 22);
+  const openingHour = intBetween(createRng(forkSeed(worldSeed, 'opening-hour')), 16, 22);
+  const openingText = isCanonTheme
+    ? `Registro abierto en ${startingLocation.name}, ${startingLocation.region}. ${itemsForIntro ? 'El equipo inicial está disponible.' : 'El equipo de salida requiere revisión.'} ${openingFaction ? `${openingFaction.name} mantiene presencia en el sector.` : 'Las rutas locales siguen abiertas.'} Rutas, mercado, contactos y lector de umbral disponibles; ningún contrato es obligatorio.`
+    : `${theme.openingLine(safePlayer.name, startingLocation.name, scar.name)} ${itemsForIntro ? 'El equipo inicial está disponible.' : 'El equipo de salida requiere revisión.'} ${openingFaction ? `${openingFaction.name} ejerce influencia en ${startingLocation.region}.` : 'Las rutas locales siguen abiertas.'} Rutas, mercado, contactos y lectura de ${theme.terms.scar} disponibles; ningún contrato es obligatorio.`;
   return {
-    schemaVersion: GAME_SCHEMA_VERSION, seed: rootSeed, tick: 0, worldTick: 0, actionCount: 0, day: 1, hour: openingHour, player: safePlayer,
+    schemaVersion: GAME_SCHEMA_VERSION, seed: rootSeed,
+    themeId: theme.id,
+    ...(options.worldName?.trim() ? { worldName: options.worldName.trim().slice(0, 64) } : {}),
+    tick: 0, worldTick: 0, actionCount: 0, day: 1, hour: openingHour, player: safePlayer,
     currentLocationId: startId, loadedChunkIds: readyLocations.map((location) => location.chunkId!).filter(Boolean), locations: readyLocations,
     creatures: [...creatures, ...scarResidents], npcs, factions, settlements, scars: [scar], missions,
     researchProjects: [], unlockedRecipeIds: [],
     events: [
-      generateWorldEvent(forkSeed(seed, 'event-start'), 0, startingLocation, 'asentamiento'),
-      generateWorldEvent(forkSeed(seed, 'event-scar'), 0, scarOrigin, 'cicatriz'),
+      localize(generateWorldEvent(forkSeed(worldSeed, 'event-start'), 0, startingLocation, 'asentamiento')),
+      localize(generateWorldEvent(forkSeed(worldSeed, 'event-scar'), 0, scarOrigin, 'cicatriz')),
     ],
-    journal: [{ id: idFor('journal', forkSeed(seed, 'journal-opening')), tick: 0, timeLabel: `Día 1 · ${String(openingHour).padStart(2, '0')}:00`, kind: 'sistema', text: `Registro abierto en ${startingLocation.name}, ${startingLocation.region}. ${itemsForIntro ? 'El equipo inicial está disponible.' : 'El equipo de salida requiere revisión.'} ${openingFaction ? `${openingFaction.name} mantiene presencia en el sector.` : 'Las rutas locales siguen abiertas.'} Rutas, mercado, contactos y lector de umbral disponibles; ningún contrato es obligatorio.`, tags: ['inicio', startingLocation.region] }],
+    journal: [{ id: idFor('journal', forkSeed(worldSeed, 'journal-opening')), tick: 0, timeLabel: `Día 1 · ${String(openingHour).padStart(2, '0')}:00`, kind: 'sistema', text: openingText, tags: ['inicio', startingLocation.region] }],
     discoveries: [startId], knownCreatureIds: startingCreature ? [startingCreature.id] : [],
   };
 }
@@ -649,11 +709,11 @@ export function generateCreatureVariant(seed: string | number, base: Creature): 
   };
 }
 
-export function generateEncounter(seed: string | number, environment: Environment, locationId: string, pressure = 0, biomeId?: string): Creature[] {
+export function generateEncounter(seed: string | number, environment: Environment, locationId: string, pressure = 0, biomeId?: string, allowedOrigins?: readonly NonNullable<Creature['origin']>[]): Creature[] {
   const rng = createRng(seed);
   const groupSize = pressure >= 78 ? intBetween(rng, 1, 2) : rng() < 0.28 ? 2 : 1;
   return Array.from({ length: groupSize }, (_, index) => {
-    const base = generateCreature(forkSeed(seed, `encounter-${index}`), environment, locationId, biomeId);
+    const base = generateCreature(forkSeed(seed, `encounter-${index}`), environment, locationId, biomeId, allowedOrigins);
     const creature = rng() < 0.24 ? generateCreatureVariant(forkSeed(seed, `variant-${index}`), base) : base;
     const increase = Math.min(3, Math.floor(Math.max(0, pressure) / 38));
     creature.threat = Math.min(10, creature.threat + increase);

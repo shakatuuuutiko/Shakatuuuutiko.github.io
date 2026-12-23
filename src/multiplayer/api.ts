@@ -3,6 +3,8 @@ import type { GameAction } from '../engine/actions';
 import type { GameState } from '../engine/types';
 import { getSupabaseClient, getSupabaseUrl } from './client';
 
+import type { WorldThemeId } from '../engine/multiverse';
+
 export interface WorldSummary {
   id: string;
   name: string;
@@ -10,6 +12,7 @@ export interface WorldSummary {
   version: number;
   createdAt: string;
   role: 'owner' | 'player';
+  themeId?: WorldThemeId;
 }
 
 export interface CharacterSummary {
@@ -56,8 +59,8 @@ async function request<T>(operation: string, fields: Record<string, unknown> = {
 
 export const listWorlds = () => request<WorldSummary[]>('list_worlds');
 export const listCharacters = (worldId: string) => request<CharacterSummary[]>('list_characters', { worldId });
-export const createWorld = (name: string, characterName: string, profession: string) =>
-  request<{ world: WorldSummary; character: CharacterSummary }>('create_world', { name, characterName, profession });
+export const createWorld = (name: string, characterName: string, profession: string, themeId?: WorldThemeId) =>
+  request<{ world: WorldSummary; character: CharacterSummary }>('create_world', { name, characterName, profession, themeId });
 export const importLocalSave = (name: string, state: GameState) => {
   if (new TextEncoder().encode(JSON.stringify(state)).byteLength > 8 * 1024 * 1024) {
     throw new Error('El guardado supera el límite de importación de 8 MiB.');

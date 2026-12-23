@@ -1,6 +1,6 @@
 # Cazadores de Cicatrices — criterios de producto
 
-## Estado actual del proyecto (actualizado el 2026-12-21): todos los checks (npm test, typecheck, build, git diff) están verdes.
+## Estado actual del proyecto (actualizado el 2026-12-23): todos los checks (npm test, typecheck, build, git diff) están verdes.
 
 Cada resultado conserva cláusulas de aceptación del encargo y del plan aprobado. Una casilla solo se marca completa cuando el comportamiento entero esté implementado y respaldado por evidencia; lo demás permanece abierto.
 

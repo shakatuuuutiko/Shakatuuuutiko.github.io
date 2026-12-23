@@ -3,6 +3,7 @@ import { hashSeed } from '../engine/random';
 import { getChunkId, LEGACY_CHUNK_ID, parseChunkId } from '../world/chunkCoordinates';
 import { getBiomeEnvironmentById } from '../generation/biome-index';
 import { CRAFTING_RECIPES } from '../engine/crafting';
+import { DEFAULT_WORLD_THEME_ID, isWorldThemeId } from '../engine/multiverse';
 import { getBlueprintRecipeIds, getResearchBlueprintById, RESEARCH_METHODS } from '../engine/research';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -258,6 +259,11 @@ export function migrateGameState(value: unknown): GameState {
     state.unlockedRecipeIds ??= [];
   }
 
+  // v10 → v11: attribute every world to a multiverse theme.
+  if (version < 11) {
+    state.themeId ??= DEFAULT_WORLD_THEME_ID;
+  }
+
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;
@@ -313,7 +319,16 @@ export function migrateGameState(value: unknown): GameState {
     if (project.status === 'completed') {
       if (project.progress !== project.requiredProgress) throw new Error(`${path} figura completado sin alcanzar el progreso requerido.`);
       const missingRecipes = getBlueprintRecipeIds(blueprint.id).filter((recipeId) => !unlockedRecipeSet.has(recipeId));
-      if (missingRecipes.length > 0) throw new Error(`${path} figura completado sin los planos desbloqueados: ${missingRecipes.join(', ')}.`);
+      if (missingRecipes.length > 0) {
+        if (version < GAME_SCHEMA_VERSION) {
+          // Catalogs may gain new plans for an already-completed blueprint; backfill them on upgrade.
+          unlockedRecipeIds.push(...missingRecipes);
+          state.unlockedRecipeIds = unlockedRecipeIds;
+          for (const recipeId of missingRecipes) unlockedRecipeSet.add(recipeId);
+        } else {
+          throw new Error(`${path} figura completado sin los planos desbloqueados: ${missingRecipes.join(', ')}.`);
+        }
+      }
     }
   }
   if (!Array.isArray(state.loadedChunkIds)) {
@@ -323,6 +338,12 @@ export function migrateGameState(value: unknown): GameState {
       throw new Error('La lista de chunks cargados contiene identificadores no válidos.');
     }
     state.loadedChunkIds = [...new Set(state.loadedChunkIds)];
+  }
+  state.themeId ??= DEFAULT_WORLD_THEME_ID;
+  if (!isWorldThemeId(state.themeId)) throw new Error('La temática del mundo no existe en el catálogo multiversal.');
+  if (state.worldName !== undefined) {
+    optionalStringField(state, 'worldName', 'state');
+    if ((state.worldName as string).length > 64) throw new Error('El nombre del mundo excede 64 caracteres.');
   }
   state.schemaVersion = GAME_SCHEMA_VERSION;
 

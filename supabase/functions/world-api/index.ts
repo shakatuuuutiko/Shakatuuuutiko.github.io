@@ -3,6 +3,7 @@ import { createCharacter, professions } from '../../../src/engine/character.ts';
 import type { Character, GameState, WorldChunkState } from '../../../src/engine/types.ts';
 import { performGameAction } from '../../../src/application/actions.ts';
 import { createInitialWorld } from '../../../src/generation/generators.ts';
+import { isWorldThemeId } from '../../../src/engine/multiverse.ts';
 import { migrateGameState } from '../../../src/persistence/gameStateMigration.ts';
 import { advanceInactiveWorldChunk } from '../../../src/world/chunkState.ts';
 import { getChunkNeighborhoodIds, LEGACY_CHUNK_ID } from '../../../src/world/chunkCoordinates.ts';
@@ -113,6 +114,7 @@ function summaryWorld(world: JsonRecord, role: 'owner' | 'player'): JsonRecord {
     version: world.version,
     createdAt: world.created_at,
     role,
+    themeId: typeof world.state === 'object' && world.state !== null && 'themeId' in world.state ? (world.state as JsonRecord).themeId : undefined,
   };
 }
 
@@ -126,7 +128,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
     const worldIds = (memberships ?? []).map((entry) => entry.world_id);
     if (worldIds.length === 0) return [];
     const { data: worlds, error } = await client.from('worlds')
-      .select('id,name,join_code,version,created_at').in('id', worldIds).order('created_at', { ascending: true });
+      .select('id,name,join_code,version,created_at,state').in('id', worldIds).order('created_at', { ascending: true });
     if (error) throw error;
     return (worlds ?? []).map((world) => summaryWorld(world, memberships?.find((entry) => entry.world_id === world.id)?.role ?? 'player'));
   }
@@ -135,11 +137,13 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
     const name = text(body.name, 'El nombre del mundo', 64);
     const characterName = text(body.characterName, 'El nombre del personaje', 48);
     const profession = text(body.profession, 'La profesión', 64);
+    const themeId = typeof body.themeId === 'string' ? body.themeId : undefined;
+    if (themeId !== undefined && !isWorldThemeId(themeId)) throw new RequestError('La temática del mundo no existe.', 400);
     if (!professions.includes(profession)) throw new RequestError('La profesión no existe.', 400);
     const worldId = crypto.randomUUID();
     const seed = `world-${crypto.randomUUID()}`;
     const character = createCharacter(characterName, profession, `${seed}:${userId}:${worldId}`);
-    const state = createInitialWorld(seed, character);
+    const state = createInitialWorld(seed, character, { themeId, worldName: name });
     const characterId = crypto.randomUUID();
     const joinCode = crypto.randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase();
     const startLocationId = state.currentLocationId;
@@ -214,7 +218,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
     const joinCode = text(body.joinCode, 'El código de acceso', 8).toUpperCase();
     if (joinCode.length !== 8) throw new RequestError('El código de acceso debe tener 8 caracteres.', 400);
     const { data: world, error: worldError } = await client.from('worlds')
-      .select('id,name,join_code,version,created_at').eq('join_code', joinCode).maybeSingle();
+      .select('id,name,join_code,version,created_at,state').eq('join_code', joinCode).maybeSingle();
     if (worldError) throw worldError;
     if (!world) throw new RequestError('No existe un mundo con ese código.', 404);
     const { error } = await client.from('world_members').upsert({ world_id: world.id, user_id: userId, role: 'player' }, { onConflict: 'world_id,user_id', ignoreDuplicates: true });

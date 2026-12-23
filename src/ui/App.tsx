@@ -6,19 +6,22 @@ import {
   Sparkles, Terminal, Upload, UserRound, Users, Wallet, Wrench, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
-import type { ActionOutcome, GameState, Item } from '../engine/types';
+import type { ActionOutcome, GameState, Item, ItemCategory } from '../engine/types';
 import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from '../engine/types';
+import { getWorldTheme, WORLD_THEMES, worldProfessionLabel, type WorldThemeId } from '../engine/multiverse';
 import type { GameAction } from '../engine/actions';
 import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from '../engine/creatureSupport';
 import { createCharacter, learnableSkills, professions, SKILL_UNLOCK_COST } from '../engine/character';
-import { loadGame, saveGame, deleteGame, exportGame, importGame } from '../persistence/save';
+import { deleteSavedWorld, exportGame, importGame, listSavedWorlds, loadGame, saveGame, type LoadedGame, type LocalWorldSummary } from '../persistence/save';
+import { NexoScreen, OperatorGate, worldThemeVars, type NexoCreateParams } from './nexo';
 import { narrateOutcome } from '../narrative/narrator';
 import { parsePanelNavigation } from './commands';
 import { createDefaultPresentationState, readPresentationPreferences, restoreLegacyPresentation, writePresentationPreferences, type PanelId, type PresentationState } from './preferences';
 import { getMarketPrice, getPlayerMarketRelationship } from '../engine/market';
 import { missionIsReady, missionProgress, missionRequired } from '../engine/missions';
 import { isScarAccessible } from '../engine/scars';
-import { CRAFTING_RECIPES, getCraftingAvailability, getCraftingMaterialCount, isRecipeUnlocked } from '../engine/crafting';
+import { CRAFTING_RECIPES, getCraftingAvailability, getCraftingMaterialCount, isRecipeUnlocked, type CraftingRecipe } from '../engine/crafting';
+import { filterAndSortInventory, INVENTORY_CATEGORIES, RESOURCE_SUBCATEGORIES, resourceSubcategoryOf, type InventoryCategory, type InventorySort, type ResourceSubcategory } from './inventoryFilters';
 import { RESEARCH_BLUEPRINTS, RESEARCH_METHODS, getBlueprintRecipeIds, getResearchBlueprintById, getResearchBlueprintForDomain, getResearchDomainForFaction, getResearchDomainForItem, isBlueprintCompleted } from '../engine/research';
 import { advanceLocalWorldClock, clearLocalWorldClock, resetLocalWorldClock } from '../persistence/localWorldClock';
 import { multiplayerConfigured } from '../multiplayer/config';
@@ -35,7 +38,7 @@ interface MultiplayerGameSession {
   onExitToLobby: () => void;
 }
 
-function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
+function MultiplayerPortal({ onLocalMode, onBackToNexo }: { onLocalMode: () => void; onBackToNexo: () => void }) {
   type Api = typeof import('../multiplayer/api');
   const supabaseRef = useRef<SupabaseClient | null>(null);
   const [session, setSession] = useState<Session | null>(null);
@@ -49,6 +52,7 @@ function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
   const [localWorldName, setLocalWorldName] = useState('');
   const [characterName, setCharacterName] = useState('');
   const [profession, setProfession] = useState(professions[0] ?? 'Cazador de Cicatrices');
+  const [themeId, setThemeId] = useState<WorldThemeId>('tierra_2184');
   const [joinCode, setJoinCode] = useState('');
   const [worlds, setWorlds] = useState<WorldSummary[]>([]);
   const [selectedWorld, setSelectedWorld] = useState<WorldSummary | null>(null);
@@ -256,7 +260,7 @@ function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
     setBusy(true);
     setError('');
     try {
-      const created = await api.createWorld(worldName, characterName, profession);
+      const created = await api.createWorld(worldName, characterName, profession, themeId);
       await refreshWorlds();
       setSelectedWorld(created.world);
       setCharacters([created.character]);
@@ -336,7 +340,7 @@ function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
 
   return <div className="creation-screen multiplayer-screen">
     <div className="creation-backdrop"><div className="radar-grid" /><div className="scar-sweep" /></div>
-    <header className="creation-header"><div className="brand-lockup"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE CICATRICES</span></div></div>{session && <button className="action-button" type="button" disabled={busy} onClick={() => void supabaseRef.current?.auth.signOut()}>Cerrar sesión</button>}</header>
+    <header className="creation-header"><div className="brand-lockup"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE CICATRICES</span></div></div><div className="portal-header-actions">{session && <button className="action-button" type="button" disabled={busy} onClick={() => void supabaseRef.current?.auth.signOut()}>Cerrar sesión</button>}<button className="portal-text-button" type="button" onClick={onBackToNexo}>← Volver al Nexo</button></div></header>
     <main className="portal-content">
       {!session
         ? <section className="portal-card" aria-labelledby="portal-title">
@@ -364,7 +368,7 @@ function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
                 <section className="portal-panel">
                   <h2>Mundos disponibles</h2>
                   {worlds.length === 0 && <p className="portal-muted">Aún no perteneces a ningún mundo.</p>}
-                  <div className="portal-world-list">{worlds.map((world) => <button key={world.id} className="portal-world-card" type="button" onClick={() => void selectWorld(world)}><span><b>{world.name}</b><small>{world.role === 'owner' ? 'ANFITRIÓN' : 'MIEMBRO'} · CÓDIGO {world.joinCode}</small></span><ChevronRight size={17} /></button>)}</div>
+                  <div className="portal-world-list">{worlds.map((world) => <button key={world.id} className="portal-world-card" type="button" onClick={() => void selectWorld(world)}><span><b>{world.name}</b><small>{getWorldTheme(world.themeId).name} · {world.role === 'owner' ? 'ANFITRIÓN' : 'MIEMBRO'} · CÓDIGO {world.joinCode}</small></span><ChevronRight size={17} /></button>)}</div>
                   <form onSubmit={(event) => void submitJoinWorld(event)}>
                     <label className="field-label">Unirse con código<input autoComplete="off" value={joinCode} onChange={(event) => setJoinCode(event.target.value.toUpperCase())} maxLength={8} minLength={8} required /></label>
                     <button className="action-button" disabled={busy || !api}>Conectar con mundo</button>
@@ -373,9 +377,14 @@ function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
                 <section className="portal-panel">
                   <h2>Fundar un mundo</h2>
                   <form onSubmit={(event) => void submitCreateWorld(event)}>
+                    <label className="field-label">Temática del mundo<select value={themeId} onChange={(event) => {
+                      const next = event.target.value;
+                      if (profession === getWorldTheme(themeId).defaultProfession) setProfession(getWorldTheme(next).defaultProfession);
+                      setThemeId(next as WorldThemeId);
+                    }}>{WORLD_THEMES.map((entry) => <option key={entry.id} value={entry.id}>{entry.name} — {entry.signature}</option>)}</select></label>
                     <label className="field-label">Nombre del mundo<input value={worldName} onChange={(event) => setWorldName(event.target.value)} maxLength={64} required /></label>
                     <label className="field-label">Primer personaje<input value={characterName} onChange={(event) => setCharacterName(event.target.value)} maxLength={48} required /></label>
-                    <label className="field-label">Profesión<select value={profession} onChange={(event) => setProfession(event.target.value)}>{professions.map((entry) => <option key={entry}>{entry}</option>)}</select></label>
+                    <label className="field-label">Profesión<select value={profession} onChange={(event) => setProfession(event.target.value)}>{professions.map((entry) => <option key={entry} value={entry}>{worldProfessionLabel(getWorldTheme(themeId), entry)}</option>)}</select></label>
                     <button className="primary-cta" disabled={busy || !api}>{busy ? 'PREPARANDO…' : 'CREAR MUNDO Y PERSONAJE'}<ChevronRight size={17} /></button>
                   </form>
                 </section>
@@ -400,7 +409,7 @@ function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
                 <h2>Crear personaje <small>máximo 3 vivos por mundo</small></h2>
                 <form onSubmit={(event) => void submitCreateCharacter(event)}>
                   <label className="field-label">Nombre<input value={characterName} onChange={(event) => setCharacterName(event.target.value)} maxLength={48} required /></label>
-                  <label className="field-label">Profesión<select value={profession} onChange={(event) => setProfession(event.target.value)}>{professions.map((entry) => <option key={entry}>{entry}</option>)}</select></label>
+                  <label className="field-label">Profesión<select value={profession} onChange={(event) => setProfession(event.target.value)}>{professions.map((entry) => <option key={entry} value={entry}>{worldProfessionLabel(getWorldTheme(selectedWorld.themeId), entry)}</option>)}</select></label>
                   <button className="primary-cta" disabled={busy || !api || characters.filter((character) => character.status === 'alive').length >= 3}>{busy ? 'PREPARANDO…' : 'CREAR PERSONAJE'}<ChevronRight size={17} /></button>
                 </form>
               </section></>}
@@ -414,11 +423,141 @@ function MultiplayerPortal({ onLocalMode }: { onLocalMode: () => void }) {
   </div>;
 }
 
+type NexusView = 'gate' | 'nexo' | 'network' | 'game';
+const OPERATOR_KEY = 'cazadores-cicatrices:operator-v1';
+
+function readOperator(): string {
+  try { return localStorage.getItem(OPERATOR_KEY) ?? ''; } catch { return ''; }
+}
+
 export function App() {
-  const [localMode, setLocalMode] = useState(false);
-  return multiplayerConfigured && !localMode
-    ? <MultiplayerPortal onLocalMode={() => setLocalMode(true)} />
-    : <LocalGameApp />;
+  const [operator, setOperator] = useState(readOperator);
+  const [view, setView] = useState<NexusView>(() => (readOperator() ? 'nexo' : 'gate'));
+  const [activeWorld, setActiveWorld] = useState<LoadedGame | null>(null);
+  const [worlds, setWorlds] = useState<LocalWorldSummary[]>([]);
+  const [loadingWorlds, setLoadingWorlds] = useState(false);
+  const [error, setError] = useState('');
+  const [creating, setCreating] = useState(false);
+  const creationLockRef = useRef(false);
+
+  const refreshWorlds = useCallback(async () => {
+    setLoadingWorlds(true);
+    try { setWorlds(await listSavedWorlds()); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'No se pudo leer la biblioteca de mundos.'); }
+    finally { setLoadingWorlds(false); }
+  }, []);
+
+  useEffect(() => { if (view === 'nexo') void refreshWorlds(); }, [view, refreshWorlds]);
+
+  const enterNexo = (name: string) => {
+    const next = name.trim().slice(0, 28);
+    if (!next) return;
+    try { localStorage.setItem(OPERATOR_KEY, next); } catch { /* local operator is best-effort */ }
+    setOperator(next);
+    setError('');
+    setView('nexo');
+  };
+
+  const openWorld = useCallback(async (key: string) => {
+    setLoadingWorlds(true);
+    setError('');
+    try {
+      const loaded = await loadGame(key);
+      if (!loaded) throw new Error('Ese mundo ya no está disponible en esta consola.');
+      resetLocalWorldClock(loaded.state.seed);
+      setActiveWorld(loaded);
+      setView('game');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo abrir el mundo.');
+    } finally {
+      setLoadingWorlds(false);
+    }
+  }, []);
+
+  const createWorld = useCallback(async (params: NexoCreateParams) => {
+    if (creationLockRef.current) return;
+    creationLockRef.current = true;
+    setCreating(true);
+    setError('');
+    try {
+      const player = createCharacter(params.characterName || operator, params.profession, params.seed.trim());
+      const { createInitialWorld } = await import('../generation/generators');
+      const created = createInitialWorld(params.seed.trim(), player, { themeId: params.themeId, worldName: params.worldName });
+      resetLocalWorldClock(created.seed);
+      await saveGame(created);
+      setActiveWorld({ state: created });
+      setView('game');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo crear el mundo.');
+    } finally {
+      creationLockRef.current = false;
+      setCreating(false);
+    }
+  }, [operator]);
+
+  const importWorld = useCallback(async (file: File) => {
+    setError('');
+    try {
+      const loaded = await importGame(file);
+      resetLocalWorldClock(loaded.state.seed);
+      setActiveWorld(loaded);
+      setView('game');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo importar el respaldo.');
+    }
+  }, []);
+
+  const exportWorld = useCallback(async (key: string) => {
+    try {
+      const loaded = await loadGame(key);
+      if (!loaded) throw new Error('No se encontró ese mundo.');
+      exportGame(loaded.state);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo exportar el mundo.');
+    }
+  }, []);
+
+  const deleteWorld = useCallback(async (key: string) => {
+    const target = worlds.find((world) => world.key === key);
+    if (!window.confirm(`¿Eliminar el mundo "${target?.name ?? key}" de esta consola? Exporta un respaldo si quieres conservarlo.`)) return;
+    try {
+      await deleteSavedWorld(key);
+      clearLocalWorldClock(key);
+      await refreshWorlds();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'No se pudo eliminar el mundo.');
+    }
+  }, [worlds, refreshWorlds]);
+
+  if (view === 'game' && activeWorld) {
+    return <LocalGameApp
+      key={activeWorld.state.seed}
+      initialGame={activeWorld.state}
+      initialLegacyPresentation={activeWorld.legacyPresentation}
+      onExitToNexo={() => { setActiveWorld(null); setView('nexo'); void refreshWorlds(); }}
+    />;
+  }
+  if (view === 'network' && multiplayerConfigured) {
+    return <MultiplayerPortal onLocalMode={() => setView('nexo')} onBackToNexo={() => setView('nexo')} />;
+  }
+  if (view === 'gate' || !operator) {
+    return <OperatorGate error={error} onSubmit={enterNexo} />;
+  }
+  return <NexoScreen
+    operator={operator}
+    worlds={worlds}
+    loadingWorlds={loadingWorlds}
+    error={error}
+    creating={creating}
+    onChangeOperator={() => { setError(''); setView('gate'); }}
+    onCreate={(params) => void createWorld(params)}
+    onOpen={(key) => void openWorld(key)}
+    onDelete={(key) => void deleteWorld(key)}
+    onExport={(key) => void exportWorld(key)}
+    onImport={(file) => void importWorld(file)}
+    onMultiplayer={() => { setError(''); setView(multiplayerConfigured ? 'network' : 'nexo'); }}
+    multiplayerConfigured={multiplayerConfigured}
+  />;
 }
 
 const panels: Array<{ id: PanelId; label: string; icon: LucideIcon }> = [
@@ -441,12 +580,6 @@ const panelTitles: Record<PanelId, string> = {
   bestiario: 'Índice de fauna', facciones: 'Redes y jurisdicciones', mercado: 'Intercambio local',
   misiones: 'Contratos abiertos', cicatrices: 'Lecturas dimensionales', progresion: 'Ficha operativa',
 };
-
-function freshSeed(): string {
-  const values = new Uint32Array(1);
-  crypto.getRandomValues(values);
-  return `2184-${values[0].toString(16).toUpperCase()}`;
-}
 
 function formatMoney(value: number): string {
   return Math.round(value).toLocaleString('es-419');
@@ -475,75 +608,24 @@ function ActionButton({ children, onClick, icon: Icon, tone = '', disabled = fal
   </button>;
 }
 
-function CreationScreen({ onCreate, onImport, savedExists, error, creating }: {
-  onCreate: (name: string, profession: string, seed: string) => void;
-  onImport: () => void;
-  savedExists: boolean;
-  error: string;
-  creating: boolean;
-}) {
-  const [name, setName] = useState('');
-  const [profession, setProfession] = useState('Cazador de Cicatrices');
-  const [seed, setSeed] = useState(freshSeed);
-
-  return <div className="creation-screen">
-    <div className="creation-backdrop" aria-hidden="true">
-      <div className="city-silhouette"><span /><span /><span /><span /><span /><span /></div>
-      <div className="scar-sweep" />
-      <div className="radar-grid" />
-    </div>
-    <header className="creation-header">
-      <div className="brand-lockup"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE CICATRICES</span></div></div>
-      <div className="year-stamp"><span>TIERRA</span><b>2184</b><i>CANAL ABIERTO</i></div>
-    </header>
-    <main className="creation-content">
-      <div className="creation-copy">
-        <div className="eyebrow"><span className="live-dot" /> SANDBOX // MUNDO PERSISTENTE</div>
-        <h1>La frontera<br /><em>no termina aquí.</em></h1>
-        <p>Las megaciudades cobran por respirar. En los páramos, una señal puede ser un umbral o una trampa. Tu nombre no cambia el mundo: tus decisiones sí dejan rastro.</p>
-        <div className="opening-note"><div className="opening-mark"><Radio size={17} /></div><div><b>LECTURA SINCRONIZADA</b><span>Semillas reproducibles · reglas locales · sin conexión de pago</span></div></div>
-      </div>
-      <section className="create-card">
-        <div className="card-kicker">NUEVO REGISTRO <span>01 / 04</span></div>
-        <h2>Identificación de campo</h2>
-        <label className="field-label" htmlFor="pc-name">Nombre o alias</label>
-        <input id="pc-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={28} placeholder="Ej. Vanta" autoComplete="off" disabled={creating} />
-        <label className="field-label" htmlFor="pc-profession">Punto de partida <small>El oficio define tus primeras aptitudes.</small></label>
-        <select id="pc-profession" value={profession} onChange={(event) => setProfession(event.target.value)} disabled={creating}>
-          {professions.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
-        </select>
-        <label className="field-label seed-label" htmlFor="world-seed">Semilla del mundo <small>Guárdala para reproducir esta generación.</small></label>
-        <div className="seed-field"><input id="world-seed" value={seed} onChange={(event) => setSeed(event.target.value)} maxLength={36} disabled={creating} /><button title="Crear una semilla nueva" onClick={() => setSeed(freshSeed())} disabled={creating}><Activity size={15} /></button></div>
-        {error && <p className="inline-error">{error}</p>}
-        <button className="primary-cta" onClick={() => onCreate(name, profession, seed)} disabled={!seed.trim() || creating}>
-          {creating ? 'GENERANDO MUNDO…' : 'INICIAR PARTIDA'} {creating ? <Activity size={17} className="spin" /> : <ChevronRight size={17} />}
-        </button>
-        {savedExists && <div className="saved-hint"><Shield size={14} /> Se detectó una partida guardada en este navegador.</div>}
-        <button className="secondary-button create-import" onClick={onImport} disabled={creating}><Upload size={14} /> Importar respaldo JSON</button>
-        <div className="local-save-note"><span className="save-led" /> Guardado automático local · IndexedDB</div>
-      </section>
-    </main>
-    <footer className="creation-footer"><span>NO HAY CAMPAÑA PRINCIPAL</span><span>SIMULACIÓN MUNDIAL POR TURNOS</span><span>SEMILLA PROCEDURAL // {seed.slice(-6)}</span></footer>
-  </div>;
-}
-
 function PlayerRail({ state, selectedPanel, onPanel }: { state: GameState; selectedPanel: PanelId; onPanel: (panel: PanelId) => void }) {
   const player = state.player;
   const location = state.locations.find((entry) => entry.id === state.currentLocationId);
   const weapon = player.inventory.find((entry) => entry.id === player.equipped.arma);
   const armor = player.inventory.find((entry) => entry.id === player.equipped.torso);
+  const theme = getWorldTheme(state.themeId);
   return <aside className="left-rail scroll-region">
     <section className="player-card panel-card">
       <div className="section-overline">OPERADOR <span className="status-live">EN LÍNEA</span></div>
-      <div className="player-heading"><div className="avatar-frame"><UserRound size={24} /><span className="avatar-notch" /></div><div><h2>{player.name}</h2><p>{player.profession} <span>· NIV {player.level}</span></p></div></div>
+      <div className="player-heading"><div className="avatar-frame"><UserRound size={24} /><span className="avatar-notch" /></div><div><h2>{player.name}</h2><p>{worldProfessionLabel(theme, player.profession)} <span>· NIV {player.level}</span></p></div></div>
       <div className="location-pill"><MapPin size={13} /><span>{location?.name ?? 'Sector no registrado'}</span></div>
       {location?.biomeName && <div className="location-biome">BIOMA · {location.biomeName}</div>}
       <StatBar label="INTEGRIDAD" value={player.health} max={player.maxHealth} tone="health" />
       <StatBar label="RESISTENCIA" value={player.stamina} max={player.maxStamina} tone="stamina" />
-      <StatBar label="RADIACIÓN" value={player.radiation} max={100} tone="radiation" />
+      <StatBar label={theme.terms.radiation.toUpperCase()} value={player.radiation} max={100} tone="radiation" />
       <div className="quick-stats">
-        <div><Wallet size={14} /><b>{formatMoney(player.credits)}</b><small>CR</small></div>
-        <div><Cpu size={14} /><b>{player.cyberwareLoad}<small> / {player.cyberwareLimit}</small></b><small>CHROME</small></div>
+        <div><Wallet size={14} /><b>{formatMoney(player.credits)}</b><small>{theme.terms.credits.toUpperCase()}</small></div>
+        <div><Cpu size={14} /><b>{player.cyberwareLoad}<small> / {player.cyberwareLimit}</small></b><small>{theme.terms.chrome}</small></div>
       </div>
       <div className="attribute-row">
         {Object.entries(player.attributes).map(([key, value]) => <div key={key} title={key}><span>{key.slice(0, 3).toUpperCase()}</span><b>{value}</b></div>)}
@@ -557,7 +639,7 @@ function PlayerRail({ state, selectedPanel, onPanel }: { state: GameState; selec
         <Icon size={16} strokeWidth={1.8} /><span>{label}</span>{selectedPanel === id && <ChevronRight size={13} className="nav-caret" />}
       </button>)}
     </nav>
-    <div className="rail-foot"><span className="rail-seed">SEED · {state.seed.slice(0, 12)}</span><span>PROTOCOLO UMBRAL / 2184</span></div>
+    <div className="rail-foot"><span className="rail-seed">SEED · {state.seed.slice(0, 12)}</span><span>{theme.era}</span></div>
   </aside>;
 }
 
@@ -621,57 +703,107 @@ function InventoryPanel({ state, act }: { state: GameState; act: (action: GameAc
   const items = player.inventory;
   const equipped = new Set(Object.values(player.equipped));
   const slots: Record<string, string | undefined> = player.equipped;
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState<InventoryCategory>('all');
+  const [resourceSubcategory, setResourceSubcategory] = useState<ResourceSubcategory>('all');
+  const [sort, setSort] = useState<InventorySort>('recent');
+  const [equippedOnly, setEquippedOnly] = useState(false);
+  const visibleItems = filterAndSortInventory(items, { query, category, resourceSubcategory, equippedOnly, equippedIds: equipped, sort });
   return <div className="content-panel">
-    <div className="section-intro"><div><div className="eyebrow">INVENTARIO // MASA ESTIMADA {items.reduce((sum, item) => sum + item.weight * item.quantity, 0).toFixed(1)} KG</div><h2>Carga recuperada</h2><p>{items.reduce((sum, item) => sum + item.quantity, 0)} unidades · {player.credits} créditos disponibles</p></div><Badge tone="amber">{items.length} referencias</Badge></div>
+    <div className="section-intro"><div><div className="eyebrow">INVENTARIO // MASA ESTIMADA {items.reduce((sum, item) => sum + item.weight * item.quantity, 0).toFixed(1)} KG</div><h2>Carga recuperada</h2><p>{items.reduce((sum, item) => sum + item.quantity, 0)} unidades · {player.credits} créditos disponibles</p></div><Badge tone="amber">{visibleItems.length} / {items.length} referencias</Badge></div>
     <div className="equipment-slots"><div className="slot-title">PLATAFORMA ACTIVA</div>{(['arma', 'torso', 'cabeza', 'implante', 'herramienta'] as const).map((slot) => {
       const id = slots[slot];
       const item = [...items, ...player.installedCyberware].find((entry) => entry.id === id);
       return <div className="equipment-slot" key={slot}><span>{slot}</span><b>{item?.name ?? 'Sin asignar'}</b><small title={item?.contextBiomeName}>{item ? `${item.condition}% · ${item.rarity.replace('_', ' ')} · ${item.contextBiomeName ?? item.material}` : 'Ranura libre'}</small></div>;
     })}</div>
+    <div className="inventory-toolbar">
+      <input className="inventory-search" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar por nombre, material o propiedad…" aria-label="Buscar en el inventario" />
+      <select className="inventory-select" value={sort} onChange={(event) => setSort(event.target.value as InventorySort)} aria-label="Ordenar inventario">
+        <option value="recent">Más recientes</option>
+        <option value="name">Nombre</option>
+        <option value="value">Valor</option>
+        <option value="condition">Condición</option>
+        <option value="quantity">Cantidad</option>
+      </select>
+      <label className="inventory-check"><input type="checkbox" checked={equippedOnly} onChange={(event) => setEquippedOnly(event.target.checked)} /> Equipados</label>
+    </div>
+    <div className="inventory-filters" role="group" aria-label="Categorías del inventario">
+      {INVENTORY_CATEGORIES.map((entry) => <button key={entry.id} type="button" className={`inventory-filter ${category === entry.id ? 'active' : ''}`} aria-pressed={category === entry.id} onClick={() => { setCategory(entry.id); setResourceSubcategory('all'); }}>{entry.label}</button>)}
+    </div>
+    {category === 'material' && <div className="inventory-subfilters" role="group" aria-label="Subcategorías de recursos">
+      <span className="subfilter-label">RECURSO</span>
+      <button type="button" className={`inventory-filter sub ${resourceSubcategory === 'all' ? 'active' : ''}`} aria-pressed={resourceSubcategory === 'all'} onClick={() => setResourceSubcategory('all')}>Todos</button>
+      {RESOURCE_SUBCATEGORIES.map((entry) => <button key={entry.id} type="button" className={`inventory-filter sub ${resourceSubcategory === entry.id ? 'active' : ''}`} aria-pressed={resourceSubcategory === entry.id} onClick={() => setResourceSubcategory(entry.id)}>{entry.label}</button>)}
+    </div>}
     <div className="item-list scroll-region" role="region" aria-label="Objetos del inventario" tabIndex={0}>
-      {items.map((item) => <ItemCard key={item.id} item={item} isEquipped={equipped.has(item.id)} onEquip={() => act({ type: 'equip', itemId: item.id })} onRepair={() => act({ type: 'repair', itemId: item.id })} onModify={() => act({ type: 'modify', itemId: item.id })} onDismantle={() => act({ type: 'dismantle', itemId: item.id })} onUse={() => act({ type: 'useItem', itemId: item.id })} onInstall={() => act({ type: 'installCyberware', itemId: item.id })} />)}
-      {items.length === 0 && <div className="empty-state"><Backpack size={25} /><b>La carga está vacía</b><span>Recupera materiales, comercia o completa una expedición.</span></div>}
+      {visibleItems.map((item) => <ItemCard key={item.id} item={item} isEquipped={equipped.has(item.id)} onEquip={() => act({ type: 'equip', itemId: item.id })} onRepair={() => act({ type: 'repair', itemId: item.id })} onModify={() => act({ type: 'modify', itemId: item.id })} onDismantle={() => act({ type: 'dismantle', itemId: item.id })} onUse={() => act({ type: 'useItem', itemId: item.id })} onInstall={() => act({ type: 'installCyberware', itemId: item.id })} />)}
+      {visibleItems.length === 0 && <div className="empty-state"><Backpack size={25} /><b>{items.length ? 'Ningún objeto coincide con los filtros' : 'La carga está vacía'}</b><span>{items.length ? 'Ajusta la búsqueda o las categorías activas.' : 'Recupera materiales, comercia o completa una expedición.'}</span></div>}
     </div>
   </div>;
 }
 
+const CRAFT_FILTERS: ReadonlyArray<{ id: 'all' | 'estructura' | ItemCategory; label: string }> = [
+  { id: 'all', label: 'Todos' },
+  { id: 'arma', label: 'Armamento' },
+  { id: 'armadura', label: 'Protección' },
+  { id: 'herramienta', label: 'Herramientas' },
+  { id: 'ciberware', label: 'Implantes' },
+  { id: 'consumible', label: 'Consumibles' },
+  { id: 'material', label: 'Materiales' },
+  { id: 'estructura', label: 'Estructuras' },
+];
+
 function CraftingPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
   const location = state.locations.find((entry) => entry.id === state.currentLocationId);
+  const [filter, setFilter] = useState<'all' | 'estructura' | ItemCategory>('all');
+  const filtered = CRAFTING_RECIPES.filter((recipe) => filter === 'all' || (filter === 'estructura' ? recipe.output.kind === 'building' : recipe.output.kind === 'item' && recipe.output.category === filter));
+  const groups = new Map<string, CraftingRecipe[]>();
+  for (const recipe of filtered) {
+    const group = recipe.output.kind === 'building' ? 'Estructuras' : recipe.output.category.toUpperCase();
+    groups.set(group, [...(groups.get(group) ?? []), recipe]);
+  }
   return <div className="content-panel">
-    <div className="section-intro"><div><h2>Fabricación y construcción</h2><p>Convierte recursos en equipo, suministros y estructuras. Los planos avanzados se habilitan mediante Investigación.</p></div><Badge tone="teal">{CRAFTING_RECIPES.length} planos</Badge></div>
+    <div className="section-intro"><div><h2>Fabricación y construcción</h2><p>Convierte recursos en equipo, suministros y estructuras. Los planos avanzados se habilitan mediante Investigación.</p></div><Badge tone="teal">{filtered.length} / {CRAFTING_RECIPES.length} planos</Badge></div>
+    <div className="inventory-filters" role="group" aria-label="Categorías de fabricación">
+      {CRAFT_FILTERS.map((entry) => <button key={entry.id} type="button" className={`inventory-filter ${filter === entry.id ? 'active' : ''}`} aria-pressed={filter === entry.id} onClick={() => setFilter(entry.id)}>{entry.label}</button>)}
+    </div>
     <div className="craft-recipe-list scroll-region" role="region" aria-label="Planos de fabricación" tabIndex={0}>
-      {CRAFTING_RECIPES.map((recipe) => {
-        const unlocked = isRecipeUnlocked(recipe, state.unlockedRecipeIds);
-        const availability = getCraftingAvailability(recipe, state.player.inventory);
-        const blueprint = recipe.researchId ? getResearchBlueprintById(recipe.researchId) : undefined;
-        const buildingType = recipe.output.kind === 'building' ? recipe.output.type : undefined;
-        const buildingExists = Boolean(buildingType && location?.buildings.some((building) => building.type === buildingType));
-        const cannotBuildHere = recipe.output.kind === 'building' && (Boolean(state.expedition) || !location || buildingExists);
-        const blockedReason = !unlocked
-          ? `Investiga «${blueprint?.title ?? 'el plano asociado'}» para desbloquearlo.`
-          : buildingExists
-            ? 'Este sector ya tiene una estructura de ese tipo.'
-            : state.expedition && recipe.output.kind === 'building'
-              ? 'No puedes desplegar estructuras permanentes dentro de una Cicatriz.'
-              : !location && recipe.output.kind === 'building'
-                ? 'No se encuentra el sector donde construir.'
-                : !availability.available
-                  ? `Faltan ${availability.missing.map((entry) => `${entry.amount - getCraftingMaterialCount(state.player.inventory, entry.key)} ${entry.key}`).join(', ')}.`
-                  : undefined;
-        const outputName = recipe.output.name;
-        return <article className={`craft-recipe-row ${!unlocked ? 'locked' : ''}`} key={recipe.id}>
-          <div className="craft-recipe-copy">
-            <div className="item-title"><h3>{recipe.name}</h3><Badge tone={recipe.output.kind === 'building' ? 'amber' : unlocked ? 'teal' : ''}>{recipe.output.kind === 'building' ? 'ESTRUCTURA' : unlocked ? recipe.output.category : 'BLOQUEADO'}</Badge></div>
-            <p>{recipe.description}</p>
-            <div className="craft-recipe-meta">
-              <span><b>Produce</b> {outputName}{recipe.output.kind === 'item' && (recipe.output.quantity ?? 1) > 1 ? ` ×${recipe.output.quantity}` : ''}</span>
-              <span><b>Materiales</b> {recipe.materials.map((material) => `${material.key} ${getCraftingMaterialCount(state.player.inventory, material.key)}/${material.amount}`).join(' · ')}</span>
+      {[...groups.entries()].map(([group, recipes]) => <section className="craft-group" key={group}>
+        <div className="craft-group-title">{group}<span>{recipes.length} planos</span></div>
+        {recipes.map((recipe) => {
+          const unlocked = isRecipeUnlocked(recipe, state.unlockedRecipeIds);
+          const availability = getCraftingAvailability(recipe, state.player.inventory);
+          const blueprint = recipe.researchId ? getResearchBlueprintById(recipe.researchId) : undefined;
+          const buildingType = recipe.output.kind === 'building' ? recipe.output.type : undefined;
+          const buildingExists = Boolean(buildingType && location?.buildings.some((building) => building.type === buildingType));
+          const cannotBuildHere = recipe.output.kind === 'building' && (Boolean(state.expedition) || !location || buildingExists);
+          const blockedReason = !unlocked
+            ? `Investiga «${blueprint?.title ?? 'el plano asociado'}» para desbloquearlo.`
+            : buildingExists
+              ? 'Este sector ya tiene una estructura de ese tipo.'
+              : state.expedition && recipe.output.kind === 'building'
+                ? `No puedes desplegar estructuras permanentes dentro de una ${getWorldTheme(state.themeId).terms.scar}.`
+                : !location && recipe.output.kind === 'building'
+                  ? 'No se encuentra el sector donde construir.'
+                  : !availability.available
+                    ? `Faltan ${availability.missing.map((entry) => `${entry.amount - getCraftingMaterialCount(state.player.inventory, entry.key)} ${entry.key}`).join(', ')}.`
+                    : undefined;
+          const outputName = recipe.output.name;
+          return <article className={`craft-recipe-row ${!unlocked ? 'locked' : ''}`} key={recipe.id}>
+            <div className="craft-recipe-copy">
+              <div className="item-title"><h3>{recipe.name}</h3><Badge tone={recipe.output.kind === 'building' ? 'amber' : unlocked ? 'teal' : ''}>{recipe.output.kind === 'building' ? 'ESTRUCTURA' : unlocked ? recipe.output.category : 'BLOQUEADO'}</Badge></div>
+              <p>{recipe.description}</p>
+              <div className="craft-recipe-meta">
+                <span><b>Produce</b> {outputName}{recipe.output.kind === 'item' && (recipe.output.quantity ?? 1) > 1 ? ` ×${recipe.output.quantity}` : ''}</span>
+                <span><b>Materiales</b> {recipe.materials.map((material) => `${material.key} ${getCraftingMaterialCount(state.player.inventory, material.key)}/${material.amount}`).join(' · ')}</span>
+              </div>
+              {blockedReason && <small className="craft-block-reason" role="status">{blockedReason}</small>}
             </div>
-            {blockedReason && <small className="craft-block-reason" role="status">{blockedReason}</small>}
-          </div>
-          <ActionButton icon={recipe.output.kind === 'building' ? Plus : Wrench} tone={unlocked && availability.available && !cannotBuildHere ? 'primary' : ''} disabled={!unlocked || !availability.available || cannotBuildHere} title={blockedReason} onClick={() => act({ type: 'craft', recipeId: recipe.id })}>{recipe.output.kind === 'building' ? 'Construir' : 'Fabricar'}</ActionButton>
-        </article>;
-      })}
+            <ActionButton icon={recipe.output.kind === 'building' ? Plus : Wrench} tone={unlocked && availability.available && !cannotBuildHere ? 'primary' : ''} disabled={!unlocked || !availability.available || cannotBuildHere} title={blockedReason} onClick={() => act({ type: 'craft', recipeId: recipe.id })}>{recipe.output.kind === 'building' ? 'Construir' : 'Fabricar'}</ActionButton>
+          </article>;
+        })}
+      </section>)}
+      {filtered.length === 0 && <div className="empty-state"><Wrench size={24} /><b>Sin planos en esta categoría</b><span>Selecciona otra categoría o investiga nuevos planos.</span></div>}
     </div>
   </div>;
 }
@@ -742,9 +874,10 @@ function ItemCard({ item, isEquipped, onEquip, onRepair, onModify, onDismantle, 
   item: Item; isEquipped: boolean; onEquip: () => void; onRepair: () => void; onModify: () => void; onDismantle: () => void; onUse: () => void; onInstall: () => void;
 }) {
   const rarityClass = item.rarity.replace('_', '-');
+  const fabricated = item.properties.includes('fabricado');
   return <article className={`item-card rarity-${rarityClass}`}>
     <div className="item-icon"><PackageIcon category={item.category} /></div>
-    <div className="item-info"><div className="item-title"><h3>{item.name}</h3><Badge tone={rarityClass}>{item.rarity.replace('_', ' ')}</Badge></div><p>{item.description}</p><div className="item-attrs"><span>{item.category}</span><span>{item.quality}</span><span>{item.material}</span>{item.contextBiomeName && <span>bioma · {item.contextBiomeName}</span>}<span>{formatMoney(item.value)} cr</span>{item.quantity > 1 && <span>×{item.quantity}</span>}</div><div className="condition-line"><span>CONDICIÓN</span><div><i style={{ width: `${item.condition}%` }} /></div><b>{item.condition}%</b></div></div>
+    <div className="item-info"><div className="item-title"><h3>{item.name}</h3><Badge tone={rarityClass}>{item.rarity.replace('_', ' ')}</Badge>{fabricated && <span className="item-material-tag">fabricado</span>}{item.category === 'material' && <span className="item-material-tag">{RESOURCE_SUBCATEGORIES.find((entry) => entry.id === resourceSubcategoryOf(item))?.label ?? 'recurso'}</span>}</div><p>{item.description}</p><div className="item-attrs"><span>{item.category === 'material' ? 'recursos' : item.category}</span><span>{item.subtype.replace(/_/g, ' ')}</span><span>{item.quality}</span><span>{item.material}</span>{item.contextBiomeName && <span>bioma · {item.contextBiomeName}</span>}{item.properties.slice(0, 3).map((property) => <span key={property}>{property}</span>)}<span>{formatMoney(item.value)} cr</span>{item.quantity > 1 && <span>×{item.quantity}</span>}</div><div className="condition-line"><span>CONDICIÓN</span><div><i style={{ width: `${item.condition}%` }} /></div><b>{item.condition}%</b></div></div>
     <div className="item-actions">
       {item.category === 'consumible' && <button title="Usar consumible" onClick={onUse}><Heart size={14} /></button>}
       {item.slot && item.slot !== 'implante' && <button title={isEquipped ? 'Equipado' : 'Equipar'} className={isEquipped ? 'selected' : ''} onClick={onEquip}><Shield size={14} /></button>}
@@ -1023,9 +1156,10 @@ function RightRail({ state, onPanel, act }: { state: GameState; onPanel: (panel:
     setFollowingLatestEvent(true);
     list.scrollTop = list.scrollHeight;
   };
+  const theme = getWorldTheme(state.themeId);
   return <aside className="right-rail scroll-region">
-    <section className="signal-card panel-card"><div className="signal-head"><div><div className="section-overline">SEÑAL DE UMBRAL</div><b>{nearestScar?.name ?? 'Sin lectura activa'}</b></div><div className={`signal-icon ${nearestScar && nearestScar.instability > 65 ? 'hot' : ''}`}><Radio size={16} /></div></div>{nearestScar ? <><div className="signal-line"><span>INESTABILIDAD</span><b>{nearestScar.instability}%</b></div><div className="mini-meter"><i style={{ width: `${nearestScar.instability}%` }} /></div><span className="signal-sub">{nearestScar.dimension} · {nearestScar.state}</span><button className="text-link" onClick={() => onPanel('cicatrices')}>ABRIR INFORME <ChevronRight size={12} /></button></> : <><p className="signal-empty">No hay lecturas verificadas en tu registro.</p><button className="text-link" onClick={() => act({ type: 'scan' })}>ESCANEAR SECTOR <ChevronRight size={12} /></button></>}</section>
-    <section className="right-card panel-card"><div className="section-overline">SECTOR ACTUAL <span>2184</span></div><h3>{location?.name ?? 'Sin coordenadas'}</h3><p>{location?.description ?? 'El registro del sector no está disponible.'}</p><div className="terrain-details"><span><MapPin size={13} />{location?.environment ?? 'desconocido'}</span><span><Activity size={13} />riesgo {location?.danger ?? 0}/10</span></div><button className="sector-link" onClick={() => onPanel('mapa')}>Abrir mapa <ChevronRight size={13} /></button></section>
+    <section className="signal-card panel-card"><div className="signal-head"><div><div className="section-overline">SEÑAL DE {theme.terms.scar.toUpperCase()}</div><b>{nearestScar?.name ?? 'Sin lectura activa'}</b></div><div className={`signal-icon ${nearestScar && nearestScar.instability > 65 ? 'hot' : ''}`}><Radio size={16} /></div></div>{nearestScar ? <><div className="signal-line"><span>INESTABILIDAD</span><b>{nearestScar.instability}%</b></div><div className="mini-meter"><i style={{ width: `${nearestScar.instability}%` }} /></div><span className="signal-sub">{nearestScar.dimension} · {nearestScar.state}</span><button className="text-link" onClick={() => onPanel('cicatrices')}>ABRIR INFORME <ChevronRight size={12} /></button></> : <><p className="signal-empty">No hay lecturas verificadas en tu registro.</p><button className="text-link" onClick={() => act({ type: 'scan' })}>ESCANEAR SECTOR <ChevronRight size={12} /></button></>}</section>
+    <section className="right-card panel-card"><div className="section-overline">SECTOR ACTUAL <span>{theme.name.toUpperCase()}</span></div><h3>{location?.name ?? 'Sin coordenadas'}</h3><p>{location?.description ?? 'El registro del sector no está disponible.'}</p><div className="terrain-details"><span><MapPin size={13} />{location?.environment ?? 'desconocido'}</span><span><Activity size={13} />riesgo {location?.danger ?? 0}/10</span></div><button className="sector-link" onClick={() => onPanel('mapa')}>Abrir mapa <ChevronRight size={13} /></button></section>
     <section className="world-pulse panel-card"><div className="section-overline">MUNDO EN MOVIMIENTO <span className="pulse-dot" /></div><div className="world-pulse-events scroll-region" ref={eventsRef} onScroll={updateEventFollowState} role="log" aria-label="Eventos recientes del mundo, del más antiguo al más reciente" aria-live="polite" aria-relevant="additions" aria-atomic="false" tabIndex={0}>{recentEvents.length > 0 ? recentEvents.map((event) => <div className="pulse-event" key={event.id}><span className={`pulse-type ${event.kind}`} /><div><b>{event.title}</b><p>{event.description}</p></div></div>) : <p className="signal-empty">Aún no hay cambios fuera de tu registro.</p>}</div><div className="world-pulse-actions">{!followingLatestEvent && <button className="text-link" onClick={showLatestEvent}>IR AL MÁS RECIENTE <ChevronRight size={12} /></button>}<button className="text-link" onClick={() => onPanel('mundo')}>VER BITÁCORA · {state.events.length} EVENTOS <ChevronRight size={12} /></button></div></section>
     <section className="contacts-card panel-card"><div className="section-overline">CONTACTOS PRESENTES <span>{contacts.length}</span></div>{contacts.length ? contacts.map((npc) => <div className="contact-row" key={npc.id}><div className="contact-avatar"><UserRound size={14} /></div><div title={npc.visualDescription ?? npc.behavior}><b>{npc.name}</b><span>{npc.role} · disposición {npc.disposition}</span><small className="contact-summary">{npc.visualDescription ?? npc.behavior}</small></div><button title={`Hablar con ${npc.name}`} onClick={() => act({ type: 'interactNpc', npcId: npc.id, approach: 'conversar' })}><MessageSquare size={14} /></button></div>) : <p className="signal-empty">Nadie con un registro de contacto está aquí.</p>}</section>
     <div className="right-footer"><span><span className="save-led" /> ESTADO LOCAL</span><span>AUTOGUARDADO ACTIVO</span></div>
@@ -1055,7 +1189,7 @@ function SettingsModal({ state, presentation, onClose, onUpdate, onNew, onExport
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"><header><div><div className="eyebrow">PREFERENCIAS LOCALES</div><h2 id="settings-title">Enlace de narrador y partida</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar configuración"><X size={18} /></button></header>
     <div className="settings-section"><div className="settings-section-title"><Sparkles size={16} /><div><b>Narrador IA (opcional)</b><span>El motor fija el resultado; el modelo añade ambiente sin reemplazarlo.</span></div></div><label className="toggle-row"><span>Narrador LM Studio</span><input type="checkbox" checked={settings.mode === 'lmstudio' && settings.enabled} onChange={(event) => update({ mode: event.target.checked ? 'lmstudio' : 'local', enabled: event.target.checked })} /><i /></label><label className="field-label" htmlFor="lm-url">API compatible local</label><input id="lm-url" value={settings.baseUrl} onChange={(event) => update({ baseUrl: event.target.value })} placeholder="http://localhost:1234/v1" /><label className="field-label" htmlFor="lm-model">Identificador del modelo</label><input id="lm-model" value={settings.model} onChange={(event) => update({ model: event.target.value })} placeholder="modelo-local" /><div className="settings-actions"><button className="secondary-button" onClick={() => void checkEndpoint()}><Radio size={14} /> Probar /models</button>{testStatus && <span className="test-status">{testStatus}</span>}</div><p className="settings-note">El endpoint debe aceptar solicitudes desde este navegador (CORS habilitado). La prosa IA es una coda sensorial: no cambia estadísticas, inventario ni resultados. Sin conexión, el modo local mantiene la partida jugable.</p></div>
     <div className="settings-section"><div className="settings-section-title"><Download size={16} /><div><b>Respaldo de partida</b><span>El guardado principal queda en IndexedDB de este navegador.</span></div></div><div className="settings-actions"><button className="secondary-button" onClick={onExport}><Download size={14} /> Exportar JSON</button><button className="secondary-button" onClick={() => fileInput.current?.click()}><Upload size={14} /> Importar JSON</button><input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) onImport(file); event.currentTarget.value = ''; }} /></div></div>
-    <div className="settings-bottom"><span>Semilla · {state.seed} · Día {state.day} · {String(state.hour).padStart(2, '0')}:00 · {state.actionCount} acciones</span><button className="danger-link" onClick={onNew}>Borrar y comenzar otra partida</button></div>
+    <div className="settings-bottom"><span>Semilla · {state.seed} · Día {state.day} · {String(state.hour).padStart(2, '0')}:00 · {state.actionCount} acciones</span><button className="danger-link" onClick={onNew}>Volver al Nexo y abrir otro mundo</button></div>
   </section></div>;
 }
 
@@ -1087,22 +1221,23 @@ function PanelView({ state, selectedPanel, act }: { state: GameState; selectedPa
   }
 }
 
-function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession }) {
-  const [game, setGame] = useState<GameState | null>(null);
+function LocalGameApp({ multiplayer, initialGame, initialLegacyPresentation, onExitToNexo }: {
+  multiplayer?: MultiplayerGameSession;
+  initialGame?: GameState;
+  initialLegacyPresentation?: unknown;
+  onExitToNexo?: () => void;
+}) {
+  const [game, setGame] = useState<GameState | null>(initialGame ?? null);
   const [presentation, setPresentation] = useState<PresentationState>(() => createDefaultPresentationState());
   const backupInputRef = useRef<HTMLInputElement>(null);
-  const creationLockRef = useRef(false);
   const presentationStoredRef = useRef(false);
-  const gameRef = useRef<GameState | null>(null);
-  const [loading, setLoading] = useState(true);
+  const gameRef = useRef<GameState | null>(initialGame ?? null);
+  const [loading, setLoading] = useState(!initialGame && !multiplayer);
   const [presentationReady, setPresentationReady] = useState(false);
-  const [loadError, setLoadError] = useState('');
   const [toast, setToast] = useState('');
   const [busy, setBusy] = useState(false);
-  const [creating, setCreating] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [saveState, setSaveState] = useState<'loading' | 'saved' | 'saving' | 'error'>('loading');
-  const [savedExists, setSavedExists] = useState(false);
+  const [saveState, setSaveState] = useState<'loading' | 'saved' | 'saving' | 'error'>(initialGame || multiplayer ? 'saved' : 'loading');
   const [lastRoll, setLastRoll] = useState<ActionOutcome['roll']>();
   const location = useMemo(() => game?.locations.find((entry) => entry.id === game.currentLocationId), [game]);
   gameRef.current = game;
@@ -1116,27 +1251,46 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
       return () => { active = false; };
     }
     const storedPreferences = readPresentationPreferences();
-    setPresentation(storedPreferences.value);
+    let nextPresentation = storedPreferences.value;
     presentationStoredRef.current = storedPreferences.hasStored;
+    if (!storedPreferences.hasStored && initialLegacyPresentation) {
+      nextPresentation = restoreLegacyPresentation(initialLegacyPresentation);
+      presentationStoredRef.current = true;
+    }
+    setPresentation(nextPresentation);
+    setPresentationReady(true);
+
+    if (initialGame) {
+      void advanceLocalWorldClock(initialGame).then((advanceElapsed) => {
+        if (!active) return;
+        setGame(advanceElapsed ? advanceElapsed(initialGame) : initialGame);
+        setLoading(false);
+        setSaveState('saved');
+      }).catch((error: unknown) => {
+        if (!active) return;
+        setGame(initialGame);
+        setLoading(false);
+        setToast(error instanceof Error ? error.message : 'No se pudo actualizar el reloj local.');
+      });
+      return () => { active = false; };
+    }
+
     void loadGame().then(async (loaded) => {
       if (!active) return;
-      let nextPresentation = storedPreferences.value;
       if (!storedPreferences.hasStored && loaded?.legacyPresentation) {
         nextPresentation = restoreLegacyPresentation(loaded.legacyPresentation);
         presentationStoredRef.current = true;
+        setPresentation(nextPresentation);
       }
-      setPresentation(nextPresentation);
-      setPresentationReady(true);
       const advanceElapsed = loaded ? await advanceLocalWorldClock(loaded.state) : null;
       if (!active) return;
       setGame(loaded ? advanceElapsed ? advanceElapsed(loaded.state) : loaded.state : null);
-      setSavedExists(Boolean(loaded));
       setLoading(false);
       setSaveState(loaded ? 'saved' : 'loading');
     }).catch((error: unknown) => {
       if (!active) return;
       setPresentationReady(true);
-      setLoadError(error instanceof Error ? error.message : 'No se pudo abrir el guardado local.');
+      setToast(error instanceof Error ? error.message : 'No se pudo abrir el guardado local.');
       setLoading(false);
     });
     return () => { active = false; };
@@ -1181,7 +1335,6 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
     setSaveState('saving');
     void saveGame(game).then(() => {
       setSaveState('saved');
-      setSavedExists(true);
     }).catch((error: unknown) => {
       setSaveState('error');
       setToast(error instanceof Error ? error.message : 'No se pudo guardar la partida.');
@@ -1203,26 +1356,13 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
     setPresentation((current) => ({ ...current, selectedPanel }));
   }, []);
 
-  const createNew = useCallback(async (name: string, profession: string, seed: string) => {
-    if (creationLockRef.current) return;
-    creationLockRef.current = true;
-    setCreating(true);
-    try {
-      const character = createCharacter(name, profession, seed.trim());
-      const { createInitialWorld } = await import('../generation/generators');
-      const created = createInitialWorld(seed.trim(), character);
-      resetLocalWorldClock(created.seed);
-      if (!created.journal.length) created.journal = [{ id: 'opening', tick: 0, timeLabel: `Día ${created.day} · ${String(created.hour).padStart(2, '0')}:00`, kind: 'narracion', text: `${created.player.name} revisa el cierre del equipo en ${created.locations.find((entry) => entry.id === created.currentLocationId)?.name ?? 'el refugio'}. Una lectura de Cicatriz llega con dos coordenadas incompletas.`, tags: ['Inicio de partida'] }];
-      setGame(created);
-      setLoadError('');
-      setToast('Partida iniciada. El mundo guardará cada cambio localmente.');
-    } catch (error) {
-      setLoadError(error instanceof Error ? error.message : 'No se pudo crear el mundo.');
-    } finally {
-      creationLockRef.current = false;
-      setCreating(false);
+  const backToNexo = useCallback(() => {
+    if (multiplayer) {
+      multiplayer.onExitToLobby();
+      return;
     }
-  }, []);
+    onExitToNexo?.();
+  }, [multiplayer, onExitToNexo]);
 
   const act = useCallback(async (action: GameAction): Promise<boolean> => {
     if (!game || busy || game.player.health <= 0) return false;
@@ -1274,17 +1414,8 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
   }, []);
 
   const newGame = useCallback(() => {
-    if (multiplayer) {
-      multiplayer.onExitToLobby();
-      return;
-    }
-    if (!window.confirm('Esto reemplazará la partida local actual. Exporta un respaldo si quieres conservarla. ¿Continuar?')) return;
-    const currentSeed = game?.seed;
-    void deleteGame().then(() => {
-      if (currentSeed) clearLocalWorldClock(currentSeed);
-      setGame(null); setSavedExists(false); setLastRoll(undefined); setSettingsOpen(false); setSaveState('loading');
-    }).catch((error: unknown) => setToast(error instanceof Error ? error.message : 'No se pudo borrar la partida.'));
-  }, [game, multiplayer]);
+    backToNexo();
+  }, [backToNexo]);
 
   const importFile = useCallback((file: File) => {
     if (multiplayer) {
@@ -1298,7 +1429,6 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
         presentationStoredRef.current = true;
         setPresentation(restoreLegacyPresentation(loaded.legacyPresentation));
       }
-      setSavedExists(true);
       setSettingsOpen(false);
       setToast('Respaldo importado y guardado en este navegador.');
     }).catch((error: unknown) => setToast(error instanceof Error ? error.message : 'No se pudo importar el respaldo.'));
@@ -1307,13 +1437,16 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
   const backupPicker = <input ref={backupInputRef} type="file" accept="application/json,.json" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) importFile(file); event.currentTarget.value = ''; }} />;
   const openBackupPicker = () => backupInputRef.current?.click();
 
-  if (loading) return <div className="boot-screen"><div className="boot-symbol"><img src="/scar-mark.svg" alt="" /></div><span>RECUPERANDO ESTADO LOCAL</span><div className="boot-line"><i /></div></div>;
-  if (!game) return <>{backupPicker}<CreationScreen onCreate={createNew} onImport={openBackupPicker} savedExists={savedExists} error={loadError} creating={creating} /></>;
-  if (game.player.health <= 0) return <>{backupPicker}<div className="death-screen"><img src="/scar-mark.svg" alt="" /><div className="eyebrow">SEÑAL BIOMÉTRICA // SIN RESPUESTA</div><h1>El umbral<br /><em>cobró su precio.</em></h1><p>{game.player.name} llegó a integridad cero. {multiplayer ? 'El personaje quedó archivado en el mundo compartido.' : 'La última acción y el registro de muerte quedaron guardados localmente.'}</p><div className="death-actions"><ActionButton icon={Download} onClick={() => exportGame(game)}>Exportar registro</ActionButton>{!multiplayer && <ActionButton icon={Upload} onClick={openBackupPicker}>Importar respaldo</ActionButton>}<ActionButton icon={Plus} tone="primary" onClick={newGame}>{multiplayer ? 'Volver a personajes' : 'Iniciar otra partida'}</ActionButton></div></div></>;
+  if (loading) return <div className="boot-screen"><div className="boot-symbol"><img src="/scar-mark.svg" alt="" /></div><span>ABRIENDO UMBRAL</span><div className="boot-line"><i /></div></div>;
+  if (!game) return <>{backupPicker}<div className="boot-screen"><div className="boot-symbol"><img src="/scar-mark.svg" alt="" /></div><span>NO HAY MUNDO ACTIVO</span><div className="boot-line"><i /></div><button className="action-button primary" type="button" onClick={backToNexo}>Volver al Nexo</button></div></>;
+  const theme = getWorldTheme(game.themeId);
+  const professionLabel = worldProfessionLabel(theme, game.player.profession);
 
-  return <div className="game-shell">
+  if (game.player.health <= 0) return <>{backupPicker}<div className="death-screen" data-theme={theme.id} style={worldThemeVars(theme)}><img src="/scar-mark.svg" alt="" /><div className="eyebrow">SEÑAL BIOMÉTRICA // SIN RESPUESTA</div><h1>El umbral<br /><em>cobró su precio.</em></h1><p>{game.player.name} llegó a integridad cero. {multiplayer ? 'El personaje quedó archivado en el mundo compartido.' : 'La última acción y el registro de muerte quedaron guardados localmente.'}</p><div className="death-actions"><ActionButton icon={Download} onClick={() => exportGame(game)}>Exportar registro</ActionButton>{!multiplayer && <ActionButton icon={Upload} onClick={openBackupPicker}>Importar respaldo</ActionButton>}<ActionButton icon={Plus} tone="primary" onClick={newGame}>{multiplayer ? 'Volver a personajes' : 'Volver al Nexo'}</ActionButton></div></div></>;
+
+  return <div className="game-shell" data-theme={theme.id} style={worldThemeVars(theme)}>
     <header className="topbar">
-      <div className="brand-lockup compact"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE CICATRICES</span></div></div>
+      <div className="brand-lockup compact"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE {theme.terms.scars.toUpperCase()}</span></div></div>
       <div className="top-divider" />
       <div className="top-location"><span className="location-mark"><MapPin size={15} /></span><div><small>POSICIÓN</small><b>{location?.name ?? 'SECTOR INDEFINIDO'}</b></div><span className="top-region">{location?.region}</span></div>
       <div className="top-status"><div className="time-status" title="Una hora del mundo equivale a cinco minutos reales"><Clock3 size={14} /><span>DÍA {String(game.day).padStart(2, '0')} · {String(game.hour).padStart(2, '0')}:00</span></div><div className="save-status"><span className={`save-led ${saveState === 'error' ? 'error' : ''}`} />{multiplayer ? 'MUNDO SINCRONIZADO' : saveState === 'saving' ? 'GUARDANDO' : saveState === 'error' ? 'ERROR DE GUARDADO' : 'ESTADO GUARDADO'}</div></div>
@@ -1325,10 +1458,10 @@ function LocalGameApp({ multiplayer }: { multiplayer?: MultiplayerGameSession })
     <div className="game-layout">
       <PlayerRail state={game} selectedPanel={presentation.selectedPanel} onPanel={changePanel} />
       <main className="main-column">
-        <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> TIEMPO DE MUNDO // DÍA {game.day} · {String(game.hour).padStart(2, '0')}:00</div><h1>{panelTitles[presentation.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{game.player.profession}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
+        <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> {theme.era} // DÍA {game.day} · {String(game.hour).padStart(2, '0')}:00</div><h1>{panelTitles[presentation.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{professionLabel}</Badge><Badge>{theme.name}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
         <div className="main-panel"><PanelView state={game} selectedPanel={presentation.selectedPanel} act={(action) => void act(action)} /></div>
         {lastRoll && <div className={`last-roll ${lastRoll.success ? 'success' : 'failure'}`}><div className="roll-icon"><Crosshair size={15} /></div><div><small>RESOLUCIÓN DEL MOTOR · {lastRoll.label}</small><b>{lastRoll.total} <i>vs</i> {lastRoll.target} <span>{lastRoll.success ? 'ÉXITO' : 'FALLO'}</span></b></div><button onClick={() => setLastRoll(undefined)} aria-label="Cerrar resultado"><X size={14} /></button></div>}
-        <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'hunt', combatStyle: 'melee' })}><Zap size={14} />Caza cuerpo a cuerpo</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear Cicatriz</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'searchFauna' })}><Eye size={14} />Buscar fauna</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
+        <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'hunt', combatStyle: 'melee' })}><Zap size={14} />Caza cuerpo a cuerpo</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear {theme.terms.scar}</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'searchFauna' })}><Eye size={14} />Buscar fauna</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
         <CommandDock onSubmit={submitCommand} busy={busy} />
         <footer className="main-footer"><span>EL MOTOR RESUELVE · EL NARRADOR DESCRIBE</span><span>SEMILLA {game.seed} // {multiplayer ? 'MUNDO COMPARTIDO' : 'GUARDADO LOCAL'}</span></footer>
       </main>

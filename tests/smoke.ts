@@ -22,8 +22,12 @@ import { isGroundedNarrativeExcerpt, isSafeNarrativeFlavor } from '../src/narrat
 import { migrateGameState } from '../src/persistence/save';
 import { parsePanelNavigation } from '../src/ui/commands';
 import { restoreLegacyPresentation } from '../src/ui/preferences';
-import { getCraftingMaterialCount } from '../src/engine/crafting';
-import { getResearchDomainForFaction, RESEARCH_BLUEPRINTS } from '../src/engine/research';
+import { CRAFTING_RECIPES, getCraftingMaterialCount, getRecipeById } from '../src/engine/crafting';
+import { getBlueprintRecipeIds, getResearchDomainForFaction, RESEARCH_BLUEPRINTS } from '../src/engine/research';
+import { filterAndSortInventory, resourceSubcategoryOf } from '../src/ui/inventoryFilters';
+import { GAME_SCHEMA_VERSION } from '../src/engine/types';
+import { DEFAULT_WORLD_THEME_ID, WORLD_THEMES, getWorldTheme, isWorldThemeId, worldProfessionLabel } from '../src/engine/multiverse';
+import { professions } from '../src/engine/character';
 import { splitGameState, composeGameState, newCharacterState } from '../supabase/functions/shared/state';
 import { ActionRequestError, parseAction } from '../supabase/functions/shared/actionValidation';
 import type { GameState } from '../src/engine/types';
@@ -59,7 +63,7 @@ function maximizeResearchChecks(game: GameState): void {
 const seed = 'smoke-2184-773';
 const state = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
 const repeated = createInitialWorld(seed, createCharacter('Nara Voss', 'Cazador de Cicatrices', seed));
-assert(state.schemaVersion === 9 && state.worldTick === 0 && state.actionCount === 0, 'new saves must separate world time from player actions');
+assert(state.schemaVersion === GAME_SCHEMA_VERSION && state.worldTick === 0 && state.actionCount === 0, 'new saves must separate world time from player actions');
 assert(state.researchProjects.length === 0 && state.unlockedRecipeIds.length === 0, 'new characters must start with empty personal research progress');
 assert(REAL_MILLISECONDS_PER_GAME_HOUR === 5 * 60 * 1000 && getElapsedGameHours(1_000, 301_000) === 1 && getElapsedGameHours(1_000, 300_999) === 0, 'the proposed world cadence must be one game hour per five real minutes');
 assert(!('selectedPanel' in state) && !('narratorSettings' in state), 'new mechanical game states must not contain presentation settings');
@@ -91,7 +95,7 @@ delete legacyMission.objectiveType;
 delete legacyMission.progress;
 delete legacyMission.required;
 const migrated = migrateGameState(legacy);
-assert(migrated.schemaVersion === 9 && migrated.worldTick === 7 && migrated.actionCount === 7 && migrated.tick === 14 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 7, 'legacy saves must preserve elapsed world time and action history while migrating Scar lifetime metadata');
+assert(migrated.schemaVersion === GAME_SCHEMA_VERSION && migrated.worldTick === 7 && migrated.actionCount === 7 && migrated.tick === 14 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 7, 'legacy saves must preserve elapsed world time and action history while migrating Scar lifetime metadata');
 assert(migrated.missions[0]?.objectiveType === 'visit' && migrated.player.installedCyberware.length === 0, 'legacy saves must receive compatible defaults');
 assert(!('selectedPanel' in migrated) && !('narratorSettings' in migrated), 'migrated mechanical saves must exclude presentation settings');
 const legacyChunkSave = structuredClone(state) as unknown as Record<string, unknown>;
@@ -118,7 +122,7 @@ v3Save.selectedPanel = 'mercado';
 v3Save.narratorSettings = { mode: 'lmstudio', baseUrl: 'http://localhost:1234/v1', model: 'v3-model', enabled: true };
 const migratedV3 = migrateGameState(v3Save);
 const v3Presentation = restoreLegacyPresentation(v3Save);
-assert(migratedV3.schemaVersion === 9 && !('selectedPanel' in migratedV3) && !('narratorSettings' in migratedV3), 'v3 saves must migrate to a mechanical-only current state');
+assert(migratedV3.schemaVersion === GAME_SCHEMA_VERSION && !('selectedPanel' in migratedV3) && !('narratorSettings' in migratedV3), 'v3 saves must migrate to a mechanical-only current state');
 assert(v3Presentation.selectedPanel === 'mercado' && v3Presentation.narratorSettings.model === 'v3-model', 'v3 panel and narrator preferences must be transferable to local presentation settings');
 assert(parsePanelNavigation('Abrir el mapa') === 'mapa', 'panel navigation text must resolve in the presentation layer');
 assert(parsePanelNavigation('Abrir Fabricación') === 'fabricacion' && parsePanelNavigation('Ir a investigación') === 'investigacion', 'crafting and research must be reachable through panel commands');
@@ -132,6 +136,36 @@ const lockedCraft = performAction(lockedCraftingState, { type: 'craft', recipeId
 assert(lockedCraft.state.tick === lockedCraftingState.tick && lockedCraft.narrative.includes('bloqueado'), 'researched recipes must not be crafted before their blueprint is unlocked');
 const toolkitCraft = performAction(lockedCraftingState, { type: 'craft', recipeId: 'field_toolkit' });
 assert(toolkitCraft.state.player.inventory.some((item) => item.subtype === 'herramienta_mantenimiento') && getCraftingMaterialCount(toolkitCraft.state.player.inventory, 'metal') === 2 && getCraftingMaterialCount(toolkitCraft.state.player.inventory, 'circuito') === 0, 'tool crafting must consume only its listed materials and add the recipe output');
+const fabricationState = createInitialWorld('armament-fabrication-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'armament-fabrication-seed'));
+setCraftingMaterials(fabricationState, { metal: 12, fibra: 8, circuito: 8, reactivo: 4 });
+const partsCraft = performAction(fabricationState, { type: 'craft', recipeId: 'weapon_parts' });
+const partsItem = partsCraft.state.player.inventory.find((item) => item.subtype === 'pieza_arma');
+assert(partsItem?.category === 'material' && partsItem.quantity === 2 && partsItem.properties.includes('fabricado') && getCraftingMaterialCount(partsCraft.state.player.inventory, 'pieza_arma') === 2, 'weapon parts fabrication must produce identifiable fabricated components');
+const plateCraft = performAction(partsCraft.state, { type: 'craft', recipeId: 'armor_plate' });
+assert(plateCraft.state.player.inventory.some((item) => item.subtype === 'placa_blindaje' && item.properties.includes('fabricado')), 'armor plate fabrication must produce a modular component');
+assert(resourceSubcategoryOf(partsItem!) === 'piezas' && resourceSubcategoryOf(plateCraft.state.player.inventory.find((item) => item.subtype === 'placa_blindaje')!) === 'piezas', 'fabricated parts must be grouped under their own resource subcategory');
+const lockedWeaponCraft = performAction(plateCraft.state, { type: 'craft', recipeId: 'salvage_pistol' });
+assert(lockedWeaponCraft.state.tick === plateCraft.state.tick && lockedWeaponCraft.narrative.includes('bloqueado'), 'armament blueprints must remain locked until their research is completed');
+const armedState = structuredClone(plateCraft.state);
+armedState.unlockedRecipeIds = getBlueprintRecipeIds('research-armament');
+const pistolCraft = performAction(armedState, { type: 'craft', recipeId: 'salvage_pistol' });
+assert(pistolCraft.state.player.inventory.some((item) => item.subtype === 'pistola_recuperada' && item.properties.includes('fabricado') && item.slot === 'arma') && getCraftingMaterialCount(pistolCraft.state.player.inventory, 'pieza_arma') === 1, 'pistol fabrication must consume weapon parts and produce an equippable fabricated weapon');
+const extraPartsCraft = performAction(pistolCraft.state, { type: 'craft', recipeId: 'weapon_parts' });
+const rifleCraft = performAction(extraPartsCraft.state, { type: 'craft', recipeId: 'assault_rifle' });
+assert(rifleCraft.state.player.inventory.some((item) => item.subtype === 'fusil_asalto' && (item.stats.damage ?? 0) >= 4), 'assault rifle fabrication must produce a high-damage armament');
+armedState.unlockedRecipeIds = [...getBlueprintRecipeIds('research-armament'), ...getBlueprintRecipeIds('research-protection'), ...getBlueprintRecipeIds('research-tools'), ...getBlueprintRecipeIds('research-cybernetics')];
+const militaryCraftState = structuredClone(armedState);
+for (const recipeId of ['tactical_armor', 'reinforced_helmet', 'military_field_kit', 'combat_implant']) {
+  const recipe = getRecipeById(recipeId);
+  assert(recipe && recipe.output.kind === 'item' && recipe.output.subtype, `fabrication recipe ${recipeId} must be catalogued`);
+}
+const militaryKitCraft = performAction(militaryCraftState, { type: 'craft', recipeId: 'military_field_kit' });
+assert(militaryKitCraft.state.player.inventory.some((item) => item.subtype === 'herramienta_militar' && item.properties.includes('militar')), 'military field kit fabrication must produce military equipment');
+const inventorySamples = [partsItem!, militaryKitCraft.state.player.inventory.find((item) => item.subtype === 'herramienta_militar')!];
+assert(filterAndSortInventory(inventorySamples, { query: 'pieza_arma' }).length === 1, 'inventory search must match procedural subtypes');
+assert(filterAndSortInventory(inventorySamples, { category: 'material', resourceSubcategory: 'piezas' }).length === 1, 'resource subcategory filter must narrow fabricated parts');
+assert(filterAndSortInventory(inventorySamples, { equippedIds: new Set([inventorySamples[1]!.id]), equippedOnly: true }).length === 1, 'equipped-only filter must match equipped items');
+assert(CRAFTING_RECIPES.every((recipe) => recipe.output.kind === 'building' || !recipe.output.subtype.includes(' ')), 'crafted item subtypes must use stable identifiers');
 const buildingCraftState = createInitialWorld('building-crafting-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'building-crafting-seed'));
 setCraftingMaterials(buildingCraftState, { metal: 4, fibra: 3, circuito: 1 });
 buildingCraftState.unlockedRecipeIds = ['field_shelter'];
@@ -412,7 +446,7 @@ for (const scar of oldBiomeSave.scars) { delete scar.biomeId; delete scar.biomeN
 for (const item of [...oldBiomeSave.player.inventory, ...oldBiomeSave.player.installedCyberware]) { delete item.contextBiomeId; delete item.contextBiomeName; }
 for (const npc of oldBiomeSave.npcs) for (const item of npc.inventory) { delete item.contextBiomeId; delete item.contextBiomeName; }
 const migratedOldBiomeSave = migrateGameState(oldBiomeSave);
-assert(migratedOldBiomeSave.schemaVersion === 9 && migratedOldBiomeSave.creatures.every((creature) => creature.traits.length > 0 && Boolean(creature.lineage) && Boolean(creature.lineageTier) && !creature.powerExtracted) && migratedOldBiomeSave.player.beastPowers.length === 0, 'legacy creature records and characters must receive compatible bloodline defaults');
+assert(migratedOldBiomeSave.schemaVersion === GAME_SCHEMA_VERSION && migratedOldBiomeSave.creatures.every((creature) => creature.traits.length > 0 && Boolean(creature.lineage) && Boolean(creature.lineageTier) && !creature.powerExtracted) && migratedOldBiomeSave.player.beastPowers.length === 0, 'legacy creature records and characters must receive compatible bloodline defaults');
 const legacyCreaturePowerSave = structuredClone(state);
 legacyCreaturePowerSave.schemaVersion = 6;
 legacyCreaturePowerSave.creatures[0]!.threat = 13;
@@ -810,7 +844,7 @@ for (const scar of preDissipationSave.scars) {
   delete legacyScar.dissipatedAtTick;
 }
 const migratedV2Save = migrateGameState(preDissipationSave);
-assert(migratedV2Save.schemaVersion === 9 && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
+assert(migratedV2Save.schemaVersion === GAME_SCHEMA_VERSION && migratedV2Save.scars[0]?.createdAtTick === preDissipationSave.tick, 'v2 saves must migrate without prematurely expiring existing Scar records');
 const malformedScarTimestampCases: Array<[string, (scar: typeof state.scars[number]) => void]> = [
   ['missing creation tick', (scar) => { delete (scar as Partial<typeof scar>).createdAtTick; }],
   ['non-numeric creation tick', (scar) => { (scar as unknown as Record<string, unknown>).createdAtTick = 'inicio'; }],
@@ -1495,7 +1529,53 @@ const completeResearchSave = structuredClone(researchSaveBase);
 completeResearchSave.researchProjects[0]!.status = 'completed';
 completeResearchSave.researchProjects[0]!.progress = completeResearchSave.researchProjects[0]!.requiredProgress;
 completeResearchSave.researchProjects[0]!.completedAtTick = 1;
-completeResearchSave.unlockedRecipeIds = ['survey_kit'];
+completeResearchSave.unlockedRecipeIds = [...getBlueprintRecipeIds('research-tools')];
 assert(migrateGameState(completeResearchSave).researchProjects[0]?.status === 'completed', 'completed research projects with all plans unlocked must pass validation');
+const legacyCompletedSave = structuredClone(completeResearchSave);
+legacyCompletedSave.schemaVersion = GAME_SCHEMA_VERSION - 1;
+legacyCompletedSave.unlockedRecipeIds = ['survey_kit'];
+const migratedLegacyCompleted = migrateGameState(legacyCompletedSave);
+assert(getBlueprintRecipeIds('research-tools').every((recipeId) => migratedLegacyCompleted.unlockedRecipeIds.includes(recipeId)), 'older completed research projects must backfill newly catalogued fabrication plans');
 
-console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation.');
+assert(WORLD_THEMES.length >= 6 && new Set(WORLD_THEMES.map((theme) => theme.id)).size === WORLD_THEMES.length, 'the multiverse catalog must offer distinct playable themes');
+assert(WORLD_THEMES.every((theme) => theme.id === DEFAULT_WORLD_THEME_ID || (theme.environments.length > 0 && theme.creatureOrigins.length > 0 && theme.factionKinds.length > 0 && theme.regionNames.length > 0 && theme.factionNames.length > 0 && theme.scarNames.length > 0 && /^#[0-9a-fA-F]{6}$/.test(theme.accent) && /^#[0-9a-fA-F]{6}$/.test(theme.accentAlt) && professions.every((profession) => typeof worldProfessionLabel(theme, profession) === 'string') && theme.openingLine('Nara', 'Puerto', 'Umbral').includes('Nara'))), 'every theme must define coherent generation pools, accents, labels and an opening line');
+assert(WORLD_THEMES.every((theme) => isWorldThemeId(theme.id)) && !isWorldThemeId('unknown_theme'), 'theme validation must match the catalog exactly');
+const multiverseSeed = 'multiverse-smoke-773';
+const canonCharacter = () => createCharacter('Nara Voss', 'Cazador de Cicatrices', multiverseSeed);
+const canonWorld = createInitialWorld(multiverseSeed, canonCharacter());
+assert(canonWorld.themeId === DEFAULT_WORLD_THEME_ID && JSON.stringify(canonWorld) === JSON.stringify(createInitialWorld(multiverseSeed, canonCharacter(), { themeId: DEFAULT_WORLD_THEME_ID })), 'default-theme generation and seeds must remain byte-for-byte unchanged');
+const themedWorlds = WORLD_THEMES.filter((theme) => theme.id !== DEFAULT_WORLD_THEME_ID).map((theme) => createInitialWorld(multiverseSeed, canonCharacter(), { themeId: theme.id, worldName: `Mundo ${theme.name}` }));
+assert(new Set(themedWorlds.map((world) => world.scars[0]?.name)).size === themedWorlds.length, 'each theme must generate its own named portal');
+for (const [index, world] of themedWorlds.entries()) {
+  const theme = WORLD_THEMES.filter((entry) => entry.id !== DEFAULT_WORLD_THEME_ID)[index]!;
+  assert(world.themeId === theme.id && world.worldName === `Mundo ${theme.name}`, 'themed creation must persist themeId and worldName');
+  assert(theme.scarNames.includes(world.scars[0]?.name ?? '') && theme.dimensionNames.includes(world.scars[0]?.dimension ?? ''), 'themed Scar names and dimensions must come from the selected theme');
+  assert(world.journal[0]?.text.includes(theme.terms.scar), 'the opening journal line must adopt the theme vocabulary');
+  assert(JSON.stringify(world) === JSON.stringify(createInitialWorld(multiverseSeed, canonCharacter(), { themeId: theme.id, worldName: `Mundo ${theme.name}` })), 'themed world generation must stay deterministic for a fixed seed');
+  assert(world.creatures.every((creature) => theme.creatureOrigins.includes(creature.origin ?? 'original')), 'themed fauna origins must respect the selected theme');
+  assert(world.locations.every((location) => theme.environments.includes(location.environment)), 'themed locations must use the environments available to that theme');
+  const migrated = migrateGameState(JSON.parse(JSON.stringify(world)));
+  assert(migrated.themeId === theme.id && migrated.worldName === world.worldName && migrated.schemaVersion === GAME_SCHEMA_VERSION, 'themed saves must survive migration and validation');
+  const split = splitGameState(migrated, migrated.currentLocationId);
+  const composed = composeGameState(split.world, split.character, split.chunks, migrated.currentLocationId);
+  assert(composed.themeId === theme.id && composed.worldName === migrated.worldName, 'shared-world state splitting must preserve themeId and worldName');
+}
+const legacyThemeSave = structuredClone(canonWorld) as unknown as Record<string, unknown>;
+legacyThemeSave.schemaVersion = GAME_SCHEMA_VERSION - 1;
+delete legacyThemeSave.themeId;
+delete legacyThemeSave.worldName;
+const upgradedLegacyTheme = migrateGameState(legacyThemeSave);
+assert(upgradedLegacyTheme.themeId === DEFAULT_WORLD_THEME_ID && upgradedLegacyTheme.schemaVersion === GAME_SCHEMA_VERSION, 'v10 saves must default to the canonical theme on upgrade to v11');
+const invalidThemeSave = structuredClone(canonWorld);
+invalidThemeSave.themeId = 'unknown_theme' as GameState['themeId'];
+let invalidThemeRejected = false;
+try { migrateGameState(invalidThemeSave); } catch { invalidThemeRejected = true; }
+assert(invalidThemeRejected, 'save validation must reject unknown theme IDs');
+const longWorldNameSave = structuredClone(canonWorld);
+longWorldNameSave.worldName = 'M'.repeat(65);
+let longWorldNameRejected = false;
+try { migrateGameState(longWorldNameSave); } catch { longWorldNameRejected = true; }
+assert(longWorldNameRejected, 'save validation must reject world names longer than 64 characters');
+assert(getWorldTheme(undefined).id === DEFAULT_WORLD_THEME_ID, 'missing theme IDs must resolve to the canonical default theme');
+
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation.');

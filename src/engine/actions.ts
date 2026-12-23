@@ -1250,6 +1250,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         if (output.slot) crafted.slot = output.slot;
         if (output.stats) crafted.stats = { ...crafted.stats, ...output.stats };
         if (output.properties) crafted.properties = Array.from(new Set([...crafted.properties, ...output.properties]));
+        crafted.properties = Array.from(new Set([...crafted.properties, 'fabricado']));
         const workshopFabrication = locationHasService(location, 'fabricación');
         if (workshopFabrication) crafted.condition = Math.min(100, crafted.condition + 10);
         state.player.inventory = addItem(state.player.inventory, crafted);
