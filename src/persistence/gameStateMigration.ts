@@ -269,6 +269,12 @@ export function migrateGameState(value: unknown): GameState {
     state.fieldCache ??= { corpses: [], respawnSalt: hashSeed(String(state.seed)).toString(16) };
   }
 
+  // v12 → v13: home base and outposts system.
+  if (version < 13) {
+    state.homeBaseId ??= undefined;
+    state.outposts ??= [];
+  }
+
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;

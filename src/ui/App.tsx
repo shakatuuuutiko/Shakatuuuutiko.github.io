@@ -5,7 +5,7 @@ import {
   Skull, Sparkles, Terminal, Upload, UserRound, Users, Wallet, Wrench, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
-import type { ActionOutcome, GameState, Item, ItemCategory } from '../engine/types';
+import type { ActionOutcome, GameState, Item, ItemCategory, Location } from '../engine/types';
 import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from '../engine/types';
 import { getWorldTheme, WORLD_THEMES, worldProfessionLabel, type WorldThemeId } from '../engine/multiverse';
 import type { GameAction } from '../engine/actions';
@@ -906,18 +906,19 @@ function PackageIcon({ category }: { category: Item['category'] }) {
 }
 
 function LocalPlaceMarker({ place, onAction }: { place: LocalPlace; onAction: (actionId: string, targetId: string) => void }) {
+  const primaryAction = place.actions[0];
   return <div className={`local-place kind-${place.kind}`} style={{ left: `${place.x}%`, top: `${place.y}%` }} title={`${place.name} · ${place.status} · ${place.description}`}>
     <span className="place-point" /><span className="place-label">{place.name}</span>
-    {place.actions.length > 0 && <button className="place-action-btn" onClick={() => onAction(place.actions[0].id, place.sourceId ?? place.id)} title={place.actions[0].label}><span style={{ fontSize: '10px' }}>{place.actions[0].label.charAt(0)}</span></button>}
+    {primaryAction && <button className="place-action-btn" onClick={() => onAction(primaryAction.id, place.sourceId ?? place.id)} title={primaryAction.label}><span style={{ fontSize: '10px' }}>{primaryAction.label.charAt(0).toUpperCase()}</span></button>}
+    {place.actions.length > 1 && <span className="place-action-count">+{place.actions.length - 1}</span>}
   </div>;
 }
 
 function BaseMenu({ state, act, onClose }: { state: GameState; act: (action: GameAction) => void; onClose: () => void }) {
   const isHome = Boolean(state.homeBaseId);
   const home = state.homeBaseId ? state.locations.find((entry) => entry.id === state.homeBaseId) : undefined;
-  const outposts = (state.outposts ?? []).map((id) => state.locations.find((entry) => entry.id === id)).filter(Boolean);
-  return <div className="content-panel base-menu">
-    <div className="section-intro"><div><div className="eyebrow">BASE // PUESTOS AVANZADOS</div><h2>Sistema de Base y Puestos</h2><p>Establece tu base principal para viajar rápido y reclama puestos secundarios en otros sectores.</p></div><button type="button" className="close-button" onClick={onClose}>CERRAR</button></div>
+  const outposts = (state.outposts ?? []).map((id) => state.locations.find((entry) => entry.id === id)).filter((post): post is Location => Boolean(post));
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="settings-modal base-modal" role="dialog" aria-modal="true" aria-labelledby="base-title"><header><div><div className="eyebrow">BASE // PUESTOS AVANZADOS</div><h2 id="base-title">Sistema de Base y Puestos</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar menú de base"><X size={18} /></button></header>
     <div className="base-section">
       <div className="base-card">
         <div className="base-header">{isHome ? <><span style={{ color: 'var(--teal)' }}>●</span> BASE PRINCIPAL</> : <><span style={{ color: 'var(--muted)' }}>○</span> SIN BASE PRINCIPAL</>}</div>
@@ -926,10 +927,9 @@ function BaseMenu({ state, act, onClose }: { state: GameState; act: (action: Gam
       </div>
       <div className="base-card">
         <div className="base-header">PUESTOS AVANZADOS ({outposts.length})</div>
-        {outposts.length === 0 ? <p>No hay puestos avanzados reclamados. En el mapa local, selecciona «Reclamar como puesto» en una ubicación.</p> : <div className="outpost-list">{outposts.map((post) => <div key={post!.id} className="outpost-row"><div><b>{post!.name}</b><span>{post!.region} · riesgo {post!.danger}/10</span></div><div className="outpost-actions"><button type="button" onClick={() => { act({ type: 'manageOutpost', locationId: post!.id }); onClose(); }}>Gestionar</button><button type="button" onClick={() => { act({ type: 'travel', locationId: post!.id }); onClose(); }}>Viajar</button></div></div>)}</div>}
+        {outposts.length === 0 ? <p>No hay puestos avanzados reclamados. En el mapa local, selecciona «Reclamar como puesto» en una ubicación.</p> : <div className="outpost-list">{outposts.map((post) => <div key={post.id} className="outpost-row"><div><b>{post.name}</b><span>{post.region} · riesgo {post.danger}/10</span></div><div className="outpost-actions"><button type="button" onClick={() => { act({ type: 'manageOutpost', locationId: post.id }); onClose(); }}>Gestionar</button><button type="button" onClick={() => { act({ type: 'travel', locationId: post.id }); onClose(); }}>Viajar</button></div></div>)}</div>}
       </div>
-    </div>
-  </div>;
+    </div></section></div>;
 }
 
 function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
@@ -946,7 +946,10 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
   const handlePlaceAction = (actionId: string, targetId: string) => {
     if (actionId === 'setHomeBase') act({ type: 'setHomeBase', locationId: targetId });
     else if (actionId === 'claimOutpost') act({ type: 'claimOutpost', locationId: targetId });
-    else if (actionId === 'travel') act({ type: 'travel', locationId: targetId });
+    else if (actionId === 'travel') {
+      const targetLocation = state.locations.find((entry) => entry.id === targetId);
+      if (targetLocation) act({ type: 'travel', locationId: targetId });
+    }
     else if (actionId === 'use') act({ type: 'useVehicle', targetId });
     else if (actionId === 'repair') act({ type: 'repairVehicle', targetId });
     else if (actionId === 'appropriate') act({ type: 'appropriateVehicle', targetId });
@@ -957,9 +960,8 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
     else if (actionId === 'hunt') act({ type: 'searchFauna' });
     else if (actionId === 'scan') act({ type: 'scan' });
   };
+  if (baseOpen) return <BaseMenu state={state} act={act} onClose={() => setBaseOpen(false)} />;
   return <div className="content-panel">
-    {baseOpen && <BaseMenu state={state} act={act} onClose={() => setBaseOpen(false)} />}
-    {!baseOpen && <div className="content-panel-inner">
     <div className="section-intro"><div><div className="eyebrow">{scope === 'local' ? 'PLANO LOCAL // CIUDAD ACTUAL' : 'SECTOR / RED DE RUTAS'}</div><h2>{scope === 'local' ? current?.name ?? 'Ciudad sin cartografiar' : current?.region ?? 'Territorio sin cartografiar'}</h2><p>{scope === 'local' ? `${current?.region} · ${localPlaces.length} lugares registrados dentro de la zona; los nichos y restos reflejan la fauna y los cuerpos presentes ahora.` : 'Una ruta solo queda disponible si existe una conexión registrada.'}</p></div><div className="map-controls"><div className="map-scope-switch" role="group" aria-label="Alcance del mapa"><button type="button" className={scope === 'local' ? 'active' : ''} aria-pressed={scope === 'local'} onClick={() => setScope('local')}>Ciudad</button><button type="button" className={scope === 'regional' ? 'active' : ''} aria-pressed={scope === 'regional'} onClick={() => setScope('regional')}>Rutas</button></div><Badge tone="teal">{locations.filter((entry) => entry.discovered).length} / {locations.length} sectores</Badge><ActionButton icon={Plus} tone="primary" onClick={() => act({ type: 'scout' })}>Explorar frontera</ActionButton><ActionButton icon={state.homeBaseId ? Home : UserRound} tone="primary" disabled={Boolean(state.expedition)} onClick={() => setBaseOpen(true)}>Base</ActionButton></div></div>
     {scope === 'local' ? <>
       <div className="sector-map local-map">
@@ -989,7 +991,6 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
       <div className="location-list scroll-region" role="region" aria-label="Sectores registrados" tabIndex={0}>{locations.map((entry) => <div className={`location-row ${entry.id === current?.id ? 'current' : ''}`} key={entry.id}><div className="location-symbol"><MapPin size={15} /></div><div className="location-data"><b>{entry.discovered ? entry.name : 'Sector no inspeccionado'}</b><span>{entry.region} · {entry.environment}{entry.discovered && entry.biomeName ? ` · ${entry.biomeName}` : ''} · riesgo {entry.danger}/10</span></div><div className="location-status">{entry.id === current?.id ? <Badge tone="teal">POSICIÓN</Badge> : canReach(entry.id) ? <ActionButton icon={ChevronRight} onClick={() => act({ type: 'travel', locationId: entry.id })}>Cruzar</ActionButton> : <span>{state.expedition ? 'EXTRAE PRIMERO' : 'FUERA DE RUTA'}</span>}</div></div>)}</div>
     </>}
     {Boolean(current?.buildings?.length) && <section className="structure-section"><div className="subhead"><div><div className="eyebrow">PLANO DEL SECTOR</div><h3>Instalaciones registradas</h3></div><Badge>{current?.buildings.length} estructuras</Badge></div><div className="structure-list">{current?.buildings.map((building) => <article className="structure-card" key={building.id}><div><b>{building.name}</b><span>{building.type} · {building.era.replace('precolapso', 'precolapso').replace('reconstruccion', 'reconstrucción')}</span><p>{building.description}</p><small>{building.services.join(' · ')}{building.factionControl ? ` · control: ${building.factionControl}` : ''}</small></div><strong>{building.condition}%</strong></article>)}</div></section>}
-    </div>}
   </div>;
 }
 

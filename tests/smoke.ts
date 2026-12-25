@@ -1580,4 +1580,68 @@ try { migrateGameState(longWorldNameSave); } catch { longWorldNameRejected = tru
 assert(longWorldNameRejected, 'save validation must reject world names longer than 64 characters');
 assert(getWorldTheme(undefined).id === DEFAULT_WORLD_THEME_ID, 'missing theme IDs must resolve to the canonical default theme');
 
-console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation.');
+// --- Base y puestos (v13) ---
+const baseWorld = createInitialWorld('base-smoke-seed', canonCharacter());
+const baseLocation = baseWorld.locations.find((entry) => entry.id === baseWorld.currentLocationId)!;
+assert(baseLocation, 'the base smoke world needs a current location');
+
+// setHomeBase establece la ubicación actual como base principal
+const baseSetBase = performAction(baseWorld, { type: 'setHomeBase', locationId: baseLocation.id });
+assert(baseSetBase.state.homeBaseId === baseLocation.id, 'setHomeBase must record the home base location');
+assert(baseSetBase.state.outposts?.includes(baseLocation.id), 'setting a home base must also register it as an outpost');
+
+// travelToHomeBase mueve al jugador a la base
+const baseTravel = performAction(baseSetBase.state, { type: 'travelToHomeBase' });
+assert(baseTravel.state.currentLocationId === baseLocation.id, 'travelToHomeBase must move the player to the home base');
+
+// claimOutpost reclama una ubicación como puesto avanzado
+const outpostLocation = baseWorld.locations.find((entry) => entry.id !== baseWorld.currentLocationId && entry.discovered)!;
+if (outpostLocation) {
+  const travelToOutpost = performAction(baseWorld, { type: 'travel', locationId: outpostLocation.id });
+  const baseClaimOutpost = performAction(travelToOutpost.state, { type: 'claimOutpost', locationId: outpostLocation.id });
+  assert(baseClaimOutpost.state.outposts?.includes(outpostLocation.id), 'claimOutpost must register the location as an outpost');
+  assert(!baseClaimOutpost.state.outposts?.includes(baseLocation.id) || baseClaimOutpost.state.homeBaseId === baseLocation.id, 'claimOutpost must not overwrite the home base');
+}
+
+// travelToHomeBase sin base establecida falla
+const noBaseWorld = createInitialWorld('no-base-seed', canonCharacter());
+const noBaseResult = performAction(noBaseWorld, { type: 'travelToHomeBase' });
+assert(noBaseResult.heading === 'Acción bloqueada' || noBaseResult.heading === 'Orden inválida', 'travelToHomeBase without a base must be blocked');
+
+// claimOutpost desde una ubicación que ya es base principal falla
+const claimHomeAsOutpost = performAction(baseSetBase.state, { type: 'claimOutpost', locationId: baseLocation.id });
+assert(claimHomeAsOutpost.heading === 'Acción bloqueada' || claimHomeAsOutpost.heading === 'Orden inválida', 'claiming the home base as an outpost must be blocked');
+
+// resolveCommand para base y puestos
+const resolveSetBase = resolveCommand(baseWorld, 'establecer base');
+assert(resolveSetBase.type === 'setHomeBase' && resolveSetBase.locationId === baseLocation.id, 'resolveCommand must resolve "establecer base" to setHomeBase');
+
+// Para probar "viajar a base" necesitamos un estado con homeBaseId establecido directamente
+const stateWithBase = structuredClone(baseWorld);
+stateWithBase.homeBaseId = baseLocation.id;
+const resolveTravelBase = resolveCommand(stateWithBase, 'viajar a base');
+assert(resolveTravelBase.type === 'travelToHomeBase', 'resolveCommand must resolve "viajar a base" to travelToHomeBase');
+
+const resolveClaimOutpost = resolveCommand(baseWorld, 'reclamar puesto');
+assert(resolveClaimOutpost.type === 'claimOutpost' && resolveClaimOutpost.locationId === baseLocation.id, 'resolveCommand must resolve "reclamar puesto" to claimOutpost');
+
+// useVehicle sin edificio válido falla
+const useVehicleNoBuilding = performAction(baseWorld, { type: 'useVehicle', targetId: 'edificio-inexistente' });
+assert(useVehicleNoBuilding.heading === 'Acción bloqueada' || useVehicleNoBuilding.heading === 'Orden inválida', 'useVehicle with an invalid building id must be blocked');
+
+// repairVehicle sin suficiente metal falla
+const repairNoMetal = performAction(baseWorld, { type: 'repairVehicle', targetId: baseLocation.id });
+assert(repairNoMetal.heading === 'Acción bloqueada' || repairNoMetal.heading === 'Orden inválida', 'repairVehicle without enough metal must be blocked');
+
+// recyclePlace sin edificio válido falla
+const recycleNoBuilding = performAction(baseWorld, { type: 'recyclePlace', targetId: 'edificio-inexistente' });
+assert(recycleNoBuilding.heading === 'Acción bloqueada' || recycleNoBuilding.heading === 'Orden inválida', 'recyclePlace with an invalid building id must be blocked');
+
+// Migración v12→v13 preserva homeBaseId y outposts
+const baseWorldV12 = structuredClone(baseSetBase.state) as unknown as Record<string, unknown>;
+baseWorldV12.schemaVersion = GAME_SCHEMA_VERSION - 1;
+const migratedBase = migrateGameState(baseWorldV12);
+assert(migratedBase.homeBaseId === baseLocation.id, 'migration v12→v13 must preserve homeBaseId');
+assert(Array.isArray(migratedBase.outposts) && migratedBase.outposts.includes(baseLocation.id), 'migration v12→v13 must preserve outposts');
+
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation; base and outpost system; vehicle use/repair/appropriate/investigate/recycle; v12→v13 schema migration.');

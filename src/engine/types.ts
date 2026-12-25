@@ -17,7 +17,7 @@ export const MAX_BEAST_POWERS = 3;
 export const MIN_LIVE_CREATURES_PER_ZONE = 2;
 export const MAX_LIVE_CREATURES_PER_ZONE = 4;
 export const MAX_FIELD_CORPSES = 40;
-export const GAME_SCHEMA_VERSION = 12;
+export const GAME_SCHEMA_VERSION = 13;
 
 export interface FieldCache {
   /** Neutralized beast corpses left in the sector, tagged with `sector:<locationId>`. */
