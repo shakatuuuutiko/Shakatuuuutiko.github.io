@@ -275,6 +275,92 @@ export function migrateGameState(value: unknown): GameState {
     state.outposts ??= [];
   }
 
+  // Tolerancia con guardados antiguos: limpiar referencias rotas en lugar de rechazar.
+  // Unlocked recipes que ya no existen en el catálogo se descartan solo al migrar de versiones previas.
+  const knownRecipeIds = new Set(CRAFTING_RECIPES.map((recipe) => recipe.id));
+  let unlockedRecipeIds = [...new Set((state.unlockedRecipeIds as unknown[]).filter((id: unknown) => typeof id === 'string' && knownRecipeIds.has(id)))];
+  if (version === GAME_SCHEMA_VERSION) {
+    // Para la versión actual, mantener validación estricta: IDs desconocidos siguen siendo rechazados.
+    const rawIds = state.unlockedRecipeIds as unknown[];
+    for (const id of rawIds) {
+      if (typeof id !== 'string' || !knownRecipeIds.has(id)) throw new Error(`El plano desbloqueado ${String(id)} no existe en el catálogo de fabricación.`);
+    }
+    unlockedRecipeIds = [...new Set(rawIds as string[])];
+  }
+  state.unlockedRecipeIds = unlockedRecipeIds;
+  const unlockedRecipeSet = new Set(unlockedRecipeIds);
+  if (version < GAME_SCHEMA_VERSION) {
+    // Migración de versiones anteriores: ser tolerante con proyectos de investigación obsoletos.
+    const researchProjects = recordArray(state.researchProjects, 'researchProjects', [
+      'id', 'seed', 'method', 'domain', 'blueprintId', 'title', 'description', 'status',
+    ]);
+    const projectIds = new Set<string>();
+    const validResearchMethods = new Set<string>(RESEARCH_METHODS.map((method) => method.id));
+    const validResearchProjects: Record<string, unknown>[] = [];
+    for (const [index, project] of researchProjects.entries()) {
+      const path = `researchProjects[${index}]`;
+      const blueprint = getResearchBlueprintById(String(project.blueprintId));
+      if (!blueprint) continue;
+      for (const key of ['id', 'seed', 'blueprintId', 'title', 'description'] as const) stringField(project, key, path);
+      if (projectIds.has(project.id as string)) continue;
+      projectIds.add(project.id as string);
+      if (!validResearchMethods.has(String(project.method))) continue;
+      if (!['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina'].includes(String(project.domain))) continue;
+      if (!['active', 'completed'].includes(String(project.status))) continue;
+      numberField(project, 'progress', path);
+      numberField(project, 'requiredProgress', path);
+      numberField(project, 'createdAtTick', path);
+      boundedNumberField(project, 'requiredProgress', path, 1, 100);
+      boundedNumberField(project, 'progress', path, 0, project.requiredProgress as number);
+      boundedNumberField(project, 'createdAtTick', path, 0, Number.MAX_SAFE_INTEGER);
+      optionalStringField(project, 'targetId', path);
+      if (project.completedAtTick !== undefined) boundedNumberField(project, 'completedAtTick', path, 0, Number.MAX_SAFE_INTEGER);
+      if (project.status === 'completed') {
+        const missingRecipes = getBlueprintRecipeIds(blueprint.id).filter((recipeId) => !unlockedRecipeSet.has(recipeId));
+        if (missingRecipes.length > 0) {
+          unlockedRecipeIds.push(...missingRecipes);
+          state.unlockedRecipeIds = unlockedRecipeIds;
+          for (const recipeId of missingRecipes) unlockedRecipeSet.add(recipeId);
+        }
+      }
+      validResearchProjects.push(project);
+    }
+    state.researchProjects = validResearchProjects as unknown as GameState['researchProjects'];
+  } else {
+    // Versión actual: validación estricta de proyectos de investigación.
+    const researchProjects = recordArray(state.researchProjects, 'researchProjects', [
+      'id', 'seed', 'method', 'domain', 'blueprintId', 'title', 'description', 'status',
+    ]);
+    const projectIds = new Set<string>();
+    const validResearchMethods = new Set<string>(RESEARCH_METHODS.map((method) => method.id));
+    for (const [index, project] of researchProjects.entries()) {
+      const path = `researchProjects[${index}]`;
+      for (const key of ['id', 'seed', 'blueprintId', 'title', 'description'] as const) stringField(project, key, path);
+      if (projectIds.has(project.id as string)) throw new Error(`${path}.id está duplicado.`);
+      projectIds.add(project.id as string);
+      if (!validResearchMethods.has(String(project.method))) throw new Error(`${path}.method no es válido.`);
+      if (!['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina'].includes(String(project.domain))) throw new Error(`${path}.domain no es válido.`);
+      const blueprint = getResearchBlueprintById(project.blueprintId as string);
+      if (!blueprint) throw new Error(`${path}.blueprintId no existe en el catálogo de investigación.`);
+      if (project.domain !== blueprint.domain) throw new Error(`${path}.domain no coincide con el plano ${blueprint.id}.`);
+      numberField(project, 'progress', path);
+      numberField(project, 'requiredProgress', path);
+      numberField(project, 'createdAtTick', path);
+      boundedNumberField(project, 'requiredProgress', path, 1, 100);
+      boundedNumberField(project, 'progress', path, 0, project.requiredProgress as number);
+      boundedNumberField(project, 'createdAtTick', path, 0, Number.MAX_SAFE_INTEGER);
+      optionalStringField(project, 'targetId', path);
+      if (project.completedAtTick !== undefined) boundedNumberField(project, 'completedAtTick', path, 0, Number.MAX_SAFE_INTEGER);
+      if (project.status === 'completed') {
+        if (project.progress !== project.requiredProgress) throw new Error(`${path} figura completado sin alcanzar el progreso requerido.`);
+        const missingRecipes = getBlueprintRecipeIds(blueprint.id).filter((recipeId) => !unlockedRecipeSet.has(recipeId));
+        if (missingRecipes.length > 0) {
+          throw new Error(`${path} figura completado sin los planos desbloqueados: ${missingRecipes.join(', ')}.`);
+        }
+      }
+    }
+    state.researchProjects = researchProjects as unknown as GameState['researchProjects'];
+  }
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;
@@ -293,55 +379,7 @@ export function migrateGameState(value: unknown): GameState {
   if (!Array.isArray(state.journal)) state.journal = [];
   if (!Array.isArray(state.discoveries)) state.discoveries = [];
   if (!Array.isArray(state.knownCreatureIds)) state.knownCreatureIds = [];
-  if (!Array.isArray(state.researchProjects)) throw new Error('La lista de investigaciones no es válida.');
-  if (!Array.isArray(state.unlockedRecipeIds)) throw new Error('La lista de planos desbloqueados no es válida.');
-  stringArray(state.unlockedRecipeIds, 'unlockedRecipeIds');
-  const knownRecipeIds = new Set(CRAFTING_RECIPES.map((recipe) => recipe.id));
-  const unlockedRecipeIds = [...new Set(state.unlockedRecipeIds)];
-  for (const recipeId of unlockedRecipeIds) {
-    if (!knownRecipeIds.has(recipeId)) throw new Error(`El plano desbloqueado ${recipeId} no existe en el catálogo de fabricación.`);
-  }
-  state.unlockedRecipeIds = unlockedRecipeIds;
-  const unlockedRecipeSet = new Set(unlockedRecipeIds);
-  const researchProjects = recordArray(state.researchProjects, 'researchProjects', [
-    'id', 'seed', 'method', 'domain', 'blueprintId', 'title', 'description', 'status',
-  ]);
-  const projectIds = new Set<string>();
-  const validResearchMethods = new Set<string>(RESEARCH_METHODS.map((method) => method.id));
-  for (const [index, project] of researchProjects.entries()) {
-    const path = `researchProjects[${index}]`;
-    for (const key of ['id', 'seed', 'blueprintId', 'title', 'description'] as const) stringField(project, key, path);
-    if (projectIds.has(project.id as string)) throw new Error(`${path}.id está duplicado.`);
-    projectIds.add(project.id as string);
-    if (!validResearchMethods.has(String(project.method))) throw new Error(`${path}.method no es válido.`);
-    if (!['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina'].includes(String(project.domain))) throw new Error(`${path}.domain no es válido.`);
-    if (!['active', 'completed'].includes(String(project.status))) throw new Error(`${path}.status no es válido.`);
-    const blueprint = getResearchBlueprintById(project.blueprintId as string);
-    if (!blueprint) throw new Error(`${path}.blueprintId no existe en el catálogo de investigación.`);
-    if (project.domain !== blueprint.domain) throw new Error(`${path}.domain no coincide con el plano ${blueprint.id}.`);
-    numberField(project, 'progress', path);
-    numberField(project, 'requiredProgress', path);
-    numberField(project, 'createdAtTick', path);
-    boundedNumberField(project, 'requiredProgress', path, 1, 100);
-    boundedNumberField(project, 'progress', path, 0, project.requiredProgress as number);
-    boundedNumberField(project, 'createdAtTick', path, 0, Number.MAX_SAFE_INTEGER);
-    optionalStringField(project, 'targetId', path);
-    if (project.completedAtTick !== undefined) boundedNumberField(project, 'completedAtTick', path, 0, Number.MAX_SAFE_INTEGER);
-    if (project.status === 'completed') {
-      if (project.progress !== project.requiredProgress) throw new Error(`${path} figura completado sin alcanzar el progreso requerido.`);
-      const missingRecipes = getBlueprintRecipeIds(blueprint.id).filter((recipeId) => !unlockedRecipeSet.has(recipeId));
-      if (missingRecipes.length > 0) {
-        if (version < GAME_SCHEMA_VERSION) {
-          // Catalogs may gain new plans for an already-completed blueprint; backfill them on upgrade.
-          unlockedRecipeIds.push(...missingRecipes);
-          state.unlockedRecipeIds = unlockedRecipeIds;
-          for (const recipeId of missingRecipes) unlockedRecipeSet.add(recipeId);
-        } else {
-          throw new Error(`${path} figura completado sin los planos desbloqueados: ${missingRecipes.join(', ')}.`);
-        }
-      }
-    }
-  }
+
   if (!Array.isArray(state.loadedChunkIds)) {
     state.loadedChunkIds = [...new Set(locations.map((location) => String(location.chunkId ?? LEGACY_CHUNK_ID)))];
   } else {

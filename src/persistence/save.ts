@@ -4,7 +4,7 @@ import { legacyPresentationSnapshot, migrateGameState } from './gameStateMigrati
 export { migrateGameState } from './gameStateMigration';
 
 const DB_NAME = 'cazadores-cicatrices';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE = 'partidas';
 const MUNDOS = 'mundos';
 const SAVE_KEY = 'principal';
@@ -135,7 +135,13 @@ function parseEnvelope(stored: unknown): LoadedSave | null {
   if (isRecord(stored) && 'state' in stored) {
     const savedAt = typeof stored.savedAt === 'number' && Number.isFinite(stored.savedAt) ? stored.savedAt : 0;
     const sourceState = stored.state;
-    const migrated = migrateGameState(sourceState);
+    let migrated: GameState;
+    try {
+      migrated = migrateGameState(sourceState);
+    } catch {
+      // Un guardado de una versión antigua que no puede migrarse se descarta en lugar de romper la página.
+      return null;
+    }
     const sourceVersion = isRecord(sourceState) ? sourceState.schemaVersion : undefined;
     return {
       savedAt,
@@ -144,7 +150,13 @@ function parseEnvelope(stored: unknown): LoadedSave | null {
       legacyPresentation: legacyPresentationSnapshot(sourceState),
     };
   }
-  return { savedAt: 0, state: migrateGameState(stored), needsRewrite: true, legacyPresentation: legacyPresentationSnapshot(stored) };
+  let migrated: GameState;
+  try {
+    migrated = migrateGameState(stored);
+  } catch {
+    return null;
+  }
+  return { savedAt: 0, state: migrated, needsRewrite: true, legacyPresentation: legacyPresentationSnapshot(stored) };
 }
 
 async function readDatabaseSave(key = SAVE_KEY, store = STORE): Promise<LoadedSave | null> {
