@@ -61,6 +61,7 @@ export const ITEM_COMPONENTS: Record<ItemCategory, readonly string[]> = {
   dispositivo: ['rastreador de firmas', 'dron plegable', 'llave de señal', 'sensor de presión', 'faro de ruta', 'inhibidor de rastreo'],
   reliquia: ['fragmento de fase', 'módulo precolapso', 'esquirla de memoria', 'núcleo topológico', 'placa de navegación', 'semilla biomecánica'],
   consumible: ['ampolla coagulante', 'ración compacta', 'filtro respiratorio', 'estimulante de campo', 'parche antirradiación', 'carga de sellado'],
+  carcasa: ['cuerpo de bestia', 'restos de especimen', 'carcasa neutralizada', 'despojo biológico'],
 };
 
 export const ITEM_PREFIXES = ['Eco', 'Umbral', 'Rastro', 'Filo', 'Última', 'Nexo', 'Ceniza', 'Vigía', 'Marea', 'Cobalto', 'Vesper', 'Bastión', 'Nómada', 'Delta', 'Salvamento', 'Cénit', 'Óxido', 'Silente', 'Lázaro', 'Fase'] as const;
@@ -147,5 +148,5 @@ export const LOCATION_ARCHETYPES = [
   { name: 'puesto de peaje', environments: ['neon', 'orbital', 'paramo'] as const, description: 'control de paso improvisado que cobra en energía, piezas o información verificable', tags: ['tránsito', 'facción', 'control'], resources: ['combustible', 'credenciales', 'mapas'] },
 ] as const;
 
-export const ITEM_CATEGORY_BASE_PRICE: Record<ItemCategory, number> = { arma: 110, armadura: 125, ciberware: 210, herramienta: 65, material: 30, dispositivo: 95, reliquia: 240, consumible: 22 };
+export const ITEM_CATEGORY_BASE_PRICE: Record<ItemCategory, number> = { arma: 110, armadura: 125, ciberware: 210, herramienta: 65, material: 30, dispositivo: 95, reliquia: 240, consumible: 22, carcasa: 18 };
 export const SKILL_BRANCHES: readonly SkillBranch[] = ['combate', 'infiltracion', 'cibermejoras', 'saber_portales'];

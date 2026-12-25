@@ -4,7 +4,7 @@ export type Rarity = 'comun' | 'poco_comun' | 'raro' | 'epico' | 'anomalo' | 're
 export type Quality = 'improvisada' | 'estandar' | 'refinada' | 'experimental';
 export type Environment = 'neon' | 'paramo' | 'ruinas' | 'cicatriz' | 'marisma' | 'orbital' | 'subterraneo';
 export type FactionKind = 'corporacion' | 'militar' | 'sindicato' | 'cazadores' | 'comunidad' | 'ciencia' | 'portal';
-export type ItemCategory = 'arma' | 'armadura' | 'ciberware' | 'herramienta' | 'material' | 'dispositivo' | 'reliquia' | 'consumible';
+export type ItemCategory = 'arma' | 'armadura' | 'ciberware' | 'herramienta' | 'material' | 'dispositivo' | 'reliquia' | 'consumible' | 'carcasa';
 export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_portales';
 export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada' | 'disipada';
 export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
@@ -14,7 +14,17 @@ export type ResearchMethod = 'procedural' | 'reverse_engineering' | 'information
 export type ResearchDomain = 'armamento' | 'proteccion' | 'herramientas' | 'ciberware' | 'arquitectura' | 'medicina';
 export const MAX_BONDED_CREATURES = 2;
 export const MAX_BEAST_POWERS = 3;
-export const GAME_SCHEMA_VERSION = 11;
+export const MIN_LIVE_CREATURES_PER_ZONE = 2;
+export const MAX_LIVE_CREATURES_PER_ZONE = 4;
+export const MAX_FIELD_CORPSES = 40;
+export const GAME_SCHEMA_VERSION = 12;
+
+export interface FieldCache {
+  /** Neutralized beast corpses left in the sector, tagged with `sector:<locationId>`. */
+  corpses: Item[];
+  /** Deterministic seed salt for periodic local fauna respawns. */
+  respawnSalt?: string;
+}
 
 export interface Attributes {
   fuerza: number;
@@ -374,6 +384,8 @@ export interface GameState {
   journal: JournalEntry[];
   discoveries: string[];
   knownCreatureIds: string[];
+  /** Field-held objects such as beast corpses that must be collected before use. */
+  fieldCache?: FieldCache;
   expedition?: Expedition;
 }
 

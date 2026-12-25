@@ -1,6 +1,6 @@
 import type { WorldAdvanceResult } from '../engine/fieldActionPorts';
 import type { GameState } from '../engine/types';
-import { generateItem } from '../generation/generators';
+import { generateCreature, generateItem } from '../generation/generators';
 import type { WorldSimulationPorts } from '../world/ports';
 import { advanceWorld } from '../world/simulation';
 
@@ -8,6 +8,8 @@ import { advanceWorld } from '../world/simulation';
 export const productionWorldSimulationPorts: WorldSimulationPorts = {
   generateMarketItem: ({ seed, category, environment, level, biomeId }) =>
     generateItem(seed, category, environment, level, biomeId),
+  generateCreature: ({ seed, environment, locationId, biomeId }) =>
+    generateCreature(seed, environment, locationId, biomeId),
 };
 
 /** Advances world time with the production merchandise factory. */

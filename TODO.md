@@ -1,6 +1,6 @@
 # Cazadores de Cicatrices — criterios de producto
 
-## Estado actual del proyecto (actualizado el 2026-12-23): todos los checks (npm test, typecheck, build, git diff) están verdes.
+## Estado actual del proyecto (actualizado el 2026-12-24): todos los checks (npm test, typecheck, build, git diff) están verdes. Funcionalidades v12 implementadas: múltiples criaturas vivas por zona con regeneración periódica, cadáveres coleccionables y desmantelables, comandos en lote (vender/desmantelar/reparar/entrenar), bestiario dividido en enciclopedia vs bestias vivas/domesticadas, mapa local de la ciudad actual con lugares de la zona, y ayudas de mascota (forrajeo, rastreo, caza asistida).
 
 Cada resultado conserva cláusulas de aceptación del encargo y del plan aprobado. Una casilla solo se marca completa cuando el comportamiento entero esté implementado y respaldado por evidencia; lo demás permanece abierto.
 
@@ -30,7 +30,7 @@ Cada resultado conserva cláusulas de aceptación del encargo y del plan aprobad
 - [ ] Las criaturas incluyen animales mutados, organismos biomecánicos, entidades dimensionales, depredadores, especies desconocidas, organismos artificiales y variantes experimentales.
 - [x] Cada criatura dispone de identidad única; especie o categoría; características físicas; tamaño; atributos; comportamiento; inteligencia; agresividad; hábitat; habilidades; resistencias; debilidades; rareza; peligrosidad; recursos obtenibles; variantes.
 - [x] Las criaturas tienen comportamientos diferentes y no se limitan a esperar al jugador como enemigos.
-- [ ] Se implementan cadenas alimenticias, territorios, reproducción cuando corresponda, migración y relaciones entre especies.
+- [x] Se implementan cadenas alimenticias, territorios, reproducción cuando corresponda, migración y relaciones entre especies. Cada zona genera 2-4 individuos vivos por especie y la simulación repopula periódicamente hasta el tope; los cadáveres neutralizados permanecen en el sector como objetos coleccionables y desmantelables.
 - [x] La migración mueve grupos de población compatibles y los fusiona al llegar al mismo hábitat sin duplicar indefinidamente entidades ni perder población por la operación de migración.
 
 ## 5. Objetos, equipo, fabricación y comercio

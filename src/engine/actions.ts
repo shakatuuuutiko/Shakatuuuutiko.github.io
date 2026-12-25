@@ -1,4 +1,4 @@
-import type { ActionOutcome, BloodlineTier, Creature, Environment, GameState, Item, JournalEntry, MarketListing, ResearchDomain, ResearchMethod, WorldEvent } from './types';
+import type { ActionOutcome, BloodlineTier, Creature, Environment, GameState, Item, JournalEntry, Location, MarketListing, ResearchDomain, ResearchMethod, Settlement, WorldEvent } from './types';
 import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from './types';
 import { buildCraftedBuilding, consumeCraftingMaterials, CRAFTING_RECIPES, getCraftingAvailability, getRecipeById, isRecipeUnlocked } from './crafting';
 import { getBlueprintRecipeIds, getResearchBlueprintById, getResearchBlueprintForDomain, getResearchDomainForFaction, getResearchDomainForItem, getMethodName, isBlueprintCompleted } from './research';
@@ -12,6 +12,7 @@ import { isScarAccessible } from './scars';
 import { getAdjacentChunkCoordinates, getChunkId } from '../world/chunkCoordinates';
 import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from './creatureSupport';
 import { normalizeCommandText, parseCommandIntent } from './commandIntents';
+import { addFieldCorpse, corpsesInSector, createBeastCorpse, dismantleCorpseItem } from './fieldObjects';
 
 export type ActionBase =
   | { type: 'wait' }
@@ -28,13 +29,21 @@ export type ActionBase =
   | { type: 'releaseCreature'; targetId: string }
   | { type: 'forage' }
   | { type: 'searchFauna' }
+  | { type: 'petForage'; creatureId?: string }
+  | { type: 'petTrack'; creatureId?: string }
+  | { type: 'petAssistHunt'; targetId: string; creatureId?: string }
+  | { type: 'collectCorpses' }
   | { type: 'buy'; itemKey: string; quantity?: number }
   | { type: 'sell'; itemId: string; quantity?: number }
+  | { type: 'sellBatch'; scope?: 'all' | 'material' | 'equipment'; maxUnits?: number }
   | { type: 'craft'; recipeId: string }
   | { type: 'research'; method: ResearchMethod; domain?: ResearchDomain; targetId?: string; projectId?: string }
   | { type: 'repair'; itemId: string }
+  | { type: 'repairBatch' }
   | { type: 'modify'; itemId: string }
   | { type: 'dismantle'; itemId: string }
+  | { type: 'dismantleBatch'; scope?: 'all' | 'material' | 'unequipped' }
+  | { type: 'trainBatch' }
   | { type: 'installCyberware'; itemId?: string }
   | { type: 'equip'; itemId: string }
   | { type: 'useItem'; itemId: string }
@@ -76,6 +85,42 @@ function addItem(items: Item[], item: Item): Item[] {
 
 function actionSeed(state: GameState, salt: string): string {
   return forkSeed(state.seed, `${state.player.id}:${state.actionCount}:${salt}`);
+}
+
+/** A defeated beast leaves a collectible corpse in its sector (or in Scar field loot). */
+function recordBeastCorpse(state: GameState, creature: Creature, salt: string, sectorName?: string): Item {
+  const corpse = createBeastCorpse(creature, actionSeed(state, salt), creature.locationId, sectorName);
+  if (state.expedition) state.expedition.collected.push(corpse);
+  else state.fieldCache = addFieldCorpse(state.fieldCache, corpse);
+  return corpse;
+}
+
+function sellItemInPlace(state: GameState, item: Item, quantity: number, settlement: Settlement, marketLocation: Location): number {
+  const listing = settlement.market.find((candidate) => candidate.itemKey === item.subtype) ?? {
+    itemKey: item.subtype, label: item.name, basePrice: item.value, supply: 1, demand: 1, stock: 0, category: item.category,
+  } satisfies MarketListing;
+  if (!settlement.market.some((candidate) => candidate.itemKey === listing.itemKey)) settlement.market.push(listing);
+  const relationship = getPlayerMarketRelationship(state, marketLocation);
+  const unitPrice = Math.max(1, Math.floor(getMarketPrice(listing, marketLocation, undefined, relationship) * 0.72 * item.condition / 100));
+  const total = unitPrice * quantity;
+  state.player.credits += total;
+  listing.stock += quantity;
+  listing.supply += quantity;
+  state.player.inventory = state.player.inventory.flatMap((candidate) => candidate.id !== item.id ? [candidate] : candidate.quantity > quantity ? [{ ...candidate, quantity: candidate.quantity - quantity }] : []);
+  return total;
+}
+
+function dismantleItemInPlace(state: GameState, item: Item, env: Environment, location?: Location, extraSamples = 0): string {
+  state.player.inventory = state.player.inventory.filter((candidate) => candidate.id !== item.id);
+  const results = item.category === 'carcasa'
+    ? dismantleCorpseItem(item, extraSamples)
+    : [(() => {
+        const material = generateResource(actionSeed(state, `dismantle:${item.id}`), env, state.player.level, location?.biomeId);
+        material.quantity = Math.max(1, Math.ceil(item.condition / 40)) + Math.floor(getSkill(state, ['electrónica', 'acceso a sistemas']) / 4) + extraSamples;
+        return material;
+      })()];
+  state.player.inventory = results.reduce(addItem, state.player.inventory);
+  return `Desarmas ${item.name} y recuperas ${results.map((entry) => `${entry.quantity} unidad(es) de ${entry.name}`).join(' y ')}.`;
 }
 
 function makeId(state: GameState, salt: string): string {
@@ -459,6 +504,23 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     return target ? { type: 'extractCreaturePower', targetId: target.id } : { type: 'invalidCommand', text };
   }
   if (command.includes('extraer') || command.includes('evacuar')) return { type: 'extract' };
+  // Companion helper orders are parsed before generic fauna-search intents.
+  const bonded = state.creatures.filter((creature) => creature.bond?.ownerId === state.player.id && creature.health > 0 && creature.locationId === state.currentLocationId);
+  const namedBond = findNamed(bonded, (entry) => entry.name);
+  const companionId = namedBond.entry ? { creatureId: namedBond.entry.id } : {};
+  const petMention = /\b(mascota|companion|companero|vinculad[ao]|domad[ao]|esclavizad[ao])\b/.test(command);
+  if (petMention && /\b(cazar|atacar|ayudar|ayuda)\b/.test(command) && /\b(caza|presa|bestia|criatura|fauna|objetivo)\b/.test(command)) {
+    const targets = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0 && creature.bond?.ownerId !== state.player.id);
+    const targetMatch = findNamed(targets, (entry) => entry.name);
+    const target = targetMatch.entry ?? (!targetMatch.count && targets.length === 1 ? targets[0] : undefined);
+    return target ? { type: 'petAssistHunt', targetId: target.id, ...companionId } : { type: 'invalidCommand', text };
+  }
+  if (petMention && /\b(rastrear|rastrea|buscar|busca|localizar|detectar)\b/.test(command) && /\b(fauna|bestias?|criaturas?|presas?)\b/.test(command)) {
+    return { type: 'petTrack', ...companionId };
+  }
+  if (petMention && /\b(recursos?|forrajear|forrajea|materiales?)\b/.test(command) && /\b(buscar|busca|recoger|recolectar|forrajear|forrajea|ayudar|ayuda)\b/.test(command)) {
+    return { type: 'petForage', ...companionId };
+  }
   const intent = parseCommandIntent(command);
   if (intent.kind === 'ambiguous') return { type: 'invalidCommand', text };
   if (intent.kind === 'searchScar') return { type: 'scan' };
@@ -498,6 +560,25 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
             : command.includes('arquitectura') || command.includes('edificio') ? 'arquitectura'
               : command.includes('medicina') || command.includes('biofibras') ? 'medicina' : undefined;
     return domain ? { type: 'research', method: 'procedural', domain } : { type: 'invalidCommand', text };
+  }
+  if (/\b(recoger|recolectar)\b/.test(command) && /\b(cuerpos?|restos?|carcasas?)\b/.test(command)) {
+    return state.expedition ? { type: 'exploreScar', mode: 'salvage' } : { type: 'collectCorpses' };
+  }
+  if (/\b(vender|ofrecer)\b/.test(command) && /\b(todo|todos|todas|lote|objetos|recursos|materiales|equipo|equipamiento)\b/.test(command)) {
+    const scope = /\b(equipo|equipamiento)\b/.test(command) ? 'equipment'
+      : /\b(recursos|materiales)\b/.test(command) ? 'material' : 'all';
+    return { type: 'sellBatch', scope };
+  }
+  if (/\b(desmantelar|desmontar)\b/.test(command) && /\b(todo|todos|todas|lote|sin equipar|cuerpos|carcasas)\b/.test(command)) {
+    const named = findNamed(state.player.inventory, (entry) => entry.name);
+    if (!named.entry) {
+      const scope = /\b(cuerpos|carcasas|todo|todos|todas|lote)\b/.test(command) ? 'all' : 'unequipped';
+      return { type: 'dismantleBatch', scope };
+    }
+  }
+  if (/\b(reparar)\b/.test(command) && /\b(todo|todos|todas|piezas|equipo)\b/.test(command)) {
+    const named = findNamed(state.player.inventory, (entry) => entry.name);
+    if (!named.entry) return { type: 'repairBatch' };
   }
   if (command.includes('saquear') || command.includes('recuperar botin') || command.includes('recolectar')) return state.expedition ? { type: 'exploreScar', mode: 'salvage' } : { type: 'forage' };
   if (command.includes('buscar recursos') || command.includes('forrajear')) return state.expedition ? { type: 'exploreScar', mode: 'salvage' } : { type: 'forage' };
@@ -610,6 +691,10 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     const target = match.entry ?? (candidates.length === 1 ? candidates[0] : undefined);
     return target ? { type: 'trainBloodline', targetId: target.id } : { type: 'invalidCommand', text };
   }
+  if (/\b(entrenar|adiestrar|mejorar)\b/.test(command) && /\b(todo|todos|todas|habilidades|aptitudes)\b/.test(command)) {
+    const skill = findNamed(state.player.skills, (entry) => entry.name);
+    return skill.entry ? { type: 'train', skillId: skill.entry.id } : { type: 'trainBatch' };
+  }
   if (command.includes('entrenar')) {
     const skill = findNamed(state.player.skills, (entry) => entry.name);
     return skill.entry ? { type: 'train', skillId: skill.entry.id } : { type: 'invalidCommand', text };
@@ -631,6 +716,77 @@ function parseRepeatCommand(text: string): { cleanText: string; quantity: number
 
 function shouldStopRepeat(outcome: ActionOutcome): boolean {
   return outcome.heading === 'Orden inválida' || outcome.heading === 'Señal perdida' || outcome.heading === 'Acción bloqueada';
+}
+
+function performBeastAttack(
+  state: GameState,
+  targetId: string,
+  requestedStyle: 'auto' | 'ranged' | 'melee',
+  companion?: Creature,
+): ActionOutcome {
+  if (state.expedition) return fail(state, 'No puedes atacar fauna exterior desde el interior de una Cicatriz. Enfrenta a sus residentes con la acción de caza y recupera el botín solo mediante extracción.');
+  const creature = state.creatures.find((candidate) => candidate.id === targetId && candidate.health > 0);
+  if (!creature) return fail(state, 'No hay una criatura activa con esa identificación.');
+  if (creature.locationId !== state.currentLocationId) return fail(state, 'La criatura no está en este sector. Las distancias del bestiario no permiten un ataque remoto.');
+  if (creature.bond?.ownerId === state.player.id) return fail(state, 'No atacas a una criatura vinculada. Libérala antes si quieres romper el vínculo.');
+  const location = state.locations.find((entry) => entry.id === state.currentLocationId);
+  const weapon = state.player.inventory.find((item) => item.id === state.player.equipped.arma);
+  const ammoKey = weaponAmmoKey(weapon);
+  const hasAmmo = Boolean(ammoKey && itemCount(state.player.inventory, ammoKey) > 0);
+  if (requestedStyle === 'ranged' && !ammoKey) return fail(state, 'No llevas un arma de fuego equipada. Elige combate cuerpo a cuerpo o equipa un arma compatible.');
+  if (requestedStyle === 'ranged' && !hasAmmo) return fail(state, `El arma ${weapon?.name ?? ''} está descargada. Elige combate cuerpo a cuerpo o consigue munición compatible.`);
+  const rng = createRng(actionSeed(state, companion ? `pet-assist:${companion.id}:${creature.id}` : `combat:${creature.id}`));
+  const rangedWeapon = requestedStyle === 'ranged' || (requestedStyle === 'auto' && Boolean(ammoKey && hasAmmo));
+  if (rangedWeapon && ammoKey) state.player.inventory = consumeByKey(state.player.inventory, ammoKey, 1);
+  const combatWeapon = rangedWeapon || (weapon && !ammoKey) ? weapon : undefined;
+  const excludedRangedWeapon = !rangedWeapon && ammoKey ? weapon?.id : undefined;
+  const combatTerms = rangedWeapon ? ['armas de fuego', 'precisión', 'táctica', 'interfaz neuronal'] : ['pelea', 'combate cuerpo a cuerpo', 'precisión', 'táctica', 'mejoras físicas', 'interfaz neuronal'];
+  const weaponSkill = getSkill(state, combatTerms);
+  const fatiguePenalty = state.player.stamina < 4 ? 3 : state.player.stamina < 10 ? 1 : 0;
+  const weaponPrecision = Math.max(0, Math.floor(equippedStat(state, 'precision', excludedRangedWeapon)));
+  const companionFlankBonus = companion ? 2 : 0;
+  const attackTarget = Math.max(1, 10 + creature.threat * 2 + fatiguePenalty - weaponPrecision - companionFlankBonus);
+  const attack = rollCheck(state, `combat-${creature.id}-${rangedWeapon ? 'ranged' : 'melee'}${companion ? `-assist-${companion.id}` : ''}`, rangedWeapon ? 'reflejos' : 'fuerza', combatTerms, attackTarget);
+  let narrative = companion ? `${companion.name} flanquea a ${creature.name} mientras tú abres el ataque. ` : '';
+  let consequence: string | undefined;
+  const equipmentDamage = equippedStat(state, 'damage', excludedRangedWeapon);
+  const affinityMultiplier = weaponAffinityMultiplier(combatWeapon, creature);
+  const exploitsWeakness = affinityMultiplier > 1;
+  const meetsResistance = affinityMultiplier < 1;
+  const companionDamage = companion ? Math.min(4, 1 + Math.floor(companion.intelligence / 3) + Math.floor((companion.bond?.loyalty ?? 0) / 40)) : 0;
+  state.player.stamina = Math.max(0, state.player.stamina - (rangedWeapon ? 2 : 3));
+  if (attack.success) {
+    const damage = Math.max(1, Math.floor((state.player.attributes.fuerza + weaponSkill + equipmentDamage + companionDamage + intBetween(rng, 2, 6)) * affinityMultiplier));
+    creature.health = Math.max(0, creature.health - damage);
+    const affinityNote = exploitsWeakness ? 'La afinidad del equipo explota una debilidad conocida.' : meetsResistance ? 'La criatura resiste la afinidad de tu equipo.' : '';
+    const assistNote = companion ? ` ${companion.name} suma +${companionDamage} de daño y +${companionFlankBonus} de ventaja táctica.` : '';
+    narrative += `${rangedWeapon ? 'Disparas' : 'Golpeas cuerpo a cuerpo'} a ${creature.name}; pierde ${damage} de integridad y queda con ${creature.health}. ${affinityNote}${assistNote}`.trim();
+    if (creature.health <= 0) {
+      creature.population = Math.max(0, creature.population - 1);
+      const levels = awardCharacterExperience(state, 18 + creature.threat * 3);
+      const completed = recordMissionProgress(state, 'hunt', creature.locationId);
+      const corpse = recordBeastCorpse(state, creature, `corpse:${creature.id}`, location?.name);
+      narrative += ` La criatura cae; su cuerpo («${corpse.name}») queda en ${location?.name ?? 'el sector'} para recogerlo y desmantelarlo.`;
+      if (completed.length) narrative += ` Evidencia de caza registrada para: ${completed.map((mission) => mission.title).join(', ')}.`;
+      if (levels) narrative += ` Alcanzas el nivel ${state.player.level}.`;
+      consequence = `Población local: ${creature.population}. Cuerpos en el sector: ${corpsesInSector(state, creature.locationId).length}.`;
+    } else {
+      const response = resolveCreatureResponse(state, creature, rng);
+      state.player.health = Math.max(0, state.player.health - response.damage);
+      state.player.stamina = Math.max(0, state.player.stamina - response.staminaLoss);
+      narrative += ` ${response.narrative} Integridad propia ${state.player.health}/${state.player.maxHealth}.`;
+    }
+  } else {
+    const response = resolveCreatureResponse(state, creature, rng);
+    state.player.health = Math.max(0, state.player.health - response.damage);
+    state.player.stamina = Math.max(0, state.player.stamina - response.staminaLoss);
+    narrative += `${response.narrative} El objetivo conserva ${creature.health} de integridad.`;
+  }
+  const combatLabel = rangedWeapon ? 'Combate a distancia' : 'Combate cuerpo a cuerpo';
+  const modifierParts = weaponPrecision > 0 ? [`precisión del equipo −${weaponPrecision} al umbral`] : [];
+  if (companion) modifierParts.push(`apoyo de ${companion.name} −${companionFlankBonus} al umbral`);
+  const rollLabel = modifierParts.length ? `${combatLabel} · ${modifierParts.join(' · ')}` : combatLabel;
+  return advance(state, `${combatLabel} · ${creature.name}`, narrative.trim(), withRoll(rollLabel, attack), 'combate', [], consequence);
 }
 
 export function performAction(initial: GameState, requested: GameAction, fieldPorts?: FieldActionPorts): ActionOutcome {
@@ -776,17 +932,16 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         newLocation.settlementId = settlement.id;
         state.settlements.push(settlement);
       }
-      const creature = fieldPorts.generateCreature(forkSeed(seed, 'resident-fauna'), newLocation.environment, newLocation.id, newLocation.biomeId);
-      creature.discovered = true;
+      const residents = fieldPorts.generateLocalFauna(forkSeed(seed, 'resident-fauna'), newLocation.environment, newLocation.id, 0, newLocation.biomeId);
       const contacts = [fieldPorts.generateNpc(forkSeed(seed, 'contact-a'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId)];
       if (newLocation.settlementId && rng() < 0.75) contacts.push(fieldPorts.generateNpc(forkSeed(seed, 'contact-b'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId));
       state.locations.push(newLocation);
       state.loadedChunkIds = Array.from(new Set([...(state.loadedChunkIds ?? []), newLocation.chunkId]));
-      state.creatures.push(inheritLineageProgress(state, creature));
+      for (const resident of residents) state.creatures.push(inheritLineageProgress(state, resident));
       state.npcs.push(...contacts);
-      state.discoveries = Array.from(new Set([...state.discoveries, newLocation.id, creature.id]));
+      state.discoveries = Array.from(new Set([...state.discoveries, newLocation.id, ...residents.map((resident) => resident.id)]));
       if (state.missions.length < 12) state.missions.push(fieldPorts.generateMission(forkSeed(seed, 'new-contract'), state.locations, state.factions));
-      const event: WorldEvent = { id: makeId(state, 'evt-frontier'), tick: state.worldTick, title: 'Nueva ruta cartografiada', description: `Se registra ${newLocation.name} en ${newLocation.region}. Una especie local y ${contacts.length} contacto(s) quedan en el registro; el sector entra a la red de rutas.`, kind: 'jugador', locationId: newLocation.id };
+      const event: WorldEvent = { id: makeId(state, 'evt-frontier'), tick: state.worldTick, title: 'Nueva ruta cartografiada', description: `Se registra ${newLocation.name} en ${newLocation.region}. ${residents.length} individuos de fauna local y ${contacts.length} contacto(s) quedan en el registro; el sector entra a la red de rutas.`, kind: 'jugador', locationId: newLocation.id };
       return advance(state, `Frontera · ${newLocation.name}`, `${newLocation.description} Marcas una conexión de regreso a ${location.name}; la ruta queda abierta para exploración futura.`, undefined, 'descubrimiento', [event]);
     }
     case 'scan': {
@@ -794,7 +949,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       if (state.expedition) return fail(state, 'El lector externo no puede rastrear otro umbral mientras sigues dentro de una Cicatriz. Extrae primero.');
       const scar = fieldPorts.generateScar(actionSeed(state, 'scan'), env, location?.biomeId, state.worldTick);
       scar.originLocationId = state.currentLocationId;
-      const residents = fieldPorts.generateEncounter(forkSeed(state.seed, `scan-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId)
+      const residents = fieldPorts.generateLocalFauna(forkSeed(state.seed, `scan-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId)
         .map((creature) => ({ ...creature, discovered: false }));
       scar.residentCreatureIds = residents.map((creature) => creature.id);
       scar.creatures = Array.from(new Set(residents.map((creature) => creature.species)));
@@ -899,16 +1054,22 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
             const affinityNote = weaponAffinityMultiplier(huntCombatWeapon, creature) > 1 ? ' La afinidad del equipo explota una debilidad conocida.' : weaponAffinityMultiplier(huntCombatWeapon, creature) < 1 ? ' La criatura resiste la afinidad de tu equipo.' : '';
             if (creature.health <= 0) {
               creature.population = Math.max(0, creature.population - 1);
-              const trophy = generateItem(actionSeed(state, `scar-trophy:${creature.id}`), creature.foodChain === 'apex' ? 'reliquia' : 'material', scar.environment, state.player.level, scar.biomeId);
-              trophy.name = creature.resources[0] ?? trophy.name;
-              trophy.quantity = creature.foodChain === 'apex' ? 1 : intBetween(rng, 1, 2);
-              state.expedition.collected.push(trophy);
-              if (creature.foodChain === 'apex') { scar.apexId = undefined; scar.apexDefeated = true; }
+              const corpse = recordBeastCorpse(state, creature, `scar-corpse:${creature.id}`, scar.name);
+              let relicNote = '';
+              if (creature.foodChain === 'apex') {
+                const trophy = generateItem(actionSeed(state, `scar-trophy:${creature.id}`), 'reliquia', scar.environment, state.player.level, scar.biomeId);
+                trophy.name = creature.resources[0] ?? trophy.name;
+                trophy.quantity = 1;
+                state.expedition.collected.push(trophy);
+                relicNote = ` Recuperas también la reliquia ${trophy.name}.`;
+                scar.apexId = undefined;
+                scar.apexDefeated = true;
+              }
               const completed = recordMissionProgress(state, 'hunt', scar.originLocationId ?? state.currentLocationId);
               const levels = awardCharacterExperience(state, 18 + creature.threat * 3);
               const missionNote = completed.length ? ` Evidencia de caza registrada para: ${completed.map((mission) => mission.title).join(', ')}.` : '';
               const levelNote = levels ? ` Alcanzas el nivel ${state.player.level}.` : '';
-              narrative = `Derribas a ${creature.name} con ${damage} de daño. Recuperas ${trophy.name}; el hallazgo queda en campo hasta la extracción.${affinityNote}${missionNote}${levelNote}`;
+              narrative = `Derribas a ${creature.name} con ${damage} de daño. Su cuerpo («${corpse.name}») queda registrado como botín en campo para desmantelarlo tras la extracción.${relicNote}${affinityNote}${missionNote}${levelNote}`;
             } else {
               const response = resolveCreatureResponse(state, creature, rng, 2);
               state.player.health = Math.max(0, state.player.health - response.damage);
@@ -997,68 +1158,8 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       const rollLabel = routePenalty > 0 ? `Sintonía dimensional · condición de ruta +${routePenalty}` : 'Sintonía dimensional';
       return advance(state, success ? 'Extracción' : 'Extracción fallida', narrative, withRoll(rollLabel, roll), success ? 'descubrimiento' : 'combate', collapseEvent ? [event, collapseEvent] : [event], success ? 'El botín extraído pasa al inventario.' : 'El motor conserva únicamente el botín que el chequeo permitió recuperar.');
     }
-    case 'attack': {
-      if (state.expedition) return fail(state, 'No puedes atacar fauna exterior desde el interior de una Cicatriz. Enfrenta a sus residentes con la acción de caza y recupera el botín solo mediante extracción.');
-      const creature = state.creatures.find((candidate) => candidate.id === action.targetId && candidate.health > 0);
-      if (!creature) return fail(state, 'No hay una criatura activa con esa identificación.');
-      if (creature.locationId !== state.currentLocationId) return fail(state, 'La criatura no está en este sector. Las distancias del bestiario no permiten un ataque remoto.');
-      if (creature.bond?.ownerId === state.player.id) return fail(state, 'No atacas a una criatura vinculada. Libérala antes si quieres romper el vínculo.');
-      const weapon = state.player.inventory.find((item) => item.id === state.player.equipped.arma);
-      const ammoKey = weaponAmmoKey(weapon);
-      const requestedStyle = action.style ?? 'auto';
-      const hasAmmo = Boolean(ammoKey && itemCount(state.player.inventory, ammoKey) > 0);
-      if (requestedStyle === 'ranged' && !ammoKey) return fail(state, 'No llevas un arma de fuego equipada. Elige combate cuerpo a cuerpo o equipa un arma compatible.');
-      if (requestedStyle === 'ranged' && !hasAmmo) return fail(state, `El arma ${weapon?.name ?? ''} está descargada. Elige combate cuerpo a cuerpo o consigue munición compatible.`);
-      const rangedWeapon = requestedStyle === 'ranged' || (requestedStyle === 'auto' && Boolean(ammoKey && hasAmmo));
-      if (rangedWeapon && ammoKey) state.player.inventory = consumeByKey(state.player.inventory, ammoKey, 1);
-      const combatWeapon = rangedWeapon || (weapon && !ammoKey) ? weapon : undefined;
-      const excludedRangedWeapon = !rangedWeapon && ammoKey ? weapon?.id : undefined;
-      const combatTerms = rangedWeapon ? ['armas de fuego', 'precisión', 'táctica', 'interfaz neuronal'] : ['pelea', 'combate cuerpo a cuerpo', 'precisión', 'táctica', 'mejoras físicas', 'interfaz neuronal'];
-      const weaponSkill = getSkill(state, combatTerms);
-      const fatiguePenalty = state.player.stamina < 4 ? 3 : state.player.stamina < 10 ? 1 : 0;
-      const weaponPrecision = Math.max(0, Math.floor(equippedStat(state, 'precision', excludedRangedWeapon)));
-      const attackTarget = Math.max(1, 10 + creature.threat * 2 + fatiguePenalty - weaponPrecision);
-      const attack = rollCheck(state, `combat-${creature.id}-${rangedWeapon ? 'ranged' : 'melee'}`, rangedWeapon ? 'reflejos' : 'fuerza', combatTerms, attackTarget);
-      let narrative = '';
-      let consequence: string | undefined;
-      const equipmentDamage = equippedStat(state, 'damage', excludedRangedWeapon);
-      const affinityMultiplier = weaponAffinityMultiplier(combatWeapon, creature);
-      const exploitsWeakness = affinityMultiplier > 1;
-      const meetsResistance = affinityMultiplier < 1;
-      state.player.stamina = Math.max(0, state.player.stamina - (rangedWeapon ? 2 : 3));
-      if (attack.success) {
-        const damage = Math.max(1, Math.floor((state.player.attributes.fuerza + weaponSkill + equipmentDamage + intBetween(rng, 2, 6)) * affinityMultiplier));
-        creature.health = Math.max(0, creature.health - damage);
-        const affinityNote = exploitsWeakness ? 'La afinidad del equipo explota una debilidad conocida.' : meetsResistance ? 'La criatura resiste la afinidad de tu equipo.' : '';
-        narrative = `${rangedWeapon ? 'Disparas' : 'Golpeas cuerpo a cuerpo'} a ${creature.name}; pierde ${damage} de integridad y queda con ${creature.health}. ${affinityNote}`.trim();
-        if (creature.health <= 0) {
-          creature.population = Math.max(0, creature.population - 1);
-          const levels = awardCharacterExperience(state, 18 + creature.threat * 3);
-          const completed = recordMissionProgress(state, 'hunt', creature.locationId);
-          const material = generateItem(actionSeed(state, `trophy:${creature.id}`), 'material', creature.environment, state.player.level, creature.biomeId);
-          material.name = creature.resources[0] ?? material.name;
-          material.quantity = intBetween(rng, 1, 2);
-          state.player.inventory = addItem(state.player.inventory, material);
-          narrative += ` La criatura cae; recuperas ${material.quantity} unidad(es) de ${material.name}.`;
-          if (completed.length) narrative += ` Evidencia de caza registrada para: ${completed.map((mission) => mission.title).join(', ')}.`;
-          if (levels) narrative += ` Alcanzas el nivel ${state.player.level}.`;
-          consequence = `Población local: ${creature.population}.`;
-        } else {
-          const response = resolveCreatureResponse(state, creature, rng);
-          state.player.health = Math.max(0, state.player.health - response.damage);
-          state.player.stamina = Math.max(0, state.player.stamina - response.staminaLoss);
-          narrative += ` ${response.narrative} Integridad propia ${state.player.health}/${state.player.maxHealth}.`;
-        }
-      } else {
-        const response = resolveCreatureResponse(state, creature, rng);
-        state.player.health = Math.max(0, state.player.health - response.damage);
-        state.player.stamina = Math.max(0, state.player.stamina - response.staminaLoss);
-        narrative = `${response.narrative} El objetivo conserva ${creature.health} de integridad.`;
-      }
-      const combatLabel = rangedWeapon ? 'Combate a distancia' : 'Combate cuerpo a cuerpo';
-      const rollLabel = weaponPrecision > 0 ? `${combatLabel} · precisión del equipo −${weaponPrecision} al umbral` : combatLabel;
-      return advance(state, `${combatLabel} · ${creature.name}`, narrative, withRoll(rollLabel, attack), 'combate', [], consequence);
-    }
+    case 'attack':
+      return performBeastAttack(state, action.targetId, action.style ?? 'auto');
     case 'bondCreature': {
       if (state.expedition) return fail(state, 'Los vínculos de fauna se gestionan fuera de una Cicatriz.');
       const creature = state.creatures.find((candidate) => candidate.id === action.targetId && candidate.health > 0);
@@ -1182,6 +1283,65 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
           : ' Las señales coinciden con fauna ya registrada.';
       return advance(state, 'Búsqueda de fauna', `Exploras el entorno buscando bestias sin iniciar combate.${discoveredNote}${evidence}`, withRoll('Rastreo', roll), 'descubrimiento');
     }
+    case 'petForage':
+    case 'petTrack': {
+      if (state.expedition) return fail(state, 'Tu mascota no puede salir a explorar el terreno exterior mientras estás dentro de una Cicatriz.');
+      if (!location) return fail(state, 'No hay un sector activo desde el que enviar a tu criatura.');
+      const companions = state.creatures.filter((creature) => creature.bond?.ownerId === state.player.id && creature.health > 0 && creature.locationId === state.currentLocationId);
+      const companion = action.creatureId
+        ? companions.find((candidate) => candidate.id === action.creatureId)
+        : companions.sort((left, right) => (right.bond?.loyalty ?? 0) - (left.bond?.loyalty ?? 0))[0];
+      if (!companion) return fail(state, 'No tienes una criatura vinculada, viva y acompañándote en este sector para ayudarte.');
+      const isForaging = action.type === 'petForage';
+      const roll = rollCheck(state, `pet-${isForaging ? 'forage' : 'track'}:${companion.id}`, 'ingenio', isForaging ? ['supervivencia', 'rastreo'] : ['rastreo', 'caza', 'supervivencia'], 7 + Math.floor(location.danger / 2));
+      if (!roll.success) {
+        state.player.stamina = Math.max(0, state.player.stamina - 1);
+        const reason = isForaging
+          ? `${companion.name} explora los alrededores sin encontrar material aprovechable.`
+          : `${companion.name} sigue rastros, pero no confirma ninguna presa nueva.`;
+        return advance(state, isForaging ? 'Mascota · búsqueda de recursos' : 'Mascota · rastreo', `${reason} Pierdes 1 de energía por la espera.`, withRoll('Apoyo de fauna', roll), 'descubrimiento');
+      }
+      if (isForaging) {
+        const material = generateResource(actionSeed(state, `pet-forage:${companion.id}`), env, state.player.level, location.biomeId);
+        const loyalBonus = (companion.bond?.loyalty ?? 0) >= 60 ? 1 : 0;
+        material.quantity = 1 + loyalBonus + (toolHas(state, 'prospeccion') ? 1 : 0);
+        state.player.inventory = addItem(state.player.inventory, material);
+        const bonusNote = [loyalBonus ? 'su lealtad alta aporta una unidad extra' : '', toolHas(state, 'prospeccion') ? 'el kit de prospección suma otra' : ''].filter(Boolean).join('; ');
+        return advance(state, 'Mascota · búsqueda de recursos', `${companion.name} recorre ${location.name} y recupera ${material.quantity} unidad(es) de ${material.name} sin exponerte.${bonusNote ? ` ${bonusNote}.` : ''}`, withRoll('Apoyo de fauna', roll), 'descubrimiento');
+      }
+      const candidates = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0 && !creature.bond?.ownerId);
+      const revealed = candidates.filter((creature) => !creature.discovered).slice(0, 3);
+      for (const creature of revealed) {
+        creature.discovered = true;
+        state.discoveries = Array.from(new Set([...state.discoveries, creature.id]));
+        state.knownCreatureIds = Array.from(new Set([...state.knownCreatureIds, creature.id]));
+      }
+      const names = (revealed.length ? revealed : candidates.slice(0, 3)).map((creature) => creature.name);
+      const detail = names.length ? ` Rastros confirmados: ${names.join(', ')}.` : ' No hay bestias libres en este sector.';
+      return advance(state, 'Mascota · rastreo', `${companion.name} recorre el terreno y vuelve con señales frescas sin entablar combate.${revealed.length ? ` Añade ${revealed.length} firma(s) al bestiario.` : ''}${detail}`, withRoll('Apoyo de fauna', roll), 'descubrimiento');
+    }
+    case 'petAssistHunt': {
+      if (state.expedition) return fail(state, 'Tu mascota no puede intervenir en la caza dentro de una Cicatriz.');
+      const companions = state.creatures.filter((creature) => creature.bond?.ownerId === state.player.id && creature.health > 0 && creature.locationId === state.currentLocationId);
+      const companion = action.creatureId
+        ? companions.find((candidate) => candidate.id === action.creatureId)
+        : companions.sort((left, right) => (right.bond?.loyalty ?? 0) - (left.bond?.loyalty ?? 0))[0];
+      if (!companion) return fail(state, 'No tienes una criatura vinculada, viva y en este sector para que te ayude a cazar.');
+      const target = state.creatures.find((creature) => creature.id === action.targetId && creature.health > 0 && creature.locationId === state.currentLocationId);
+      if (!target) return fail(state, 'No hay una criatura activa en este sector para cazar con ayuda de tu mascota.');
+      return performBeastAttack(state, target.id, 'auto', companion);
+    }
+    case 'collectCorpses': {
+      if (state.expedition) return fail(state, 'Los restos en campo solo se recogen fuera de una Cicatriz; extrae primero el botín de la incursión.');
+      const corpses = corpsesInSector(state, state.currentLocationId);
+      if (!corpses.length) return fail(state, 'No hay cuerpos de bestias sin recoger en este sector.');
+      const collected = corpses.map((corpse) => ({ ...corpse, properties: corpse.properties.filter((property) => !property.startsWith('sector:')) }));
+      state.player.inventory = collected.reduce(addItem, state.player.inventory);
+      const remaining = (state.fieldCache?.corpses ?? []).filter((corpse) => !corpses.some((entry) => entry.id === corpse.id));
+      state.fieldCache = { ...state.fieldCache, corpses: remaining };
+      const names = collected.map((corpse) => corpse.name).join(', ');
+      return advance(state, `Recolección de restos ×${collected.length}`, `Recoges ${collected.length} cuerpo(s): ${names}. Llévalos al inventario y desmóntalos para extraer muestras y piezas anatómicas.`, undefined, 'descubrimiento');
+    }
     case 'buy': {
       if (state.expedition) return fail(state, 'El mercado exterior no ejecuta compras mientras sigues dentro de una Cicatriz.');
       const settlement = state.settlements.find((candidate) => candidate.locationId === state.currentLocationId);
@@ -1212,19 +1372,40 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);
       if (!item) return fail(state, 'El objeto ya no figura en el inventario.');
       const quantity = Math.max(1, Math.min(action.quantity ?? 1, item.quantity));
-      const listing = settlement.market.find((candidate) => candidate.itemKey === item.subtype) ?? {
-        itemKey: item.subtype, label: item.name, basePrice: item.value, supply: 1, demand: 1, stock: 0, category: item.category,
-      } satisfies MarketListing;
-      if (!settlement.market.some((candidate) => candidate.itemKey === listing.itemKey)) settlement.market.push(listing);
-      const marketLocation = location ?? state.locations[0];
-      const relationship = getPlayerMarketRelationship(state, marketLocation);
-      const unitPrice = Math.max(1, Math.floor(getMarketPrice(listing, marketLocation, undefined, relationship) * 0.72 * item.condition / 100));
-      const total = unitPrice * quantity;
-      state.player.credits += total;
-      listing.stock += quantity;
-      listing.supply += quantity;
-      state.player.inventory = state.player.inventory.flatMap((candidate) => candidate.id !== item.id ? [candidate] : candidate.quantity > quantity ? [{ ...candidate, quantity: candidate.quantity - quantity }] : []);
+      const total = sellItemInPlace(state, item, quantity, settlement, location ?? state.locations[0]);
       return advance(state, `Venta · ${item.name}`, `Entregas ${quantity} unidad(es) por ${total} créditos. La oferta local del objeto aumenta.`, undefined, 'accion');
+    }
+    case 'sellBatch': {
+      if (state.expedition) return fail(state, 'No puedes entregar bienes a un comprador exterior desde dentro de una Cicatriz.');
+      const settlement = state.settlements.find((candidate) => candidate.locationId === state.currentLocationId);
+      if (!settlement) return fail(state, 'No hay un comprador registrado en este sector.');
+      const scope = action.scope ?? 'material';
+      const equippedIds = new Set(Object.values(state.player.equipped));
+      const equipmentCategories: ReadonlySet<Item['category']> = new Set(['arma', 'armadura', 'ciberware', 'herramienta', 'dispositivo', 'reliquia']);
+      const candidates = state.player.inventory.filter((item) => {
+        if (equippedIds.has(item.id)) return false;
+        if (scope === 'material') return item.category === 'material' || item.category === 'carcasa';
+        if (scope === 'equipment') return equipmentCategories.has(item.category);
+        return true;
+      });
+      if (!candidates.length) return fail(state, 'No hay objetos vendibles para ese alcance en el inventario.');
+      const marketLocation = location ?? state.locations[0];
+      const maxUnits = Math.max(1, Math.min(action.maxUnits ?? 20, 40));
+      let soldStacks = 0;
+      let soldUnits = 0;
+      let total = 0;
+      const soldNames: string[] = [];
+      for (const item of candidates.slice(0, 12)) {
+        if (soldUnits >= maxUnits) break;
+        const current = state.player.inventory.find((candidate) => candidate.id === item.id);
+        if (!current) continue;
+        const quantity = Math.min(current.quantity, maxUnits - soldUnits);
+        total += sellItemInPlace(state, current, quantity, settlement, marketLocation);
+        soldStacks += 1;
+        soldUnits += quantity;
+        soldNames.push(`${current.name} ×${quantity}`);
+      }
+      return advance(state, `Venta en lote · ${soldUnits} unidades`, `Entregas ${soldStacks} referencia(s) (${soldNames.join(', ')}) por ${total} créditos. La oferta local aumenta en consecuencia.`, undefined, 'accion');
     }
     case 'craft': {
       const recipe = getRecipeById(action.recipeId);
@@ -1407,11 +1588,39 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);
       if (!item) return fail(state, 'El objeto ya no está disponible para desmontar.');
       if (Object.values(state.player.equipped).includes(item.id)) return fail(state, 'No puedes desmontar una pieza que llevas equipada.');
-      state.player.inventory = state.player.inventory.filter((candidate) => candidate.id !== item.id);
-      const material = generateResource(actionSeed(state, `dismantle:${item.id}`), env, state.player.level, location?.biomeId);
-      material.quantity = Math.max(1, Math.ceil(item.condition / 40)) + Math.floor(getSkill(state, ['electrónica', 'acceso a sistemas']) / 4);
-      state.player.inventory = addItem(state.player.inventory, material);
-      return advance(state, `Desmantelamiento · ${item.name}`, `Desarmas la pieza y recuperas ${material.quantity} unidad(es) de ${material.name}.`);
+      const detail = dismantleItemInPlace(state, item, env, location, item.category === 'carcasa' ? Math.floor(getSkill(state, ['electrónica', 'ingeniería', 'medicina']) / 4) : 0);
+      return advance(state, `Desmantelamiento · ${item.name}`, detail);
+    }
+    case 'repairBatch': {
+      const candidates = state.player.inventory.filter((item) => item.condition < 100 && Object.keys(item.stats).length > 0);
+      if (!candidates.length) return fail(state, 'No hay piezas dañadas que requieran reparación.');
+      if (itemCount(state.player.inventory, 'metal') < 1) return fail(state, 'Reparación en lote bloqueada: falta una unidad de chatarra metálica.');
+      const toolkitBonus = toolHas(state, 'mantenimiento') ? 15 : 0;
+      const workshopBonus = locationHasService(location, 'reparación') ? 15 : 0;
+      const repairAmount = 35 + Math.min(15, getSkill(state, ['electrónica']) * 2) + toolkitBonus + workshopBonus;
+      let repaired = 0;
+      for (const item of candidates.slice(0, 8)) {
+        if (itemCount(state.player.inventory, 'metal') < 1) break;
+        state.player.inventory = consumeByKey(state.player.inventory, 'metal', 1, item.id).map((candidate) => candidate.id === item.id ? { ...candidate, condition: Math.min(100, candidate.condition + repairAmount) } : candidate);
+        repaired += 1;
+      }
+      return advance(state, `Reparación en lote · ${repaired} piezas`, `Reparas ${repaired} pieza(s) con una unidad de chatarra metálica cada una y recuperas hasta ${repairAmount} puntos de condición por pieza.`);
+    }
+    case 'dismantleBatch': {
+      const scope = action.scope ?? 'unequipped';
+      const equippedIds = new Set(Object.values(state.player.equipped));
+      const candidates = state.player.inventory.filter((item) => {
+        if (equippedIds.has(item.id)) return false;
+        if (scope === 'material') return item.category === 'material' || item.category === 'carcasa';
+        if (scope === 'unequipped') return item.category !== 'material';
+        return true;
+      });
+      if (!candidates.length) return fail(state, 'No hay objetos desmantelables para ese alcance.');
+      const notes: string[] = [];
+      for (const item of candidates.slice(0, 8)) {
+        notes.push(dismantleItemInPlace(state, item, env, location, item.category === 'carcasa' ? Math.floor(getSkill(state, ['electrónica', 'ingeniería', 'medicina']) / 4) : 0));
+      }
+      return advance(state, `Desmantelamiento en lote · ${notes.length} piezas`, `Desmóntas ${notes.length} objeto(s): ${notes.join(' ')}`);
     }
     case 'installCyberware': {
       const implant = state.player.inventory.find((candidate) => candidate.category === 'ciberware' && (!action.itemId || candidate.id === action.itemId));
@@ -1513,6 +1722,22 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       const rankUps = awardSkillExperience(state, [skill.name.toLowerCase()], 15);
       state.player.stamina = Math.max(0, state.player.stamina - 4);
       return advance(state, `Entrenamiento · ${skill.name}`, `Practicas ${skill.name}; el registro de experiencia queda en ${skill.xp} y rango ${skill.rank}. ${rankUps ? 'El rango sube por la práctica acumulada. ' : ''}Pagas 25 créditos.`, undefined, 'accion');
+    }
+    case 'trainBatch': {
+      if (state.expedition) return fail(state, 'No puedes reservar módulos de instrucción durante una incursión.');
+      if (state.player.credits < 25) return fail(state, 'Hace falta pagar 25 créditos por cada sesión de instrucción.');
+      const ordered = state.player.skills.slice().sort((left, right) => left.rank - right.rank);
+      if (!ordered.length) return fail(state, 'No tienes habilidades registradas para entrenar.');
+      const trained: string[] = [];
+      let rankUps = 0;
+      for (const skill of ordered.slice(0, 6)) {
+        if (state.player.credits < 25) break;
+        state.player.credits -= 25;
+        rankUps += awardSkillExperience(state, [skill.name.toLowerCase()], 15);
+        state.player.stamina = Math.max(0, state.player.stamina - 4);
+        trained.push(`${skill.name} (rango ${skill.rank})`);
+      }
+      return advance(state, `Instrucción en lote · ${trained.length} habilidades`, `Practicas ${trained.join(', ')} por 25 créditos cada una. ${rankUps ? `${rankUps} rango(s) suben por la práctica acumulada. ` : ''}Energía restante: ${state.player.stamina}/${state.player.maxStamina}.`, undefined, 'accion');
     }
     case 'acceptMission': {
       if (state.expedition) return fail(state, 'El tablón de contratos no está disponible en geometría interior; extrae y acepta el encargo en superficie.');

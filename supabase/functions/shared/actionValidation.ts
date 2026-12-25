@@ -43,13 +43,21 @@ const ACTION_SCHEMAS: Record<string, ActionSchema> = {
   releaseCreature: { required: { targetId: 'string' }, optional: {} },
   forage: { required: {}, optional: {} },
   searchFauna: { required: {}, optional: {} },
+  petForage: { required: {}, optional: { creatureId: 'string' } },
+  petTrack: { required: {}, optional: { creatureId: 'string' } },
+  petAssistHunt: { required: { targetId: 'string' }, optional: { creatureId: 'string' } },
+  collectCorpses: { required: {}, optional: {} },
   buy: { required: { itemKey: 'string' }, optional: { quantity: 'number' } },
   sell: { required: { itemId: 'string' }, optional: { quantity: 'number' } },
+  sellBatch: { required: {}, optional: { scope: 'string', maxUnits: 'number' } },
   craft: { required: { recipeId: 'string' }, optional: {} },
   research: { required: { method: 'string' }, optional: { domain: 'string', targetId: 'string', projectId: 'string' } },
   repair: { required: { itemId: 'string' }, optional: {} },
+  repairBatch: { required: {}, optional: {} },
   modify: { required: { itemId: 'string' }, optional: {} },
   dismantle: { required: { itemId: 'string' }, optional: {} },
+  dismantleBatch: { required: {}, optional: { scope: 'string' } },
+  trainBatch: { required: {}, optional: {} },
   installCyberware: { required: {}, optional: { itemId: 'string' } },
   equip: { required: { itemId: 'string' }, optional: {} },
   useItem: { required: { itemId: 'string' }, optional: {} },
@@ -118,6 +126,12 @@ export function parseAction(value: unknown, depth = 0): GameAction {
   }
   if (value.type === 'interactNpc' && !['conversar', 'negociar', 'presionar'].includes(String(clean.approach))) {
     throw new ActionRequestError('El enfoque de interacción no es válido.', 400);
+  }
+  if (value.type === 'sellBatch' && clean.scope !== undefined && !['all', 'material', 'equipment'].includes(String(clean.scope))) {
+    throw new ActionRequestError('El alcance de la venta no es válido.', 400);
+  }
+  if (value.type === 'dismantleBatch' && clean.scope !== undefined && !['all', 'material', 'unequipped'].includes(String(clean.scope))) {
+    throw new ActionRequestError('El alcance del desmantelamiento no es válido.', 400);
   }
   return clean as unknown as GameAction;
 }

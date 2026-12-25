@@ -97,7 +97,7 @@ export function getResearchDomainForItem(category: ItemCategory): ResearchDomain
   if (category === 'armadura') return 'proteccion';
   if (category === 'herramienta' || category === 'dispositivo') return 'herramientas';
   if (category === 'ciberware' || category === 'reliquia') return 'ciberware';
-  if (category === 'consumible') return 'medicina';
+  if (category === 'consumible' || category === 'carcasa') return 'medicina';
   return undefined;
 }
 

@@ -196,6 +196,30 @@ export const CRAFTING_RECIPES: readonly CraftingRecipe[] = [
     researchId: 'research-cybernetics',
     output: { kind: 'item', category: 'ciberware', name: 'Implante de combate', subtype: 'implante_combate', description: 'Aumenta reflejos y respuesta táctica.', slot: 'implante', stats: { reflejos: 2, fuerza: 1 }, properties: ['militar', 'neural'] },
   },
+  {
+    id: 'beast_bio_sealant',
+    name: 'Sellador de biofibras',
+    description: 'Emulsión hemostática obtenida de tejidos de bestias desmanteladas.',
+    materials: [{ key: 'muestra de bestia', amount: 1 }, { key: 'fibra', amount: 2 }],
+    researchId: 'research-medicine',
+    output: { kind: 'item', category: 'consumible', name: 'Sellador de biofibras', subtype: 'sellador_biologico', description: 'Suministro médico de origen biológico de alta potencia.', stats: { heal: 30 }, properties: ['primeros auxilios', 'biofibras'] },
+  },
+  {
+    id: 'chitin_carapace_plate',
+    name: 'Placa de caparazón',
+    description: 'Placa laminar tallada de la armadura natural de una bestia.',
+    materials: [{ key: 'muestra de bestia', amount: 1 }, { key: 'metal', amount: 2 }],
+    researchId: 'research-protection',
+    output: { kind: 'item', category: 'material', name: 'Placa de caparazón', subtype: 'placa_blindaje', description: 'Placa orgánica reforzada para armaduras modulares.', quantity: 2, properties: ['componente', 'blindaje', 'muestra de bestia'] },
+  },
+  {
+    id: 'fang_edge_knife',
+    name: 'Cuchillo de colmillo',
+    description: 'Hoja de filo biomineral montada sobre un mango reforzado.',
+    materials: [{ key: 'muestra de bestia', amount: 1 }, { key: 'pieza_arma', amount: 1 }],
+    researchId: 'research-armament',
+    output: { kind: 'item', category: 'arma', name: 'Cuchillo de colmillo', subtype: 'cuchillo_biomineral', description: 'Arma cuerpo a cuerpo de filo orgánico; no consume munición.', slot: 'arma', stats: { damage: 4 }, properties: ['corte cinético', 'cuerpo a cuerpo', 'muestra de bestia'] },
+  },
 ];
 
 function normalize(value: string): string {

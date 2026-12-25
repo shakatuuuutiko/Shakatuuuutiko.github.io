@@ -1,3 +1,4 @@
+import { MAX_LIVE_CREATURES_PER_ZONE, MIN_LIVE_CREATURES_PER_ZONE } from '../engine/types';
 import type {
   Creature,
   Faction,
@@ -453,6 +454,50 @@ function advanceFactionMarkets(
   return next;
 }
 
+/** Occasionally repopulates a sector whose live fauna has thinned out, always under a per-zone cap. */
+function respawnLocalFauna(
+  creatures: readonly Creature[],
+  locations: readonly Location[],
+  tick: number,
+  seed: string,
+  respawnSalt: string | undefined,
+  ports: WorldSimulationPorts,
+  events: WorldEvent[],
+): Creature[] {
+  if (!ports.generateCreature || locations.length === 0) return creatures as Creature[];
+  const salt = `respawn:${respawnSalt ?? 'v12'}`;
+  const next = creatures.slice();
+  const knownIds = new Set(creatures.map((creature) => creature.id));
+  for (const location of locations) {
+    const liveCount = next.filter((creature) => creature.locationId === location.id && creature.health > 0).length;
+    if (liveCount >= MAX_LIVE_CREATURES_PER_ZONE) continue;
+    const spawnChance = liveCount === 0 ? 0.28 : liveCount === 1 ? 0.12 : 0.025;
+    const rng = createRng(forkSeed(seed, `${salt}:${tick}:${location.id}`));
+    if (!chance(rng, spawnChance)) continue;
+    const missing = MAX_LIVE_CREATURES_PER_ZONE - liveCount;
+    const desired = liveCount < MIN_LIVE_CREATURES_PER_ZONE && chance(rng, 0.45) ? 2 : 1;
+    const attempts = Math.min(desired, missing);
+    for (let index = 0; index < attempts; index += 1) {
+      const spawnSeed = forkSeed(seed, `${salt}:${tick}:${location.id}:${index}`);
+      const recruit = ports.generateCreature({
+        seed: spawnSeed,
+        environment: location.environment,
+        locationId: location.id,
+        biomeId: location.biomeId,
+      });
+      if (knownIds.has(recruit.id)) continue;
+      recruit.discovered = false;
+      recruit.bond = undefined;
+      knownIds.add(recruit.id);
+      next.push(recruit);
+      if (chance(rng, 0.4)) {
+        emitEvent(events, tick, 'ecologia', 'Nueva presencia local', `${recruit.name} vuelve a ocupar ${location.name}; el sector recupera fauna viva.`, location.id);
+      }
+    }
+  }
+  return next;
+}
+
 /** Advances one deterministic world hour and returns a new, immutable game state. */
 export function advanceWorld(
   state: GameState,
@@ -466,7 +511,8 @@ export function advanceWorld(
   let factions = advanceFactions(state.factions, tick, rng, events);
   const settlements = advanceSettlements(state.settlements, state.locations, tick, rng, events);
   const scars = advanceScars(state.scars, state.seed, tick, protectedIds, events);
-  const creatures = advanceCreatures(state.creatures, state.locations, scars, tick, rng, events);
+  const evolvedCreatures = advanceCreatures(state.creatures, state.locations, scars, tick, rng, events);
+  const creatures = respawnLocalFauna(evolvedCreatures, state.locations, tick, state.seed, state.fieldCache?.respawnSalt, ports, events);
   const npcs = advanceNpcMarkets(state.npcs, settlements, state.locations, tick, rng, events, ports);
   factions = advanceFactionMarkets(factions, settlements, tick, rng, events);
 

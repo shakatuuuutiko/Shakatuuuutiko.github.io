@@ -25,6 +25,7 @@ export const INVENTORY_CATEGORIES: ReadonlyArray<{ id: InventoryCategory; label:
   { id: 'ciberware', label: 'Implantes' },
   { id: 'consumible', label: 'Consumibles' },
   { id: 'material', label: 'Recursos' },
+  { id: 'carcasa', label: 'Cuerpos' },
   { id: 'dispositivo', label: 'Dispositivos' },
   { id: 'reliquia', label: 'Reliquias' },
 ];
@@ -52,7 +53,7 @@ export function resourceSubcategoryOf(item: Item): ResourceKind {
   if (/(acero|cobre|titanio|aluminio|niquel|hierro|cromo|tungsteno|ferrita|metal|chatarra|aleacion)/.test(text)) return 'metal';
   if (/(ceramica|vidrio|porcelana|silice|carburo|cristal|basalto)/.test(text)) return 'ceramica';
   if (/(fibra|aramida|lino|seda|hifa|tela|tejido|cuero)/.test(text)) return 'fibra';
-  if (/(quitina|colageno|cartilago|membrana|resina|bio|organo|micelio)/.test(text)) return 'bio';
+  if (/(quitina|colageno|cartilago|membrana|resina|bio|organo|micelio|muestra de bestia|carcasa|cuerpo de bestia)/.test(text)) return 'bio';
   if (/(polimero|gel|espuma|sintetico)/.test(text)) return 'polimero';
   return 'otro';
 }

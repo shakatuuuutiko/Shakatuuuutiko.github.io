@@ -1,4 +1,4 @@
-import { GAME_SCHEMA_VERSION } from '../engine/types';
+import { GAME_SCHEMA_VERSION, MAX_LIVE_CREATURES_PER_ZONE, MIN_LIVE_CREATURES_PER_ZONE } from '../engine/types';
 import { DEFAULT_WORLD_THEME_ID, getWorldTheme, type WorldTheme, type WorldThemeId } from '../engine/multiverse';
 import type { Building, Character, Creature, Environment, Faction, FactionKind, GameState, Item, ItemCategory, Location, Mission, MissionObjectiveType, Npc, Rarity, RiskBand, Scar, ScarState, Settlement, WorldEvent } from '../engine/types';
 import { createRng, forkSeed, hashSeed, intBetween, pick, weighted, shuffle } from '../engine/random';
@@ -561,7 +561,7 @@ export function createInitialWorld(seed: string | number, player: Character, opt
   const startingLocation = readyLocations.find((location) => location.id === startId)!;
   const origins = isCanonTheme ? undefined : theme.creatureOrigins;
   const creatures: Creature[] = readyLocations.flatMap((location) =>
-    generateEncounter(forkSeed(worldSeed, `fauna:${location.chunkId}`), location.environment, location.id, 0, location.biomeId, origins)
+    generateLocalFauna(forkSeed(worldSeed, `fauna:${location.chunkId}`), location.environment, location.id, 0, location.biomeId, origins)
       .map((creature) => ({ ...localize(creature), discovered: location.id === startId })));
   const scarOrigin = pick(layoutRng, readyLocations);
   const scar = localize(generateScar(forkSeed(worldSeed, 'scar-initial'), scarOrigin.environment, scarOrigin.biomeId));
@@ -607,7 +607,7 @@ export function createInitialWorld(seed: string | number, player: Character, opt
     ...player, inventory: initialInventory, equipped, attributes: { ...player.attributes }, skills: player.skills.map((skill) => ({ ...skill })),
     factionStanding: { ...Object.fromEntries(factions.map((faction) => [faction.id, player.factionStanding[faction.id] ?? 0])), ...player.factionStanding }, injuries: [...player.injuries],
   };
-  const startingCreature = creatures.find((creature) => creature.locationId === startId);
+  const startingCreatures = creatures.filter((creature) => creature.locationId === startId && creature.discovered);
   const openingFaction = factions.find((faction) => faction.name === startingLocation.factionControl) ?? factions[0];
   const itemsForIntro = initialInventory.length;
   const openingHour = intBetween(createRng(forkSeed(worldSeed, 'opening-hour')), 16, 22);
@@ -627,7 +627,8 @@ export function createInitialWorld(seed: string | number, player: Character, opt
       localize(generateWorldEvent(forkSeed(worldSeed, 'event-scar'), 0, scarOrigin, 'cicatriz')),
     ],
     journal: [{ id: idFor('journal', forkSeed(worldSeed, 'journal-opening')), tick: 0, timeLabel: `Día 1 · ${String(openingHour).padStart(2, '0')}:00`, kind: 'sistema', text: openingText, tags: ['inicio', startingLocation.region] }],
-    discoveries: [startId], knownCreatureIds: startingCreature ? [startingCreature.id] : [],
+    discoveries: [startId], knownCreatureIds: startingCreatures.map((creature) => creature.id),
+    fieldCache: { corpses: [], respawnSalt: hashSeed(rootSeed).toString(16) },
   };
 }
 
@@ -707,6 +708,44 @@ export function generateCreatureVariant(seed: string | number, base: Creature): 
     ]),
     threat: Math.min(10, base.threat + Number(Boolean(subvariant)) + Number(Boolean(tertiaryVariant))),
   };
+}
+
+/** Populates a sector with 2–4 live individuals, usually grouped in one or two local species. */
+export function generateLocalFauna(
+  seed: string | number,
+  environment: Environment,
+  locationId: string,
+  pressure = 0,
+  biomeId?: string,
+  allowedOrigins?: readonly NonNullable<Creature['origin']>[],
+  count?: number,
+): Creature[] {
+  const rng = createRng(seed);
+  const total = Math.min(MAX_LIVE_CREATURES_PER_ZONE, Math.max(MIN_LIVE_CREATURES_PER_ZONE, count ?? intBetween(rng, MIN_LIVE_CREATURES_PER_ZONE, MAX_LIVE_CREATURES_PER_ZONE)));
+  const speciesCount = total >= 3 && rng() < 0.55 ? 2 : 1;
+  const prototypes = Array.from({ length: speciesCount }, (_, index) =>
+    generateCreature(forkSeed(seed, `local-species-${index}`), environment, locationId, biomeId, allowedOrigins));
+  const pressureBonus = Math.min(3, Math.floor(Math.max(0, pressure) / 38));
+  return Array.from({ length: total }, (_, index) => {
+    const prototype = prototypes[index % prototypes.length]!;
+    const individualSeed = forkSeed(seed, `local-individual-${index}`);
+    const individualRng = createRng(individualSeed);
+    const maxHealth = prototype.maxHealth + pressureBonus * 3;
+    return {
+      ...structuredClone(prototype),
+      id: idFor('creature', individualSeed),
+      seed: asSeed(individualSeed),
+      name: index === 0 ? prototype.name : `${pick(individualRng, ['Joven', 'Errante', 'Vigía', 'Acechador', 'Alfa'])} ${prototype.name}`,
+      threat: Math.min(10, prototype.threat + pressureBonus),
+      maxHealth,
+      health: maxHealth,
+      population: Math.max(1, Math.round(prototype.population / speciesCount)),
+      discovered: true,
+      territory: locationId,
+      locationId,
+      behavior: `${prototype.behavior}; ${pick(individualRng, ['comparte el territorio con su grupo', 'patrulla un sendero cercano', 'responde al movimiento de su grupo'])}`,
+    };
+  });
 }
 
 export function generateEncounter(seed: string | number, environment: Environment, locationId: string, pressure = 0, biomeId?: string, allowedOrigins?: readonly NonNullable<Creature['origin']>[]): Creature[] {

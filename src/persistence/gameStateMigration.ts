@@ -264,6 +264,11 @@ export function migrateGameState(value: unknown): GameState {
     state.themeId ??= DEFAULT_WORLD_THEME_ID;
   }
 
+  // v11 → v12: field caches hold beast corpses until they are collected and dismantled.
+  if (version < 12) {
+    state.fieldCache ??= { corpses: [], respawnSalt: hashSeed(String(state.seed)).toString(16) };
+  }
+
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;
@@ -564,6 +569,10 @@ export function migrateGameState(value: unknown): GameState {
   stringArray(state.discoveries, 'discoveries');
   stringArray(state.knownCreatureIds, 'knownCreatureIds');
   stringArray(state.loadedChunkIds, 'loadedChunkIds');
+  const fieldCache = isRecord(state.fieldCache) ? state.fieldCache : (state.fieldCache = { corpses: [] });
+  if (!Array.isArray(fieldCache.corpses)) throw new Error('El caché de campo no contiene cuerpos válidos.');
+  if (fieldCache.respawnSalt !== undefined) optionalStringField(fieldCache, 'respawnSalt', 'fieldCache');
+  validateItems(fieldCache.corpses, 'fieldCache.corpses');
   for (const key of ['tick', 'worldTick', 'actionCount', 'day', 'hour'] as const) numberField(state, key, 'state', 0);
   for (const key of ['tick', 'worldTick', 'actionCount'] as const) {
     if (!Number.isInteger(state[key])) throw new Error(`state.${key} debe ser un contador entero.`);

@@ -5,6 +5,7 @@ import { performAction as resolveMechanicalAction } from '../engine/actions';
 import {
   generateCreature,
   generateEncounter,
+  generateLocalFauna,
   generateFaction,
   generateLocation,
   generateMission,
@@ -17,6 +18,7 @@ import { advanceProductionWorld } from './world';
 export const productionFieldActionPorts: FieldActionPorts = {
   generateCreature,
   generateEncounter,
+  generateLocalFauna,
   generateFaction,
   generateLocation,
   generateMission,

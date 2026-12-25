@@ -27,5 +27,6 @@ export interface FieldActionPorts {
   generateMission(seed: string | number, locations: readonly Location[], factions: readonly Faction[]): Mission;
   generateScar(seed: string | number, environment?: Environment, originBiomeId?: string, createdAtTick?: number): Scar;
   generateEncounter(seed: string | number, environment: Environment, locationId: string, pressure?: number, biomeId?: string): Creature[];
+  generateLocalFauna(seed: string | number, environment: Environment, locationId: string, pressure?: number, biomeId?: string): Creature[];
   advanceWorld(state: GameState): WorldAdvanceResult;
 }

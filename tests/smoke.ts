@@ -506,12 +506,13 @@ for (let attempt = 0; attempt < 24 && !scoutedFaunaContextVerified; attempt += 1
 }
 assert(scoutedFaunaContextVerified, 'frontier scouting must generate its resident fauna with the newly generated location biome');
 
-const fieldPortCalls = { location: 0, scar: 0, encounter: 0, advance: 0 };
+const fieldPortCalls = { location: 0, scar: 0, encounter: 0, localFauna: 0, advance: 0 };
 const observedFieldPorts: FieldActionPorts = {
   ...productionFieldActionPorts,
   generateLocation: (...args) => { fieldPortCalls.location += 1; return productionFieldActionPorts.generateLocation(...args); },
   generateScar: (...args) => { fieldPortCalls.scar += 1; return productionFieldActionPorts.generateScar(...args); },
   generateEncounter: (...args) => { fieldPortCalls.encounter += 1; return productionFieldActionPorts.generateEncounter(...args); },
+  generateLocalFauna: (...args) => { fieldPortCalls.localFauna += 1; return productionFieldActionPorts.generateLocalFauna(...args); },
   advanceWorld: (nextState) => { fieldPortCalls.advance += 1; return advanceProductionWorld(nextState); },
 };
 const reproducibleScoutA = performGameAction(structuredClone(state), { type: 'scout' });
@@ -526,11 +527,12 @@ blockedFieldState.expedition = { scarId: blockedFieldState.scars[0]!.id, turns: 
 fieldPortCalls.location = 0;
 fieldPortCalls.scar = 0;
 fieldPortCalls.encounter = 0;
+fieldPortCalls.localFauna = 0;
 fieldPortCalls.advance = 0;
 const blockedScout = performGameAction(blockedFieldState, { type: 'scout' }, observedFieldPorts);
 const blockedScan = performGameAction(blockedFieldState, { type: 'scan' }, observedFieldPorts);
 assert(blockedScout.state.tick === blockedFieldState.tick && blockedScan.state.tick === blockedFieldState.tick, 'blocked field actions must not consume a tick');
-assert(fieldPortCalls.location === 0 && fieldPortCalls.scar === 0 && fieldPortCalls.encounter === 0 && fieldPortCalls.advance === 0, 'blocked field actions must not call generation or world-advance ports');
+assert(fieldPortCalls.location === 0 && fieldPortCalls.scar === 0 && fieldPortCalls.encounter === 0 && fieldPortCalls.localFauna === 0 && fieldPortCalls.advance === 0, 'blocked field actions must not call generation or world-advance ports');
 
 const makeInjectedMarketFactory = (requests: MarketItemRequest[]): MarketItemFactory => (request) => {
   requests.push({ ...request });
@@ -749,20 +751,20 @@ otherCharacterState.player.id = `${otherCharacterState.player.id}-other`;
 const otherCharacterScan = performGameAction(otherCharacterState, { type: 'scan' });
 assert(scanA.state.scars[0]?.id !== otherCharacterScan.state.scars[0]?.id, 'identical actions by different characters must not generate the same Scar identifier');
 fieldPortCalls.scar = 0;
-fieldPortCalls.encounter = 0;
+fieldPortCalls.localFauna = 0;
 fieldPortCalls.advance = 0;
 const scan = performGameAction(state, { type: 'scan' }, observedFieldPorts);
-assert(scan.state.tick === state.tick + 1 && scan.state.worldTick === state.worldTick && fieldPortCalls.scar === 1 && fieldPortCalls.encounter === 1 && fieldPortCalls.advance === 0, 'a valid scan must resolve immediately without advancing shared world time');
+assert(scan.state.tick === state.tick + 1 && scan.state.worldTick === state.worldTick && fieldPortCalls.scar === 1 && fieldPortCalls.localFauna === 1 && fieldPortCalls.advance === 0, 'a valid scan must resolve immediately without advancing shared world time');
 assert(scan.state.scars.length === state.scars.length + 1, 'scanning must discover a generated Scar');
 fieldPortCalls.location = 0;
 fieldPortCalls.advance = 0;
 const commandedScout = performGameAction(state, { type: 'command', text: 'explorar ruta' }, observedFieldPorts);
 assert(commandedScout.state.tick === state.tick + 1 && fieldPortCalls.location === 1 && fieldPortCalls.advance === 0, 'text commands resolving to scout must preserve generation ports without advancing shared time');
 fieldPortCalls.scar = 0;
-fieldPortCalls.encounter = 0;
+fieldPortCalls.localFauna = 0;
 fieldPortCalls.advance = 0;
 const commandedScan = performGameAction(state, { type: 'command', text: 'rastrear Cicatriz' }, observedFieldPorts);
-assert(commandedScan.state.tick === state.tick + 1 && fieldPortCalls.scar === 1 && fieldPortCalls.encounter === 1 && fieldPortCalls.advance === 0, 'text commands resolving to scan must preserve generation ports without advancing shared time');
+assert(commandedScan.state.tick === state.tick + 1 && fieldPortCalls.scar === 1 && fieldPortCalls.localFauna === 1 && fieldPortCalls.advance === 0, 'text commands resolving to scan must preserve generation ports without advancing shared time');
 fieldPortCalls.scar = 0;
 fieldPortCalls.encounter = 0;
 fieldPortCalls.advance = 0;
