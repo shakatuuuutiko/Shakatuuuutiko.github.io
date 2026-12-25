@@ -55,7 +55,16 @@ export type ActionBase =
   | { type: 'acceptMission'; missionId: string }
   | { type: 'completeMission'; missionId: string }
   | { type: 'invalidCommand'; text: string }
-  | { type: 'command'; text: string };
+  | { type: 'command'; text: string }
+  | { type: 'setHomeBase'; locationId: string }
+  | { type: 'travelToHomeBase' }
+  | { type: 'claimOutpost'; locationId: string }
+  | { type: 'manageOutpost'; locationId: string }
+  | { type: 'useVehicle'; targetId: string }
+  | { type: 'repairVehicle'; targetId: string }
+  | { type: 'appropriateVehicle'; targetId: string }
+  | { type: 'investigatePlace'; targetId: string }
+  | { type: 'recyclePlace'; targetId: string };
 
 export type GameAction = ActionBase | { type: 'repeat'; action: ActionBase; quantity: number };
 
@@ -698,6 +707,54 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
   if (command.includes('entrenar')) {
     const skill = findNamed(state.player.skills, (entry) => entry.name);
     return skill.entry ? { type: 'train', skillId: skill.entry.id } : { type: 'invalidCommand', text };
+  }
+  // Sistema de Base y Puestos
+  if (/\b(base|puestos?|nave|vehículo|vehiculo)\b/.test(command)) {
+    const locationsHere = state.locations.filter((entry) => entry.id === state.currentLocationId);
+    const location = locationsHere[0];
+    const buildingsHere = location?.buildings ?? [];
+    const namedBuilding = findNamed(buildingsHere, (entry) => entry.name);
+    const namedLocation = findNamed(state.locations, (entry) => entry.name);
+    const hasNave = buildingsHere.some((b) => b.name.toLowerCase().includes('nave'));
+    const hasShipSpot = /\b(nave|vehículo|vehiculo)\b/.test(command) && (hasNave || buildingsHere.some((b) => b.name.toLowerCase().includes('nave')));
+
+    if (/\b(base principal|establecer base|mi base|base de operaciones)\b/.test(command) && !/\b(puesto|secundar)\b/.test(command)) {
+      if (location) return { type: 'setHomeBase', locationId: location.id };
+      return { type: 'invalidCommand', text };
+    }
+    if (/\b(viajar a base|ir a base|regresar a base|viaje rápido|base principal)\b/.test(command) && state.homeBaseId) {
+      return { type: 'travelToHomeBase' };
+    }
+    if (/\b(reclamar puesto|nuevo puesto|puesto avanzado)\b/.test(command) && location) {
+      return { type: 'claimOutpost', locationId: location.id };
+    }
+    if (/\b(gestionar puesto|gestionar base|ver puesto|ver base)\b/.test(command)) {
+      const target = namedLocation.entry ?? location;
+      if (target && (state.outposts?.includes(target.id) || state.homeBaseId === target.id)) {
+        return { type: 'manageOutpost', locationId: target.id };
+      }
+      return { type: 'invalidCommand', text };
+    }
+    if (hasShipSpot && /\b(usar nave|usar vehículo|usar vehiculo|activar nave)\b/.test(command)) {
+      const target = namedBuilding.entry ?? location;
+      if (target) return { type: 'useVehicle', targetId: target.id };
+    }
+    if (hasShipSpot && /\b(reparar nave|reparar vehículo|reparar vehiculo)\b/.test(command)) {
+      const target = namedBuilding.entry ?? location;
+      if (target) return { type: 'repairVehicle', targetId: target.id };
+    }
+    if (hasShipSpot && /\b(apropiar nave|apropiar vehículo|apropiar vehiculo|tomar nave|tomar vehículo)\b/.test(command)) {
+      const target = namedBuilding.entry ?? location;
+      if (target) return { type: 'appropriateVehicle', targetId: target.id };
+    }
+    if (/\b(investigar nave|investigar lugar|investigar vehículo|investigar vehiculo)\b/.test(command)) {
+      const target = namedBuilding.entry ?? namedLocation.entry ?? location;
+      if (target) return { type: 'investigatePlace', targetId: target.id };
+    }
+    if (/\b(reciclar nave|reciclar lugar|reciclar vehículo|reciclar vehiculo|desmantelar nave)\b/.test(command)) {
+      const target = namedBuilding.entry ?? namedLocation.entry ?? location;
+      if (target) return { type: 'recyclePlace', targetId: target.id };
+    }
   }
   return { type: 'invalidCommand', text };
 }
@@ -1764,6 +1821,104 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       const levels = awardCharacterExperience(state, 24 + mission.rewardRep * 2);
       const reputation = faction ? `La reputación mejora en ${mission.rewardRep} con ${mission.source}.` : `${mission.source} no es una facción; la recompensa queda en créditos y experiencia.`;
       return advance(state, `Contrato cerrado · ${mission.title}`, `Objetivo verificado. Cobras ${mission.rewardCredits} créditos. ${reputation}${levels ? ` Alcanzas el nivel ${state.player.level}.` : ''}`, undefined, 'descubrimiento');
+    }
+    case 'setHomeBase': {
+      if (state.expedition) return fail(state, 'No puedes establecer una base principal desde dentro de una Cicatriz. Extrae primero.');
+      const location = state.locations.find((entry) => entry.id === action.locationId);
+      if (!location) return fail(state, 'Esa ubicación no existe en el sector actual.');
+      if (location.id !== state.currentLocationId) return fail(state, 'Solo puedes establecer tu base en la ubicación donde te encuentras.');
+      state.homeBaseId = location.id;
+      if (!state.outposts?.includes(location.id)) {
+        state.outposts = [...(state.outposts ?? []), location.id];
+      }
+      return advance(state, `Base principal · ${location.name}`, `Estableces ${location.name} como tu base principal. Puedes viajar rápidamente a ella desde el mapa local o el menú de Base.`, undefined, 'accion');
+    }
+    case 'travelToHomeBase': {
+      if (!state.homeBaseId) return fail(state, 'No tienes una base principal establecida. Usa el mapa local o el menú de Base para establecer una.');
+      const location = state.locations.find((entry) => entry.id === state.homeBaseId);
+      if (!location) return fail(state, 'Tu base principal ya no existe en el mundo.');
+      if (state.currentLocationId === state.homeBaseId) return fail(state, 'Ya estás en tu base principal.');
+      state.currentLocationId = state.homeBaseId;
+      return advance(state, `Viaje rápido a base · ${location.name}`, `Viajas rápidamente a tu base principal en ${location.name}.`, undefined, 'accion');
+    }
+    case 'claimOutpost': {
+      if (state.expedition) return fail(state, 'No puedes reclamar puestos desde dentro de una Cicatriz. Extrae primero.');
+      const location = state.locations.find((entry) => entry.id === action.locationId);
+      if (!location) return fail(state, 'Esa ubicación no existe en el sector actual.');
+      if (location.id !== state.currentLocationId) return fail(state, 'Solo puedes reclamar un puesto en la ubicación donde te encuentras.');
+      if (state.outposts?.includes(location.id)) return fail(state, 'Esta ubicación ya es un puesto avanzado.');
+      if (state.homeBaseId === location.id) return fail(state, 'Esta ubicación ya es tu base principal.');
+      state.outposts = [...(state.outposts ?? []), location.id];
+      return advance(state, `Puesto avanzado · ${location.name}`, `Reclamas ${location.name} como puesto avanzado. Ahora aparece en el menú de Base como destino secundario.`, undefined, 'accion');
+    }
+    case 'manageOutpost': {
+      if (state.expedition) return fail(state, 'No puedes gestionar puestos desde dentro de una Cicatriz. Extrae primero.');
+      const location = state.locations.find((entry) => entry.id === action.locationId);
+      if (!location) return fail(state, 'Esa ubicación no existe.');
+      if (!state.outposts?.includes(location.id) && state.homeBaseId !== location.id) return fail(state, 'Esta ubicación no es un puesto ni tu base principal.');
+      const isHome = state.homeBaseId === location.id;
+      return advance(state, `Gestión de ${isHome ? 'base' : 'puesto'} · ${location.name}`, `${isHome ? 'Tu base principal' : 'Puesto avanzado'}: ${location.name}. ${location.description} Riesgo ${location.danger}/10 · ${location.population} habitantes.`, undefined, 'accion');
+    }
+    case 'useVehicle': {
+      if (state.expedition) return fail(state, 'No puedes usar vehículos desde dentro de una Cicatriz. Extrae primero.');
+      const target = state.locations.find((entry) => entry.id === action.targetId) ?? state.creatures.find((entry) => entry.id === action.targetId);
+      if (!target) return fail(state, 'No hay un vehículo o nave con ese identificador en este sector.');
+      const name = typeof target === 'string' ? target : target.name;
+      return advance(state, `Usar vehículo · ${name}`, `Activas el vehículo ${name}. Está listo para operar dentro del sector actual.`, undefined, 'accion');
+    }
+    case 'repairVehicle': {
+      if (state.expedition) return fail(state, 'No puedes reparar vehículos desde dentro de una Cicatriz. Extrae primero.');
+      const target = state.locations.find((entry) => entry.id === action.targetId) ?? state.creatures.find((entry) => entry.id === action.targetId);
+      if (!target) return fail(state, 'No hay un vehículo o nave con ese identificador en este sector.');
+      const name = typeof target === 'string' ? target : target.name;
+      const metal = itemCount(state.player.inventory, 'metal');
+      if (metal < 2) return fail(state, 'Faltan unidades de chatarra metálica para reparar el vehículo (se requieren 2).');
+      state.player.inventory = consumeByKey(state.player.inventory, 'metal', 2);
+      return advance(state, `Reparar vehículo · ${name}`, `Reparas ${name} con 2 unidades de chatarra metálica. El vehículo queda operativo.`, undefined, 'accion');
+    }
+    case 'appropriateVehicle': {
+      if (state.expedition) return fail(state, 'No puedes apropiarte de vehículos desde dentro de una Cicatriz. Extrae primero.');
+      const target = state.locations.find((entry) => entry.id === action.targetId) ?? state.creatures.find((entry) => entry.id === action.targetId);
+      if (!target) return fail(state, 'No hay un vehículo o nave con ese identificador en este sector.');
+      const name = typeof target === 'string' ? target : target.name;
+      const roll = rollCheck(state, `appropriate:${action.targetId}`, 'fuerza', ['pelea', 'combate cuerpo a cuerpo', 'táctica'], 11);
+      if (!roll.success) {
+        state.player.stamina = Math.max(0, state.player.stamina - 2);
+        return advance(state, `Apropiación fallida · ${name}`, `Intentas apropiarte de ${name} pero fallas. Pierdes 2 de energía.`, withRoll('Apropiación', roll), 'accion');
+      }
+      return advance(state, `Vehículo apropiado · ${name}`, `Te apropias de ${name}. Ahora es tuyo para usar, reparar, investigar o reciclar.`, withRoll('Apropiación', roll), 'descubrimiento');
+    }
+    case 'investigatePlace': {
+      if (state.expedition) return fail(state, 'No puedes investigar desde dentro de una Cicatriz. Extrae primero.');
+      const target = state.locations.find((entry) => entry.id === action.targetId) ?? state.creatures.find((entry) => entry.id === action.targetId);
+      if (!target) return fail(state, 'No hay un lugar o nave con ese identificador en este sector.');
+      const name = typeof target === 'string' ? target : target.name;
+      const roll = rollCheck(state, `investigate:${action.targetId}`, 'ingenio', ['saber de portales', 'investigación', 'análisis', 'tecnología'], 9);
+      if (!roll.success) {
+        state.player.stamina = Math.max(0, state.player.stamina - 1);
+        return advance(state, `Investigación inconclusa · ${name}`, `Investigas ${name} pero no encuentras datos concluyentes. Pierdes 1 de energía.`, withRoll('Investigación', roll), 'descubrimiento');
+      }
+      const levels = awardCharacterExperience(state, 8);
+      return advance(state, `Investigación · ${name}`, `Analizas ${name} y descubres detalles de su tecnología y origen.${levels ? ` Alcanzas el nivel ${state.player.level}.` : ''}`, withRoll('Investigación', roll), 'descubrimiento');
+    }
+    case 'recyclePlace': {
+      if (state.expedition) return fail(state, 'No puedes reciclar desde dentro de una Cicatriz. Extrae primero.');
+      const target = state.locations.find((entry) => entry.id === action.targetId) ?? state.creatures.find((entry) => entry.id === action.targetId);
+      if (!target) return fail(state, 'No hay un lugar o nave con ese identificador en este sector.');
+      const name = typeof target === 'string' ? target : target.name;
+      const rng = createRng(actionSeed(state, `recycle:${action.targetId}`));
+      const metal = intBetween(rng, 1, 3);
+      const component = intBetween(rng, 0, 2);
+      const gained: string[] = [];
+      if (metal > 0) {
+        state.player.inventory = addItem(state.player.inventory, { ...generateItem(actionSeed(state, `recycle-metal:${action.targetId}`), 'material', 'paramo', state.player.level, 'paramo'), name: 'Chatarra metálica', subtype: 'chatarra_metalica', quantity: metal, value: 5 * metal, weight: 1 * metal });
+        gained.push(`${metal} unidad(es) de chatarra metálica`);
+      }
+      if (component > 0) {
+        state.player.inventory = addItem(state.player.inventory, { ...generateItem(actionSeed(state, `recycle-comp:${action.targetId}`), 'material', 'ruinas', state.player.level, 'ruinas'), name: 'Componente recuperado', subtype: 'componente_recuperado', quantity: component, value: 12 * component, weight: 0.5 * component });
+        gained.push(`${component} componente(s) recuperado(s)`);
+      }
+      return advance(state, `Reciclar · ${name}`, `Reciclas ${name} y obtienes ${gained.join(' y ')}.`, undefined, 'descubrimiento');
     }
     case 'invalidCommand':
       return fail(state, `No se reconoce «${action.text}». El tiempo no avanza. Prueba una acción contextual como «buscar recursos», «explorar ruta» o «rastrear Cicatriz».`);

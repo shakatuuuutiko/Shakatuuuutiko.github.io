@@ -387,6 +387,10 @@ export interface GameState {
   /** Field-held objects such as beast corpses that must be collected before use. */
   fieldCache?: FieldCache;
   expedition?: Expedition;
+  /** Location set as the player's home base for fast travel. */
+  homeBaseId?: string;
+  /** Locations claimed as secondary outposts/bases. */
+  outposts?: string[];
 }
 
 export interface WorldChunkState {

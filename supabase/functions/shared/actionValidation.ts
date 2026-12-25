@@ -72,6 +72,15 @@ const ACTION_SCHEMAS: Record<string, ActionSchema> = {
   command: { required: { text: 'string' }, optional: {} },
   wait: { required: {}, optional: {} },
   repeat: { required: { quantity: 'number' }, optional: {} },
+  setHomeBase: { required: { locationId: 'string' }, optional: {} },
+  travelToHomeBase: { required: {}, optional: {} },
+  claimOutpost: { required: { locationId: 'string' }, optional: {} },
+  manageOutpost: { required: { locationId: 'string' }, optional: {} },
+  useVehicle: { required: { targetId: 'string' }, optional: {} },
+  repairVehicle: { required: { targetId: 'string' }, optional: {} },
+  appropriateVehicle: { required: { targetId: 'string' }, optional: {} },
+  investigatePlace: { required: { targetId: 'string' }, optional: {} },
+  recyclePlace: { required: { targetId: 'string' }, optional: {} },
 };
 
 /** Validates and sanitizes an untrusted multiplayer action before it reaches the shared engine. */

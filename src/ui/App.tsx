@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, Backpack, Bell, BookOpen, ChevronRight, CircleDollarSign,
-  Clock3, Coins, Cpu, Crosshair, Download, Eye, FileText, Heart, Hexagon, Map as MapIcon,
-  MapPin, MessageSquare, PawPrint, Plus, Radio, ScanLine, Settings, Shield, ShoppingCart,
+  Clock3, Coins, Cpu, Crosshair, Download, Eye, FileText, Heart, Hexagon, Home, Map as MapIcon, MapPin, MessageSquare, PawPrint, Plus, Radio, Recycle, Rocket, ScanLine, Settings, Shield, ShoppingCart,
   Skull, Sparkles, Terminal, Upload, UserRound, Users, Wallet, Wrench, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
@@ -906,9 +905,30 @@ function PackageIcon({ category }: { category: Item['category'] }) {
   return <Icon size={19} strokeWidth={1.7} />;
 }
 
-function LocalPlaceMarker({ place }: { place: LocalPlace }) {
+function LocalPlaceMarker({ place, onAction }: { place: LocalPlace; onAction: (actionId: string, targetId: string) => void }) {
   return <div className={`local-place kind-${place.kind}`} style={{ left: `${place.x}%`, top: `${place.y}%` }} title={`${place.name} · ${place.status} · ${place.description}`}>
     <span className="place-point" /><span className="place-label">{place.name}</span>
+    {place.actions.length > 0 && <button className="place-action-btn" onClick={() => onAction(place.actions[0].id, place.sourceId ?? place.id)} title={place.actions[0].label}><span style={{ fontSize: '10px' }}>{place.actions[0].label.charAt(0)}</span></button>}
+  </div>;
+}
+
+function BaseMenu({ state, act, onClose }: { state: GameState; act: (action: GameAction) => void; onClose: () => void }) {
+  const isHome = Boolean(state.homeBaseId);
+  const home = state.homeBaseId ? state.locations.find((entry) => entry.id === state.homeBaseId) : undefined;
+  const outposts = (state.outposts ?? []).map((id) => state.locations.find((entry) => entry.id === id)).filter(Boolean);
+  return <div className="content-panel base-menu">
+    <div className="section-intro"><div><div className="eyebrow">BASE // PUESTOS AVANZADOS</div><h2>Sistema de Base y Puestos</h2><p>Establece tu base principal para viajar rápido y reclama puestos secundarios en otros sectores.</p></div><button type="button" className="close-button" onClick={onClose}>CERRAR</button></div>
+    <div className="base-section">
+      <div className="base-card">
+        <div className="base-header">{isHome ? <><span style={{ color: 'var(--teal)' }}>●</span> BASE PRINCIPAL</> : <><span style={{ color: 'var(--muted)' }}>○</span> SIN BASE PRINCIPAL</>}</div>
+        {home ? <div><b>{home.name}</b><span>{home.region} · riesgo {home.danger}/10</span><p>{home.description}</p></div> : <p>No hay una base principal establecida. Ve al mapa local y selecciona «Establecer como base» en tu ubicación actual.</p>}
+        {isHome && <div className="base-actions"><button type="button" onClick={() => { act({ type: 'travelToHomeBase' }); onClose(); }}><MapPin size={14} /> Viajar rápido a la base</button></div>}
+      </div>
+      <div className="base-card">
+        <div className="base-header">PUESTOS AVANZADOS ({outposts.length})</div>
+        {outposts.length === 0 ? <p>No hay puestos avanzados reclamados. En el mapa local, selecciona «Reclamar como puesto» en una ubicación.</p> : <div className="outpost-list">{outposts.map((post) => <div key={post!.id} className="outpost-row"><div><b>{post!.name}</b><span>{post!.region} · riesgo {post!.danger}/10</span></div><div className="outpost-actions"><button type="button" onClick={() => { act({ type: 'manageOutpost', locationId: post!.id }); onClose(); }}>Gestionar</button><button type="button" onClick={() => { act({ type: 'travel', locationId: post!.id }); onClose(); }}>Viajar</button></div></div>)}</div>}
+      </div>
+    </div>
   </div>;
 }
 
@@ -916,23 +936,40 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
   const locations = state.locations;
   const current = locations.find((entry) => entry.id === state.currentLocationId);
   const [scope, setScope] = useState<'local' | 'regional'>('local');
+  const [baseOpen, setBaseOpen] = useState(false);
   const localPlaces = getLocalPlaces(state);
   const localCorpses = corpsesInSector(state, state.currentLocationId);
   const positions = locations.map((entry, index) => ({ entry, x: 9 + ((index * 29 + 12) % 78), y: 18 + ((index * 47 + 19) % 65) }));
   const coords = new Map(positions.map(({ entry, x, y }) => [entry.id, { x, y }]));
   const links = locations.flatMap((entry) => entry.connections.filter((target) => entry.id < target).map((target) => [entry.id, target] as const));
   const canReach = (locationId: string) => Boolean(current && !state.expedition && locationId !== current.id && (current.connections.length === 0 || current.connections.includes(locationId)));
+  const handlePlaceAction = (actionId: string, targetId: string) => {
+    if (actionId === 'setHomeBase') act({ type: 'setHomeBase', locationId: targetId });
+    else if (actionId === 'claimOutpost') act({ type: 'claimOutpost', locationId: targetId });
+    else if (actionId === 'travel') act({ type: 'travel', locationId: targetId });
+    else if (actionId === 'use') act({ type: 'useVehicle', targetId });
+    else if (actionId === 'repair') act({ type: 'repairVehicle', targetId });
+    else if (actionId === 'appropriate') act({ type: 'appropriateVehicle', targetId });
+    else if (actionId === 'investigate') act({ type: 'investigatePlace', targetId });
+    else if (actionId === 'recycle') act({ type: 'recyclePlace', targetId });
+    else if (actionId === 'collect') act({ type: 'collectCorpses' });
+    else if (actionId === 'forage') act({ type: 'forage' });
+    else if (actionId === 'hunt') act({ type: 'searchFauna' });
+    else if (actionId === 'scan') act({ type: 'scan' });
+  };
   return <div className="content-panel">
-    <div className="section-intro"><div><div className="eyebrow">{scope === 'local' ? 'PLANO LOCAL // CIUDAD ACTUAL' : 'SECTOR / RED DE RUTAS'}</div><h2>{scope === 'local' ? current?.name ?? 'Ciudad sin cartografiar' : current?.region ?? 'Territorio sin cartografiar'}</h2><p>{scope === 'local' ? `${current?.region} · ${localPlaces.length} lugares registrados dentro de la zona; los nichos y restos reflejan la fauna y los cuerpos presentes ahora.` : 'Una ruta solo queda disponible si existe una conexión registrada.'}</p></div><div className="map-controls"><div className="map-scope-switch" role="group" aria-label="Alcance del mapa"><button type="button" className={scope === 'local' ? 'active' : ''} aria-pressed={scope === 'local'} onClick={() => setScope('local')}>Ciudad</button><button type="button" className={scope === 'regional' ? 'active' : ''} aria-pressed={scope === 'regional'} onClick={() => setScope('regional')}>Rutas</button></div><Badge tone="teal">{locations.filter((entry) => entry.discovered).length} / {locations.length} sectores</Badge><ActionButton icon={Plus} tone="primary" onClick={() => act({ type: 'scout' })}>Explorar frontera</ActionButton></div></div>
+    {baseOpen && <BaseMenu state={state} act={act} onClose={() => setBaseOpen(false)} />}
+    {!baseOpen && <div className="content-panel-inner">
+    <div className="section-intro"><div><div className="eyebrow">{scope === 'local' ? 'PLANO LOCAL // CIUDAD ACTUAL' : 'SECTOR / RED DE RUTAS'}</div><h2>{scope === 'local' ? current?.name ?? 'Ciudad sin cartografiar' : current?.region ?? 'Territorio sin cartografiar'}</h2><p>{scope === 'local' ? `${current?.region} · ${localPlaces.length} lugares registrados dentro de la zona; los nichos y restos reflejan la fauna y los cuerpos presentes ahora.` : 'Una ruta solo queda disponible si existe una conexión registrada.'}</p></div><div className="map-controls"><div className="map-scope-switch" role="group" aria-label="Alcance del mapa"><button type="button" className={scope === 'local' ? 'active' : ''} aria-pressed={scope === 'local'} onClick={() => setScope('local')}>Ciudad</button><button type="button" className={scope === 'regional' ? 'active' : ''} aria-pressed={scope === 'regional'} onClick={() => setScope('regional')}>Rutas</button></div><Badge tone="teal">{locations.filter((entry) => entry.discovered).length} / {locations.length} sectores</Badge><ActionButton icon={Plus} tone="primary" onClick={() => act({ type: 'scout' })}>Explorar frontera</ActionButton><ActionButton icon={state.homeBaseId ? Home : UserRound} tone="primary" disabled={Boolean(state.expedition)} onClick={() => setBaseOpen(true)}>Base</ActionButton></div></div>
     {scope === 'local' ? <>
       <div className="sector-map local-map">
         <div className="map-grid" />
         <div className="map-scanline" />
         <svg className="map-connections" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">{localPlaces.map((place) => <line key={`local-link-${place.id}`} x1={50} y1={50} x2={place.x} y2={place.y} />)}</svg>
-        {localPlaces.map((place) => <LocalPlaceMarker key={place.id} place={place} />)}
+        {localPlaces.map((place) => <LocalPlaceMarker key={place.id} place={place} onAction={handlePlaceAction} />)}
         <div className="map-axis axis-x">LOCAL // {current?.name ?? state.seed.slice(0, 4)}</div><div className="map-axis axis-y">{current?.region ?? ''} · {String(state.day).padStart(2, '0')}</div>
       </div>
-      <div className="location-list scroll-region" role="region" aria-label="Lugares de la ciudad actual" tabIndex={0}>{localPlaces.map((place) => <div className={`location-row ${place.kind === 'nucleo' ? 'current' : ''}`} key={place.id}><div className="location-symbol">{place.kind === 'restos' ? <Skull size={15} /> : place.kind === 'nicho' ? <PawPrint size={15} /> : <MapPin size={15} />}</div><div className="location-data"><b>{place.name}</b><span>{place.description}{place.services.length ? ` · ${place.services.join(', ')}` : ''}</span></div><div className="location-status">{place.status}</div></div>)}</div>
+      <div className="location-list scroll-region" role="region" aria-label="Lugares de la ciudad actual" tabIndex={0}>{localPlaces.map((place) => <div className={`location-row ${place.kind === 'nucleo' ? 'current' : ''}`} key={place.id}><div className="location-symbol">{place.kind === 'restos' ? <Skull size={15} /> : place.kind === 'nicho' ? <PawPrint size={15} /> : place.kind === 'nave' ? <Rocket size={15} /> : place.kind === 'taller' ? <Wrench size={15} /> : place.kind === 'laboratorio' ? <Cpu size={15} /> : place.kind === 'reciclaje' ? <Recycle size={15} /> : place.kind === 'vivienda' ? <Home size={15} /> : place.kind === 'puesto' ? <MapPin size={15} /> : <MapPin size={15} />}</div><div className="location-data"><b>{place.name}</b><span>{place.description}{place.services.length ? ` · ${place.services.join(', ')}` : ''}</span></div><div className="location-status">{place.status}</div><div className="place-actions">{place.actions.map((action) => <button key={action.id} type="button" className="place-list-action" onClick={() => handlePlaceAction(action.id, place.sourceId ?? place.id)} disabled={action.disabled}>{action.label}</button>)}</div></div>)}</div>
       {localCorpses.length > 0 && <div className="local-corpses"><span><Skull size={14} /> {localCorpses.length} cuerpo(s) de bestia sin recoger en {current?.name}</span><ActionButton icon={Backpack} tone="primary" disabled={Boolean(state.expedition)} onClick={() => act({ type: 'collectCorpses' })}>Recoger cuerpos</ActionButton></div>}
     </> : <>
       <div className="sector-map">
@@ -952,6 +989,7 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
       <div className="location-list scroll-region" role="region" aria-label="Sectores registrados" tabIndex={0}>{locations.map((entry) => <div className={`location-row ${entry.id === current?.id ? 'current' : ''}`} key={entry.id}><div className="location-symbol"><MapPin size={15} /></div><div className="location-data"><b>{entry.discovered ? entry.name : 'Sector no inspeccionado'}</b><span>{entry.region} · {entry.environment}{entry.discovered && entry.biomeName ? ` · ${entry.biomeName}` : ''} · riesgo {entry.danger}/10</span></div><div className="location-status">{entry.id === current?.id ? <Badge tone="teal">POSICIÓN</Badge> : canReach(entry.id) ? <ActionButton icon={ChevronRight} onClick={() => act({ type: 'travel', locationId: entry.id })}>Cruzar</ActionButton> : <span>{state.expedition ? 'EXTRAE PRIMERO' : 'FUERA DE RUTA'}</span>}</div></div>)}</div>
     </>}
     {Boolean(current?.buildings?.length) && <section className="structure-section"><div className="subhead"><div><div className="eyebrow">PLANO DEL SECTOR</div><h3>Instalaciones registradas</h3></div><Badge>{current?.buildings.length} estructuras</Badge></div><div className="structure-list">{current?.buildings.map((building) => <article className="structure-card" key={building.id}><div><b>{building.name}</b><span>{building.type} · {building.era.replace('precolapso', 'precolapso').replace('reconstruccion', 'reconstrucción')}</span><p>{building.description}</p><small>{building.services.join(' · ')}{building.factionControl ? ` · control: ${building.factionControl}` : ''}</small></div><strong>{building.condition}%</strong></article>)}</div></section>}
+    </div>}
   </div>;
 }
 
