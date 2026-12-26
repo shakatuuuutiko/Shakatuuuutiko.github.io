@@ -272,11 +272,13 @@ export function getLocalPlaces(state: GameState): LocalPlace[] {
   return spots.map((spot, index) => {
     if (spot.kind === 'nucleo') return { ...spot, x: 50, y: 50 };
     const angle = baseAngle + ((index - 1) / ringCount) * Math.PI * 2;
-    const radius = 24 + rng() * 15;
+    const outerRing = index % 2 === 0;
+    const radiusX = (outerRing ? 32 : 22) + rng() * 3;
+    const radiusY = (outerRing ? 26 : 17) + rng() * 3;
     return {
       ...spot,
-      x: Number(clamp(50 + Math.cos(angle) * radius, 11, 89).toFixed(1)),
-      y: Number(clamp(50 + Math.sin(angle) * radius, 13, 87).toFixed(1)),
+      x: Number(clamp(50 + Math.cos(angle) * radiusX, 12, 88).toFixed(1)),
+      y: Number(clamp(50 + Math.sin(angle) * radiusY, 16, 80).toFixed(1)),
     };
   });
 }

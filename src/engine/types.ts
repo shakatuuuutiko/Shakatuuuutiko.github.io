@@ -17,7 +17,7 @@ export const MAX_BEAST_POWERS = 3;
 export const MIN_LIVE_CREATURES_PER_ZONE = 2;
 export const MAX_LIVE_CREATURES_PER_ZONE = 4;
 export const MAX_FIELD_CORPSES = 40;
-export const GAME_SCHEMA_VERSION = 13;
+export const GAME_SCHEMA_VERSION = 14;
 
 export interface FieldCache {
   /** Neutralized beast corpses left in the sector, tagged with `sector:<locationId>`. */
@@ -318,11 +318,15 @@ export interface ResearchProject {
   title: string;
   description: string;
   targetId?: string;
-  progress: number;
-  requiredProgress: number;
+  /** Elapsed world hours since the project started. */
+  elapsedHours: number;
+  /** World hours required to complete the project automatically. */
+  requiredHours: number;
   status: 'active' | 'completed';
   createdAtTick: number;
   completedAtTick?: number;
+  /** Covert extraction left a trace; completing the theft costs faction standing. */
+  compromised?: boolean;
 }
 
 export interface WorldEvent {

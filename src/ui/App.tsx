@@ -23,7 +23,7 @@ import { corpsesInSector } from '../engine/fieldObjects';
 import { getLocalPlaces, type LocalPlace } from '../engine/localMap';
 import { CRAFTING_RECIPES, getCraftingAvailability, getCraftingMaterialCount, isRecipeUnlocked, type CraftingRecipe } from '../engine/crafting';
 import { filterAndSortInventory, INVENTORY_CATEGORIES, RESOURCE_SUBCATEGORIES, resourceSubcategoryOf, type InventoryCategory, type InventorySort, type ResourceSubcategory } from './inventoryFilters';
-import { RESEARCH_BLUEPRINTS, RESEARCH_METHODS, getBlueprintRecipeIds, getResearchBlueprintById, getResearchBlueprintForDomain, getResearchDomainForFaction, getResearchDomainForItem, isBlueprintCompleted } from '../engine/research';
+import { RESEARCH_DOMAINS, RESEARCH_METHODS, getBlueprintRecipeIds, getResearchOpportunities, getResearchPreview, isBlueprintCompleted } from '../engine/research';
 import { advanceLocalWorldClock, clearLocalWorldClock, resetLocalWorldClock } from '../persistence/localWorldClock';
 import { multiplayerConfigured } from '../multiplayer/config';
 import type { Session } from '@supabase/supabase-js';
@@ -619,7 +619,7 @@ function PlayerRail({ state, selectedPanel, onPanel }: { state: GameState; selec
     <section className="player-card panel-card">
       <div className="section-overline">OPERADOR <span className="status-live">EN LÍNEA</span></div>
       <div className="player-heading"><div className="avatar-frame"><UserRound size={24} /><span className="avatar-notch" /></div><div><h2>{player.name}</h2><p>{worldProfessionLabel(theme, player.profession)} <span>· NIV {player.level}</span></p></div></div>
-      <div className="location-pill"><MapPin size={13} /><span>{location?.name ?? 'Sector no registrado'}</span></div>
+      <div className="location-pill" title={location?.name}><MapPin size={13} /><span>{location?.name ?? 'Sector no registrado'}</span></div>
       {location?.biomeName && <div className="location-biome">BIOMA · {location.biomeName}</div>}
       <StatBar label="INTEGRIDAD" value={player.health} max={player.maxHealth} tone="health" />
       <StatBar label="RESISTENCIA" value={player.stamina} max={player.maxStamina} tone="stamina" />
@@ -784,12 +784,12 @@ function CraftingPanel({ state, act }: { state: GameState; act: (action: GameAct
         {recipes.map((recipe) => {
           const unlocked = isRecipeUnlocked(recipe, state.unlockedRecipeIds);
           const availability = getCraftingAvailability(recipe, state.player.inventory);
-          const blueprint = recipe.researchId ? getResearchBlueprintById(recipe.researchId) : undefined;
+          const blueprint = recipe.researchId ? getBlueprintRecipeIds(`research-${recipe.id}`).length > 0 : false;
           const buildingType = recipe.output.kind === 'building' ? recipe.output.type : undefined;
           const buildingExists = Boolean(buildingType && location?.buildings.some((building) => building.type === buildingType));
           const cannotBuildHere = recipe.output.kind === 'building' && (Boolean(state.expedition) || !location || buildingExists);
           const blockedReason = !unlocked
-            ? `Investiga «${blueprint?.title ?? 'el plano asociado'}» para desbloquearlo.`
+            ? blueprint ? `Investiga y completa el proyecto para desbloquear «${recipe.name}».` : 'Este plano no está disponible en el catálogo de investigación.'
             : buildingExists
               ? 'Este sector ya tiene una estructura de ese tipo.'
               : state.expedition && recipe.output.kind === 'building'
@@ -823,59 +823,58 @@ function ResearchPanel({ state, act }: { state: GameState; act: (action: GameAct
   const activeProjects = state.researchProjects.filter((project) => project.status === 'active');
   const completedProjects = state.researchProjects.filter((project) => project.status === 'completed').slice(-5).reverse();
   const activeBlueprintIds = new Set(activeProjects.map((project) => project.blueprintId));
-  const isAvailable = (blueprintId: string) => !activeBlueprintIds.has(blueprintId) && !isBlueprintCompleted(blueprintId, state.unlockedRecipeIds);
-  const reverseTargets = state.player.inventory.filter((item) => {
-    const domain = getResearchDomainForItem(item.category);
-    const blueprint = domain ? getResearchBlueprintForDomain(domain) : undefined;
-    return Boolean(blueprint && isAvailable(blueprint.id));
-  });
-  const factionTargets = state.factions.filter((faction) => {
-    const blueprint = getResearchBlueprintForDomain(getResearchDomainForFaction(faction.kind));
-    return Boolean(blueprint && isAvailable(blueprint.id));
-  });
+  const opportunities = getResearchOpportunities(state, 'procedural');
+  const reverseTargets = state.player.inventory
+    .map((item) => ({ item, preview: getResearchPreview(state, 'reverse_engineering', item.id) }))
+    .filter((entry) => Boolean(entry.preview));
+  const factionTargets = state.factions
+    .map((faction) => ({ faction, preview: getResearchPreview(state, 'information_theft', faction.id) }))
+    .filter((entry) => Boolean(entry.preview));
+  const completedCount = state.researchProjects.filter((project) => project.status === 'completed').length;
+  const remainingRecipes = CRAFTING_RECIPES.filter((recipe) => recipe.researchId !== undefined && !state.unlockedRecipeIds.includes(recipe.id)).length;
   return <div className="content-panel">
-    <div className="section-intro"><div><h2>Investigación aplicada</h2><p>Avanza un proyecto por operación. El análisis procedural trabaja desde el entorno; la ingeniería inversa consume una unidad de un objeto propio y exige un banco de estudio exterior; una filtración fallida puede deteriorar relaciones.</p></div><Badge tone="amber">{activeProjects.length} activos · {state.unlockedRecipeIds.length} planos</Badge></div>
-    {activeProjects.length > 0 && <section className="research-project-list" aria-label="Proyectos activos">
-      {activeProjects.map((project) => {
-        const progress = Math.min(project.progress, project.requiredProgress);
+    <div className="section-intro"><div><h2>Investigación aplicada</h2><p>Inicia un proyecto y deja que avance solo con las horas del mundo, incluso sin conexión. Cada plano se genera según la semilla, el entorno, la fuente y la facción; al concluir desbloquea su receta de fabricación.</p></div><Badge tone="amber">{activeProjects.length} activos · {remainingRecipes} planos pendientes</Badge></div>
+    <section className="research-method-section">
+      <div className="research-method-heading"><h3>Proyectos activos</h3><p>El reloj del mundo suma una hora de estudio por cada hora de juego. Los proyectos de ingeniería inversa y robo de información se pausan durante las expediciones.</p></div>
+      {activeProjects.length > 0 ? <div className="research-project-list">{activeProjects.map((project) => {
+        const elapsed = Math.min(project.elapsedHours, project.requiredHours);
+        const remaining = Math.max(0, project.requiredHours - elapsed);
         const method = RESEARCH_METHODS.find((entry) => entry.id === project.method)?.name ?? 'Investigación';
+        const recipeNames = getBlueprintRecipeIds(project.blueprintId).map((recipeId) => CRAFTING_RECIPES.find((recipe) => recipe.id === recipeId)?.name).filter(Boolean);
         return <article className="research-project-row" key={project.id}>
-          <div className="research-project-copy"><div className="item-title"><h3>{project.title}</h3><Badge tone="amber">{method}</Badge></div><p>{project.description}</p><div className="research-progress"><div><span>PROGRESO</span><b>{progress}/{project.requiredProgress}</b></div><div className="research-progress-track" role="progressbar" aria-label={`Progreso de ${project.title}`} aria-valuemin={0} aria-valuemax={project.requiredProgress} aria-valuenow={progress}><span style={{ transform: `scaleX(${percent(progress, project.requiredProgress) / 100})` }} /></div></div></div>
-          <ActionButton icon={ChevronRight} tone="primary" disabled={Boolean(state.expedition) && (project.method === 'information_theft' || project.method === 'reverse_engineering')} title={state.expedition && project.method === 'information_theft' ? 'La extracción de archivos requiere una red exterior.' : state.expedition && project.method === 'reverse_engineering' ? 'La ingeniería inversa requiere un banco de estudio exterior.' : undefined} onClick={() => act({ type: 'research', method: project.method, projectId: project.id })}>Avanzar</ActionButton>
+          <div className="research-project-copy">
+            <div className="item-title"><h3>{project.title}</h3><Badge tone="amber">{method}</Badge>{project.compromised && <Badge tone="pink">EXPUESTO</Badge>}</div>
+            <p>{project.description}</p>
+            <div className="research-project-status"><span>HORAS DE MUNDO</span><b>{elapsed}/{project.requiredHours} h</b><span>· faltan {remaining} h</span>{project.compromised && <span>· extracción expuesta</span>}</div>
+            <div className="research-progress"><div className="research-progress-track" role="progressbar" aria-label={`Progreso de ${project.title}`} aria-valuemin={0} aria-valuemax={project.requiredHours} aria-valuenow={elapsed}><span style={{ transform: `scaleX(${percent(elapsed, project.requiredHours) / 100})` }} /></div></div>
+            {recipeNames.length > 0 && <small className="research-project-reward">Desbloquea: {recipeNames.join(', ')}</small>}
+          </div>
+          <Badge tone="teal">EN CURSO</Badge>
         </article>;
-      })}
-    </section>}
+      })}</div> : <p className="quiet-empty">No hay proyectos activos. Elige una disciplina o una fuente compatible para iniciar uno.</p>}
+    </section>
     <section className="research-method-section">
       <div className="research-method-heading"><h3>{RESEARCH_METHODS[0]?.name}</h3><p>{RESEARCH_METHODS[0]?.description}</p></div>
-      <div className="research-source-list scroll-region">
-        {RESEARCH_BLUEPRINTS.map((blueprint) => {
-          const completed = isBlueprintCompleted(blueprint.id, state.unlockedRecipeIds);
-          const active = activeBlueprintIds.has(blueprint.id);
-          return <div className="research-source-row" key={blueprint.id}><div><b>{blueprint.title}</b><span>{blueprint.description}</span></div><ActionButton icon={ScanLine} disabled={completed || active} title={completed ? 'Ya conoces este campo.' : active ? 'Continúa el proyecto activo en la parte superior.' : undefined} onClick={() => act({ type: 'research', method: 'procedural', domain: blueprint.domain })}>{completed ? 'Completado' : active ? 'En curso' : 'Analizar'}</ActionButton></div>;
-        })}
-      </div>
+      {opportunities.length > 0 ? <div className="research-source-list scroll-region">{opportunities.map((blueprint) => {
+        const active = activeBlueprintIds.has(blueprint.id);
+        const completed = isBlueprintCompleted(blueprint.id, state.unlockedRecipeIds);
+        const domainName = RESEARCH_DOMAINS.find((entry) => entry.id === blueprint.domain)?.name ?? blueprint.domain;
+        return <div className="research-source-row" key={blueprint.id}><div><b>{blueprint.title}</b><span>{domainName} · dificultad {blueprint.difficulty} · {blueprint.requiredHours} h estimadas · {blueprint.description}</span></div><ActionButton icon={ScanLine} disabled={completed || active} title={completed ? 'Ya conoces este plano.' : active ? 'El proyecto ya está en curso.' : 'Iniciar proyecto de tiempo'} onClick={() => act({ type: 'research', method: 'procedural', domain: blueprint.domain, blueprintId: blueprint.id })}>{completed ? 'Completado' : active ? 'En curso' : 'Analizar'}</ActionButton></div>;
+      })}</div> : <p className="quiet-empty">Todos los planos procedurales están desbloqueados o en curso. Las fuentes de abajo aún pueden generar planos específicos.</p>}
     </section>
     <section className="research-method-section">
       <div className="research-method-heading"><h3>{RESEARCH_METHODS[1]?.name}</h3><p>{RESEARCH_METHODS[1]?.description}</p></div>
-      {reverseTargets.length > 0 ? <div className="research-source-list scroll-region">{reverseTargets.map((item) => {
-        const domain = getResearchDomainForItem(item.category);
-        const blueprint = domain ? getResearchBlueprintForDomain(domain) : undefined;
-        return <div className="research-source-row" key={item.id}><div><b>{item.name}</b><span>{item.category} · {item.rarity.replace('_', ' ')} · {blueprint?.title ?? 'Plano compatible'}</span></div><ActionButton icon={Eye} disabled={Boolean(state.expedition)} title={state.expedition ? 'La ingeniería inversa requiere un banco de estudio exterior.' : undefined} onClick={() => act({ type: 'research', method: 'reverse_engineering', targetId: item.id })}>Estudiar</ActionButton></div>;
-      })}</div> : <p className="quiet-empty">No tienes objetos compatibles para estudiar o ya completaste sus planos.</p>}
+      {reverseTargets.length > 0 ? <div className="research-source-list scroll-region">{reverseTargets.map(({ item, preview }) => preview ? <div className="research-source-row" key={item.id}><div><b>{preview.title}</b><span>{item.name} · {item.category} · {item.rarity.replace('_', ' ')} · dificultad {preview.difficulty} · {preview.requiredHours} h estimadas</span></div><ActionButton icon={Eye} disabled={Boolean(state.expedition)} title={state.expedition ? 'La ingeniería inversa requiere un banco de estudio exterior.' : 'Consume una unidad y estudia su plano'} onClick={() => act({ type: 'research', method: 'reverse_engineering', targetId: item.id, blueprintId: preview.id })}>Estudiar</ActionButton></div> : null)}</div> : <p className="quiet-empty">No tienes objetos compatibles para estudiar o ya completaste sus planos.</p>}
     </section>
     <section className="research-method-section">
       <div className="research-method-heading"><h3>{RESEARCH_METHODS[2]?.name}</h3><p>{RESEARCH_METHODS[2]?.description}</p></div>
-      {factionTargets.length > 0 ? <div className="research-source-list scroll-region">{factionTargets.map((faction) => {
-        const blueprint = getResearchBlueprintForDomain(getResearchDomainForFaction(faction.kind));
-        const active = Boolean(blueprint && activeBlueprintIds.has(blueprint.id));
-        return <div className="research-source-row" key={faction.id}><div><b>{faction.name}</b><span>{faction.kind} · {blueprint?.title ?? 'Archivo técnico'}</span></div><ActionButton icon={Eye} disabled={active || Boolean(state.expedition)} title={state.expedition ? 'La extracción de archivos requiere una red exterior.' : active ? 'Continúa el proyecto activo en la parte superior.' : undefined} onClick={() => act({ type: 'research', method: 'information_theft', targetId: faction.id })}>{active ? 'En curso' : 'Extraer'}</ActionButton></div>;
-      })}</div> : <p className="quiet-empty">No quedan archivos de facción relevantes por investigar.</p>}
+      {factionTargets.length > 0 ? <div className="research-source-list scroll-region">{factionTargets.map(({ faction, preview }) => preview ? <div className="research-source-row" key={faction.id}><div><b>{preview.title}</b><span>{faction.name} · {faction.kind} · dificultad {preview.difficulty} · {preview.requiredHours} h estimadas · la preparación fallida puede exponer la extracción</span></div><ActionButton icon={Eye} disabled={Boolean(state.expedition)} title={state.expedition ? 'La extracción de archivos requiere una red exterior.' : 'Iniciar filtración encubierta'} onClick={() => act({ type: 'research', method: 'information_theft', targetId: faction.id, blueprintId: preview.id })}>Extraer</ActionButton></div> : null)}</div> : <p className="quiet-empty">No quedan archivos de facción relevantes por investigar.</p>}
     </section>
     {completedProjects.length > 0 && <section className="research-method-section completed-research">
-      <div className="research-method-heading"><h3>Investigaciones concluidas</h3><p>Los planos desbloqueados se fabrican desde el panel de Fabricación.</p></div>
+      <div className="research-method-heading"><h3>Investigaciones concluidas</h3><p>{completedCount} proyectos completados. Los planos desbloqueados se fabrican desde el panel de Fabricación.</p></div>
       <div className="research-source-list scroll-region">{completedProjects.map((project) => {
         const recipeNames = getBlueprintRecipeIds(project.blueprintId).map((recipeId) => CRAFTING_RECIPES.find((recipe) => recipe.id === recipeId)?.name).filter(Boolean);
-        return <div className="research-source-row" key={project.id}><div><b>{project.title}</b><span>{recipeNames.join(' · ')}</span></div><Badge tone="teal">COMPLETADO</Badge></div>;
+        return <div className="research-source-row" key={project.id}><div><b>{project.title}</b><span>{recipeNames.join(' · ')} · {project.requiredHours} h de mundo</span></div><Badge tone="teal">COMPLETADO</Badge></div>;
       })}</div>
     </section>}
   </div>;
@@ -905,12 +904,30 @@ function PackageIcon({ category }: { category: Item['category'] }) {
   return <Icon size={19} strokeWidth={1.7} />;
 }
 
+function localActionIcon(action: LocalPlace['actions'][number]): LucideIcon {
+  if (action.id === 'setHomeBase') return Home;
+  switch (action.actionType) {
+    case 'use': return Zap;
+    case 'repair': return Wrench;
+    case 'appropriate': return Home;
+    case 'investigate': return Eye;
+    case 'recycle': return Recycle;
+    case 'travel': return ChevronRight;
+    case 'collect': return Backpack;
+    case 'forage': return Hexagon;
+    case 'scan': return ScanLine;
+    case 'hunt': return Crosshair;
+    default: return MapPin;
+  }
+}
+
 function LocalPlaceMarker({ place, onAction }: { place: LocalPlace; onAction: (actionId: string, targetId: string) => void }) {
   const primaryAction = place.actions[0];
+  const PrimaryIcon = primaryAction ? localActionIcon(primaryAction) : null;
   return <div className={`local-place kind-${place.kind}`} style={{ left: `${place.x}%`, top: `${place.y}%` }} title={`${place.name} · ${place.status} · ${place.description}`}>
     <span className="place-point" /><span className="place-label">{place.name}</span>
-    {primaryAction && <button className="place-action-btn" onClick={() => onAction(primaryAction.id, place.sourceId ?? place.id)} title={primaryAction.label}><span style={{ fontSize: '10px' }}>{primaryAction.label.charAt(0).toUpperCase()}</span></button>}
-    {place.actions.length > 1 && <span className="place-action-count">+{place.actions.length - 1}</span>}
+    {primaryAction && PrimaryIcon && <button type="button" className="place-action-btn" aria-label={`${primaryAction.label} · ${place.name}`} onClick={() => onAction(primaryAction.id, place.sourceId ?? place.id)} title={primaryAction.label}><PrimaryIcon size={12} strokeWidth={2} /></button>}
+    {place.actions.length > 1 && <span className="place-action-count" title={place.actions.slice(1).map((action) => action.label).join(' · ')}>+{place.actions.length - 1}</span>}
   </div>;
 }
 

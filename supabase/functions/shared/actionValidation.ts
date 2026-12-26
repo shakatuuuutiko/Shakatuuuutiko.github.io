@@ -1,6 +1,6 @@
 import type { ActionBase, GameAction } from '../../../src/engine/actions.ts';
 import { CRAFTING_RECIPES } from '../../../src/engine/crafting.ts';
-import { RESEARCH_BLUEPRINTS, RESEARCH_METHODS } from '../../../src/engine/research.ts';
+import { RESEARCH_DOMAINS, RESEARCH_METHODS, getResearchRecipeIdFromBlueprint } from '../../../src/engine/research.ts';
 
 type JsonRecord = Record<string, unknown>;
 type FieldType = 'string' | 'number';
@@ -51,7 +51,7 @@ const ACTION_SCHEMAS: Record<string, ActionSchema> = {
   sell: { required: { itemId: 'string' }, optional: { quantity: 'number' } },
   sellBatch: { required: {}, optional: { scope: 'string', maxUnits: 'number' } },
   craft: { required: { recipeId: 'string' }, optional: {} },
-  research: { required: { method: 'string' }, optional: { domain: 'string', targetId: 'string', projectId: 'string' } },
+  research: { required: { method: 'string' }, optional: { domain: 'string', targetId: 'string', projectId: 'string', blueprintId: 'string' } },
   repair: { required: { itemId: 'string' }, optional: {} },
   repairBatch: { required: {}, optional: {} },
   modify: { required: { itemId: 'string' }, optional: {} },
@@ -124,8 +124,14 @@ export function parseAction(value: unknown, depth = 0): GameAction {
   }
   if (value.type === 'research') {
     if (!RESEARCH_METHODS.some((method) => method.id === clean.method)) throw new ActionRequestError('El método de investigación no es válido.', 400);
-    if (clean.domain !== undefined && !RESEARCH_BLUEPRINTS.some((blueprint) => blueprint.domain === clean.domain)) {
+    if (clean.domain !== undefined && !RESEARCH_DOMAINS.some((domain) => domain.id === clean.domain)) {
       throw new ActionRequestError('La disciplina de investigación no es válida.', 400);
+    }
+    if (clean.blueprintId !== undefined) {
+      const recipeId = getResearchRecipeIdFromBlueprint(String(clean.blueprintId));
+      if (!recipeId || !CRAFTING_RECIPES.some((recipe) => recipe.id === recipeId && recipe.researchId !== undefined)) {
+        throw new ActionRequestError('El plano de investigación no es válido.', 400);
+      }
     }
     const hasTarget = typeof clean.targetId === 'string' && clean.targetId.trim().length > 0;
     const hasProject = typeof clean.projectId === 'string' && clean.projectId.trim().length > 0;

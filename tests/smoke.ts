@@ -23,7 +23,7 @@ import { migrateGameState } from '../src/persistence/save';
 import { parsePanelNavigation } from '../src/ui/commands';
 import { restoreLegacyPresentation } from '../src/ui/preferences';
 import { CRAFTING_RECIPES, getCraftingMaterialCount, getRecipeById } from '../src/engine/crafting';
-import { getBlueprintRecipeIds, getResearchDomainForFaction, RESEARCH_BLUEPRINTS } from '../src/engine/research';
+import { RESEARCH_DOMAINS, RESEARCH_METHODS, getBlueprintIdForRecipe, getBlueprintRecipeIds, getLegacyResearchRecipeIds, getResearchDomainForFaction, getResearchDomainForRecipe, getResearchOpportunities, getResearchPreview, getResearchRecipeIdFromBlueprint, getResearchRecipeIds, isBlueprintCompleted } from '../src/engine/research';
 import { filterAndSortInventory, resourceSubcategoryOf } from '../src/ui/inventoryFilters';
 import { GAME_SCHEMA_VERSION } from '../src/engine/types';
 import { DEFAULT_WORLD_THEME_ID, WORLD_THEMES, getWorldTheme, isWorldThemeId, worldProfessionLabel } from '../src/engine/multiverse';
@@ -58,6 +58,22 @@ function maximizeResearchChecks(game: GameState): void {
   game.player.attributes.ingenio = 1_000;
   game.player.attributes.reflejos = 1_000;
   for (const skill of game.player.skills) skill.rank = 20;
+}
+
+function advanceTestHours(current: GameState, hours: number): GameState {
+  let next = current;
+  for (let hour = 0; hour < hours; hour += 1) next = advanceProductionWorld(next).state;
+  return next;
+}
+
+function advanceResearchToCompletion(current: GameState, projectId: string): GameState {
+  let next = current;
+  for (let hour = 0; hour < 240; hour += 1) {
+    const project = next.researchProjects.find((entry) => entry.id === projectId);
+    if (!project || project.status === 'completed') return next;
+    next = advanceProductionWorld(next).state;
+  }
+  return next;
 }
 
 const seed = 'smoke-2184-773';
@@ -147,13 +163,13 @@ assert(resourceSubcategoryOf(partsItem!) === 'piezas' && resourceSubcategoryOf(p
 const lockedWeaponCraft = performAction(plateCraft.state, { type: 'craft', recipeId: 'salvage_pistol' });
 assert(lockedWeaponCraft.state.tick === plateCraft.state.tick && lockedWeaponCraft.narrative.includes('bloqueado'), 'armament blueprints must remain locked until their research is completed');
 const armedState = structuredClone(plateCraft.state);
-armedState.unlockedRecipeIds = getBlueprintRecipeIds('research-armament');
+armedState.unlockedRecipeIds = getLegacyResearchRecipeIds('research-armament');
 const pistolCraft = performAction(armedState, { type: 'craft', recipeId: 'salvage_pistol' });
 assert(pistolCraft.state.player.inventory.some((item) => item.subtype === 'pistola_recuperada' && item.properties.includes('fabricado') && item.slot === 'arma') && getCraftingMaterialCount(pistolCraft.state.player.inventory, 'pieza_arma') === 1, 'pistol fabrication must consume weapon parts and produce an equippable fabricated weapon');
 const extraPartsCraft = performAction(pistolCraft.state, { type: 'craft', recipeId: 'weapon_parts' });
 const rifleCraft = performAction(extraPartsCraft.state, { type: 'craft', recipeId: 'assault_rifle' });
 assert(rifleCraft.state.player.inventory.some((item) => item.subtype === 'fusil_asalto' && (item.stats.damage ?? 0) >= 4), 'assault rifle fabrication must produce a high-damage armament');
-armedState.unlockedRecipeIds = [...getBlueprintRecipeIds('research-armament'), ...getBlueprintRecipeIds('research-protection'), ...getBlueprintRecipeIds('research-tools'), ...getBlueprintRecipeIds('research-cybernetics')];
+armedState.unlockedRecipeIds = ['research-armament', 'research-protection', 'research-tools', 'research-cybernetics'].flatMap((researchId) => getLegacyResearchRecipeIds(researchId));
 const militaryCraftState = structuredClone(armedState);
 for (const recipeId of ['tactical_armor', 'reinforced_helmet', 'military_field_kit', 'combat_implant']) {
   const recipe = getRecipeById(recipeId);
@@ -175,20 +191,58 @@ buildingLocation.buildings = buildingLocation.buildings.filter((building) => bui
 const shelterCraft = performAction(buildingCraftState, { type: 'craft', recipeId: 'field_shelter' });
 assert(shelterCraft.state.locations.find((entry) => entry.id === buildingLocation.id)?.buildings.some((building) => building.type === 'refugio') && getCraftingMaterialCount(shelterCraft.state.player.inventory, 'metal') === 0, 'building recipes must create structures in the current sector and consume their materials');
 
-const proceduralResearchState = createInitialWorld('procedural-research-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'procedural-research-seed'));
-maximizeResearchChecks(proceduralResearchState);
-let proceduralResearch = performAction(proceduralResearchState, { type: 'research', method: 'procedural', domain: 'herramientas' }).state;
-const proceduralProjectId = proceduralResearch.researchProjects.find((project) => project.blueprintId === 'research-tools')?.id;
-assert(proceduralProjectId, 'procedural research must create and persist a project');
-for (let index = 0; index < 3 && proceduralResearch.researchProjects.some((project) => project.id === proceduralProjectId && project.status === 'active'); index += 1) {
-  proceduralResearch = performAction(proceduralResearch, { type: 'research', method: 'procedural', projectId: proceduralProjectId }).state;
+const proceduralResearchInitial = createInitialWorld('procedural-research-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'procedural-research-seed'));
+maximizeResearchChecks(proceduralResearchInitial);
+const proceduralStart = performAction(proceduralResearchInitial, { type: 'research', method: 'procedural', domain: 'herramientas' });
+let proceduralResearch = proceduralStart.state;
+const proceduralProject = proceduralResearch.researchProjects[0];
+assert(proceduralProject && proceduralProject.status === 'active' && proceduralProject.method === 'procedural' && proceduralProject.domain === 'herramientas' && proceduralProject.elapsedHours === 0 && proceduralProject.requiredHours >= 1, 'procedural research must create a timed active project in its domain');
+const proceduralRecipeId = getResearchRecipeIdFromBlueprint(proceduralProject.blueprintId);
+assert(proceduralRecipeId && getResearchDomainForRecipe(proceduralRecipeId) === 'herramientas' && Boolean(getRecipeById(proceduralRecipeId)?.researchId), 'procedural projects must bind a single generated blueprint to a gated catalog recipe');
+const proceduralProjectId = proceduralProject.id;
+assert(getBlueprintRecipeIds(proceduralProject.blueprintId).length === 1 && getBlueprintRecipeIds(proceduralProject.blueprintId)[0] === proceduralRecipeId, 'each procedural blueprint must unlock exactly its target recipe');
+assert(proceduralProject.title.includes(getRecipeById(proceduralRecipeId)?.name ?? '') && proceduralProject.description.length > 0, 'procedural projects must carry generated titles and descriptions');
+const manualAdvanceAttempt = performAction(proceduralResearch, { type: 'research', method: proceduralProject.method, projectId: proceduralProjectId });
+assert(manualAdvanceAttempt.state.worldTick === proceduralResearch.worldTick && manualAdvanceAttempt.state.tick === proceduralResearch.tick && JSON.stringify(manualAdvanceAttempt.state) === JSON.stringify(proceduralResearch), 'manual research attempts must not mutate state, ticks or elapsed hours');
+assert(manualAdvanceAttempt.narrative.includes('avanza automáticamente') && manualAdvanceAttempt.state.researchProjects.find((project) => project.id === proceduralProjectId)?.elapsedHours === 0, 'research must advance only through elapsed world hours');
+const proceduralReplay = performAction(proceduralResearchInitial, { type: 'research', method: 'procedural', domain: 'herramientas' }).state;
+assert(JSON.stringify(proceduralReplay.researchProjects) === JSON.stringify(proceduralResearch.researchProjects) && proceduralReplay.unlockedRecipeIds.length === 0, 'procedural research generation and starting rolls must be deterministic for a fixed seed and context');
+const proceduralRequiredHours = proceduralProject.requiredHours;
+let proceduralExpectedHour = 0;
+while (proceduralResearch.researchProjects.find((project) => project.id === proceduralProjectId)?.status === 'active' && proceduralExpectedHour <= proceduralRequiredHours + 1) {
+  proceduralExpectedHour += 1;
+  const beforeTick = proceduralResearch.worldTick;
+  const tickOutcome = advanceProductionWorld(proceduralResearch);
+  proceduralResearch = tickOutcome.state;
+  const project = proceduralResearch.researchProjects.find((entry) => entry.id === proceduralProjectId);
+  assert(project && proceduralResearch.worldTick === beforeTick + 1 && project.elapsedHours === Math.min(proceduralExpectedHour, proceduralRequiredHours), 'each world hour must advance active research automatically');
+  if (project.status === 'completed') {
+    assert(proceduralExpectedHour === proceduralRequiredHours && project.completedAtTick === proceduralResearch.worldTick, 'research must complete exactly when its required world hours elapse');
+    assert(isBlueprintCompleted(project.blueprintId, proceduralResearch.unlockedRecipeIds) && proceduralResearch.unlockedRecipeIds.includes(proceduralRecipeId), 'completed research must unlock its recipe automatically');
+    assert(tickOutcome.events.some((event) => event.title === `Planos desbloqueados · ${project.title}` && event.description.includes('Desbloqueas')), 'research completion must emit a world event naming the unlocked plans');
+  }
 }
-assert(proceduralResearch.researchProjects.some((project) => project.id === proceduralProjectId && project.status === 'completed') && proceduralResearch.unlockedRecipeIds.includes('survey_kit'), 'procedural research must persist progress and unlock its catalogued crafting plan');
+assert(proceduralResearch.researchProjects.some((project) => project.id === proceduralProjectId && project.status === 'completed') && proceduralExpectedHour === proceduralRequiredHours, 'procedural research must complete without repeated manual actions');
 const splitResearch = splitGameState(proceduralResearch, proceduralResearch.currentLocationId);
 const restoredResearch = composeGameState(splitResearch.world, splitResearch.character, splitResearch.chunks);
 const freshCharacter = newCharacterState(createCharacter('Ivo Rook', 'Cazador de Cicatrices', 'fresh-research-character'), proceduralResearch.currentLocationId, splitResearch.world);
 const freshCharacterGame = composeGameState(splitResearch.world, freshCharacter, splitResearch.chunks);
-assert(!('researchProjects' in splitResearch.world) && restoredResearch.unlockedRecipeIds.includes('survey_kit') && freshCharacterGame.unlockedRecipeIds.length === 0, 'multiplayer research and learned plans must persist per character rather than leak through shared world state');
+assert(!('researchProjects' in splitResearch.world) && restoredResearch.unlockedRecipeIds.includes(proceduralRecipeId) && freshCharacterGame.unlockedRecipeIds.length === 0, 'multiplayer research and learned plans must persist per character rather than leak through shared world state');
+
+const opportunityState = createInitialWorld('research-opportunity-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'research-opportunity-seed'));
+const gatedRecipes = CRAFTING_RECIPES.filter((recipe) => recipe.researchId !== undefined);
+const researchOpportunities = getResearchOpportunities(opportunityState, 'procedural');
+assert(researchOpportunities.length === gatedRecipes.length && new Set(researchOpportunities.map((blueprint) => blueprint.id)).size === researchOpportunities.length, 'procedural research must offer a unique blueprint for every gated recipe');
+assert(researchOpportunities.every((blueprint) => {
+  const recipeId = blueprint.recipeIds[0];
+  const recipe = recipeId ? getRecipeById(recipeId) : undefined;
+  return Boolean(recipe?.researchId && recipeId === getResearchRecipeIdFromBlueprint(blueprint.id) && getResearchDomainForRecipe(recipeId) === blueprint.domain && blueprint.title.trim() && blueprint.description.trim() && blueprint.proceduralTopics.length >= 2 && blueprint.requiredHours >= 1 && blueprint.difficulty >= 1);
+}), 'generated research blueprints must stay tied to their recipe, domain, topics and time estimate');
+const otherOpportunityState = createInitialWorld('research-opportunity-other-seed', createCharacter('Ivo Rook', 'Técnico de ruinas', 'research-opportunity-other-seed'));
+const otherResearchOpportunities = getResearchOpportunities(otherOpportunityState, 'procedural');
+assert(JSON.stringify(researchOpportunities.map((blueprint) => [blueprint.id, blueprint.title, blueprint.description])) !== JSON.stringify(otherResearchOpportunities.map((blueprint) => [blueprint.id, blueprint.title, blueprint.description])), 'procedural research blueprints must vary with world seed and context while keeping recipe identity stable');
+assert(RESEARCH_DOMAINS.length === 6 && RESEARCH_METHODS.length === 3 && RESEARCH_DOMAINS.every((domain) => researchOpportunities.some((blueprint) => blueprint.domain === domain.id)), 'procedural research must cover every domain and method');
+
 const cursorChunkId = proceduralResearch.loadedChunkIds[0]!;
 const cursorSource = createWorldChunkState({
   id: cursorChunkId,
@@ -209,34 +263,56 @@ maximizeResearchChecks(reverseResearchState);
 const reverseTarget = reverseResearchState.player.inventory.find((item) => item.category === 'arma');
 assert(reverseTarget, 'reverse engineering requires an ownable equipment target');
 const reverseTargetQuantity = reverseTarget.quantity;
-let reverseResearch = performAction(reverseResearchState, { type: 'research', method: 'reverse_engineering', targetId: reverseTarget.id }).state;
+const reverseStartOutcome = performAction(reverseResearchState, { type: 'research', method: 'reverse_engineering', targetId: reverseTarget.id });
+let reverseResearch = reverseStartOutcome.state;
 const reverseTargetRemaining = reverseResearch.player.inventory.find((item) => item.id === reverseTarget.id);
 assert(
   reverseTargetQuantity > 1 ? reverseTargetRemaining?.quantity === reverseTargetQuantity - 1 : !reverseTargetRemaining,
   'reverse engineering must consume one unit of the studied item when the project starts',
 );
+assert(reverseResearch.player.stamina === Math.max(0, reverseResearchState.player.stamina - 1), 'starting research must spend one stamina');
 if (!reverseTargetRemaining) {
   assert(reverseResearch.player.equipped.arma !== reverseTarget.id, 'consuming the last unit of an equipped item must clear its equipment slot');
 }
-const reverseProjectId = reverseResearch.researchProjects.find((project) => project.blueprintId === 'research-armament')?.id;
-assert(reverseProjectId, 'reverse engineering must create a project tied to its source item');
-for (let index = 0; index < 5 && reverseResearch.researchProjects.some((project) => project.id === reverseProjectId && project.status === 'active'); index += 1) {
-  reverseResearch = performAction(reverseResearch, { type: 'research', method: 'reverse_engineering', projectId: reverseProjectId }).state;
-}
-assert(reverseResearch.researchProjects.some((project) => project.id === reverseProjectId && project.status === 'completed') && reverseResearch.unlockedRecipeIds.includes('melee_knife'), 'reverse engineering must complete and unlock the plans for the studied item category');
+const reverseProject = reverseResearch.researchProjects.find((project) => project.method === 'reverse_engineering' && project.targetId === reverseTarget.id);
+assert(reverseProject && reverseProject.status === 'active' && reverseProject.domain === 'armamento', 'reverse engineering must create a timed project tied to its source item category');
+const reverseRecipeId = getResearchRecipeIdFromBlueprint(reverseProject.blueprintId);
+assert(reverseRecipeId && getResearchDomainForRecipe(reverseRecipeId) === 'armamento', 'reverse-engineering blueprints must belong to the source item domain');
+const reverseProjectId = reverseProject.id;
+reverseResearch = advanceResearchToCompletion(reverseResearch, reverseProjectId);
+assert(reverseResearch.researchProjects.some((project) => project.id === reverseProjectId && project.status === 'completed') && reverseResearch.unlockedRecipeIds.includes(reverseRecipeId) && isBlueprintCompleted(reverseProject.blueprintId, reverseResearch.unlockedRecipeIds), 'reverse engineering must complete with world time and unlock its generated recipe plan');
 
 const theftResearchState = createInitialWorld('information-theft-research-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'information-theft-research-seed'));
 maximizeResearchChecks(theftResearchState);
 const theftFaction = theftResearchState.factions[0];
 assert(theftFaction, 'information theft requires a generated faction target');
-let theftResearch = performAction(theftResearchState, { type: 'research', method: 'information_theft', targetId: theftFaction.id }).state;
-const theftBlueprintId = RESEARCH_BLUEPRINTS.find((blueprint) => blueprint.domain === getResearchDomainForFaction(theftFaction.kind))?.id;
-const theftProjectId = theftResearch.researchProjects.find((project) => project.blueprintId === theftBlueprintId)?.id;
-assert(theftProjectId, 'information theft must create a project tied to its faction source');
-for (let index = 0; index < 5 && theftResearch.researchProjects.some((project) => project.id === theftProjectId && project.status === 'active'); index += 1) {
-  theftResearch = performAction(theftResearch, { type: 'research', method: 'information_theft', projectId: theftProjectId }).state;
+theftResearchState.player.factionStanding[theftFaction.id] = 10;
+const theftStartOutcome = performAction(theftResearchState, { type: 'research', method: 'information_theft', targetId: theftFaction.id });
+let theftResearch = theftStartOutcome.state;
+const theftProject = theftResearch.researchProjects.find((project) => project.method === 'information_theft' && project.targetId === theftFaction.id);
+assert(theftProject && theftProject.status === 'active' && !theftProject.compromised, 'information theft must create a timed project tied to its faction source');
+const theftRecipeId = getResearchRecipeIdFromBlueprint(theftProject.blueprintId);
+assert(theftRecipeId && getResearchDomainForRecipe(theftRecipeId) === getResearchDomainForFaction(theftFaction.kind), 'information-theft blueprints must match the faction research domain');
+const theftProjectId = theftProject.id;
+theftResearch = advanceResearchToCompletion(theftResearch, theftProjectId);
+assert(theftResearch.researchProjects.some((project) => project.id === theftProjectId && project.status === 'completed') && theftResearch.unlockedRecipeIds.includes(theftRecipeId) && isBlueprintCompleted(theftProject.blueprintId, theftResearch.unlockedRecipeIds), 'information theft must complete with world time and unlock its generated recipe plan');
+assert((theftResearch.player.factionStanding[theftFaction.id] ?? 0) === 10, 'a successful information-theft preparation must not penalize faction standing on completion');
+const theftPreview = getResearchPreview(createInitialWorld('information-theft-research-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'information-theft-research-seed')), 'information_theft', theftFaction.id);
+assert(theftPreview && theftPreview.domain === getResearchDomainForFaction(theftFaction.kind), 'information-theft previews must generate a valid faction blueprint');
+const invalidResearchCases: Array<[unknown, string]> = [
+  [{ type: 'research', method: 'procedural' }, 'procedural research without a domain'],
+  [{ type: 'research', method: 'telepatia', domain: 'herramientas' }, 'unknown research methods'],
+  [{ type: 'research', method: 'procedural', domain: 'alquimia' }, 'unknown research domains'],
+  [{ type: 'research', method: 'procedural', domain: 'herramientas', blueprintId: 'research-unknown' }, 'unknown blueprint ids'],
+  [{ type: 'research', method: 'procedural', domain: 'medicina', blueprintId: proceduralProject.blueprintId }, 'blueprints from another domain'],
+  [{ type: 'research', method: 'reverse_engineering', targetId: 'missing-item' }, 'reverse engineering with a missing source'],
+  [{ type: 'research', method: 'information_theft', targetId: 'missing-faction' }, 'information theft with a missing faction'],
+  [{ type: 'research', method: 'procedural', projectId: 'missing-project' }, 'missing research projects'],
+];
+for (const [invalidAction, label] of invalidResearchCases) {
+  const rejected = performAction(proceduralResearchInitial, invalidAction as Parameters<typeof performAction>[1]);
+  assert(rejected.state.worldTick === proceduralResearchInitial.worldTick && rejected.state.tick === proceduralResearchInitial.tick && JSON.stringify(rejected.state) === JSON.stringify(proceduralResearchInitial), `invalid research must not mutate state or ticks: ${label}`);
 }
-assert(theftResearch.researchProjects.some((project) => project.id === theftProjectId && project.status === 'completed') && theftResearch.unlockedRecipeIds.length > 0, 'information theft must verify faction archives and unlock the associated plans');
 
 const inconsistentCollapseSave = structuredClone(state);
 inconsistentCollapseSave.scars[0]!.instability = 100;
@@ -1222,6 +1298,8 @@ assert(researchCommand.type === 'research' && researchCommand.method === 'proced
 
 const parsedProjectAction = parseAction({ type: 'research', method: 'reverse_engineering', projectId: 'project-1' });
 assert(parsedProjectAction.type === 'research', 'action validation must accept continuing an existing reverse-engineering project without a target');
+const parsedBlueprintAction = parseAction({ type: 'research', method: 'procedural', domain: 'herramientas', blueprintId: 'research-survey_kit' });
+assert(parsedBlueprintAction.type === 'research' && parsedBlueprintAction.blueprintId === 'research-survey_kit', 'action validation must accept a catalogued research blueprint');
 function assertActionRejected(value: unknown, label: string): void {
   let rejected = false;
   try {
@@ -1235,6 +1313,7 @@ assertActionRejected({ type: 'research', method: 'reverse_engineering' }, 'rever
 assertActionRejected({ type: 'research', method: 'information_theft' }, 'information theft without a faction target or project');
 assertActionRejected({ type: 'research', method: 'telepatia', domain: 'herramientas' }, 'unknown research methods');
 assertActionRejected({ type: 'research', method: 'procedural', domain: 'alquimia' }, 'unknown research domains');
+assertActionRejected({ type: 'research', method: 'procedural', domain: 'herramientas', blueprintId: 'research-unknown' }, 'unknown research blueprints');
 assertActionRejected({ type: 'craft', recipeId: 'not_a_recipe' }, 'unknown crafting recipes');
 assertActionRejected({ type: 'teleport' }, 'unknown action types');
 assertActionRejected({ type: '__proto__' }, 'prototype-key action types');
@@ -1433,6 +1512,9 @@ assert(reverseActiveScar, 'active reverse-engineering fixture needs a Scar');
 reverseActiveExpedition.expedition = { scarId: reverseActiveScar.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
 const blockedReverseContinue = performAction(reverseActiveExpedition, { type: 'research', method: 'procedural', projectId: activeReverseProject.id });
 assert(blockedReverseContinue.state.tick === reverseActiveExpedition.tick && blockedReverseContinue.narrative.includes('banco de estudio exterior'), 'continuing a reverse-engineering project must stay blocked inside an expedition even if the requested method differs');
+const reverseExpeditionWorld = advanceTestHours(reverseActiveExpedition, 2);
+const pausedReverseProject = reverseExpeditionWorld.researchProjects.find((project) => project.id === activeReverseProject.id);
+assert(pausedReverseProject?.status === 'active' && pausedReverseProject.elapsedHours === activeReverseProject.elapsedHours, 'reverse-engineering projects must pause while an expedition is active');
 
 const blockedTheftState = createInitialWorld('expedition-theft-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'expedition-theft-seed'));
 const blockedTheftFaction = blockedTheftState.factions[0];
@@ -1453,46 +1535,66 @@ assert(theftExpeditionScar, 'active theft fixture needs a Scar');
 theftExpedition.expedition = { scarId: theftExpeditionScar.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
 const blockedTheftContinue = performAction(theftExpedition, { type: 'research', method: 'reverse_engineering', projectId: activeTheftProject.id });
 assert(blockedTheftContinue.state.tick === theftExpedition.tick && blockedTheftContinue.narrative.includes('red exterior'), 'continuing an information-theft project must stay blocked inside an expedition even if the requested method differs');
+const theftExpeditionWorld = advanceTestHours(theftExpedition, 2);
+const pausedTheftProject = theftExpeditionWorld.researchProjects.find((project) => project.id === activeTheftProject.id);
+assert(pausedTheftProject?.status === 'active' && pausedTheftProject.elapsedHours === activeTheftProject.elapsedHours, 'information-theft projects must pause while an expedition is active');
 
-let theftFailStanding = -1;
-let theftFailProgress = -1;
-let theftFailNarrative = '';
-for (let attempt = 0; attempt < 20 && theftFailStanding < 0; attempt += 1) {
+let compromisedStart: GameState | undefined;
+let compromisedProjectId = '';
+let compromisedFactionId = '';
+let compromisedRequiredHours = -1;
+let compromisedNarrative = '';
+for (let attempt = 0; attempt < 60 && !compromisedStart; attempt += 1) {
   const failureSeed = `theft-failure-seed-${attempt}`;
   const candidate = createInitialWorld(failureSeed, createCharacter('Nara Voss', 'Técnico de ruinas', failureSeed));
   candidate.player.attributes.reflejos = 0;
+  candidate.player.attributes.ingenio = 0;
   for (const skill of candidate.player.skills) skill.rank = 0;
   const faction = candidate.factions[0];
   assert(faction, 'theft failure fixture needs a faction');
   const started = performAction(candidate, { type: 'research', method: 'information_theft', targetId: faction.id });
   const project = started.state.researchProjects[0];
-  if (!project) continue;
-  started.state.player.factionStanding[faction.id] = 10;
-  const continued = performAction(started.state, { type: 'research', method: 'information_theft', projectId: project.id });
-  if (continued.narrative.includes('cae 2 puntos')) {
-    theftFailStanding = continued.state.player.factionStanding[faction.id] ?? -1;
-    theftFailProgress = continued.state.researchProjects.find((entry) => entry.id === project.id)?.progress ?? -1;
-    theftFailNarrative = continued.narrative;
+  if (project?.compromised) {
+    compromisedStart = started.state;
+    compromisedProjectId = project.id;
+    compromisedFactionId = faction.id;
+    compromisedRequiredHours = project.requiredHours;
+    compromisedNarrative = started.narrative;
   }
 }
-assert(theftFailStanding === 8 && theftFailProgress === 0 && theftFailNarrative.includes('cae 2 puntos'), 'a failed information-theft verification must cost 2 reputation and leave progress unchanged');
+assert(compromisedStart && compromisedProjectId && compromisedRequiredHours >= 1, 'an exposed information-theft preparation must mark the project compromised at start');
+assert(compromisedNarrative.includes('rastro') && compromisedNarrative.includes('2 puntos'), 'an exposed information-theft start must warn about the reputation penalty on completion');
+compromisedStart.player.factionStanding[compromisedFactionId] = 10;
+const theftBeforeCompletion = advanceTestHours(compromisedStart, compromisedRequiredHours - 1);
+const theftBeforeProject = theftBeforeCompletion.researchProjects.find((project) => project.id === compromisedProjectId);
+assert(theftBeforeProject?.status === 'active' && theftBeforeProject.elapsedHours === compromisedRequiredHours - 1 && (theftBeforeCompletion.player.factionStanding[compromisedFactionId] ?? 0) === 10, 'compromised information theft must not penalize standing before its completion hour');
+const theftCompletionOutcome = advanceProductionWorld(theftBeforeCompletion);
+const completedTheft = theftCompletionOutcome.state;
+const theftCompletedProject = completedTheft.researchProjects.find((project) => project.id === compromisedProjectId);
+assert(theftCompletedProject?.status === 'completed' && theftCompletedProject.elapsedHours === compromisedRequiredHours, 'compromised information theft must complete on its final world hour');
+assert((completedTheft.player.factionStanding[compromisedFactionId] ?? 0) === 8, 'a compromised information-theft completion must cost 2 faction reputation');
+assert(theftCompletionOutcome.events.some((event) => event.title.startsWith('Planos desbloqueados · ') && event.description.includes('reputación cae a 8')), 'compromised theft completion must emit an event recording the reputation loss');
+assert(completedTheft.unlockedRecipeIds.includes(getResearchRecipeIdFromBlueprint(theftCompletedProject.blueprintId)!), 'compromised information theft must still unlock its generated plan on completion');
 
+const researchSaveRecipeId = 'survey_kit';
+const researchSaveBlueprintId = getBlueprintIdForRecipe(researchSaveRecipeId);
+assert(researchSaveBlueprintId, 'research save fixture needs a catalogue blueprint id');
 const researchSaveBase = structuredClone(state);
 researchSaveBase.researchProjects = [{
   id: 'research-project-fixture',
   seed: 'research-project-seed',
   method: 'procedural',
   domain: 'herramientas',
-  blueprintId: 'research-tools',
+  blueprintId: researchSaveBlueprintId,
   title: 'Instrumentación de campo',
   description: 'Fixture de persistencia de investigación.',
-  progress: 0,
-  requiredProgress: 2,
+  elapsedHours: 0,
+  requiredHours: 2,
   status: 'active',
   createdAtTick: 0,
 }];
 researchSaveBase.unlockedRecipeIds = [];
-assert(migrateGameState(structuredClone(researchSaveBase)).researchProjects.length === 1, 'valid research projects must survive save validation');
+assert(migrateGameState(structuredClone(researchSaveBase)).researchProjects.length === 1, 'valid timed research projects must survive save validation');
 function assertResearchSaveRejected(mutate: (save: GameState) => void, label: string): void {
   const candidate = structuredClone(researchSaveBase);
   mutate(candidate);
@@ -1519,25 +1621,71 @@ assert(migrateGameState(duplicateRecipeSave).unlockedRecipeIds.length === 1, 'sa
 assertResearchSaveRejected((save) => { (save.researchProjects[0] as unknown as Record<string, unknown>).blueprintId = 'research-unknown'; }, 'research projects with unknown blueprints');
 assertResearchSaveRejected((save) => { (save.researchProjects[0] as unknown as Record<string, unknown>).domain = 'medicina'; }, 'research projects whose domain does not match their blueprint');
 assertResearchSaveRejected((save) => { (save.researchProjects[0] as unknown as Record<string, unknown>).method = 'telepatia'; }, 'research projects with unknown methods');
+assertResearchSaveRejected((save) => { (save.researchProjects[0] as unknown as Record<string, unknown>).compromised = true; }, 'compromised flags on non-theft projects');
+assertResearchSaveRejected((save) => { save.researchProjects.push({ ...save.researchProjects[0]!, id: 'second-project-same-blueprint' }); }, 'duplicate active projects for the same blueprint');
 assertResearchSaveRejected((save) => { save.researchProjects.push({ ...save.researchProjects[0]! }); }, 'duplicate research project IDs');
+assertResearchSaveRejected((save) => { save.researchProjects[0]!.elapsedHours = 2; }, 'active research projects already at their required hours');
+assertResearchSaveRejected((save) => { save.researchProjects[0]!.elapsedHours = -1; }, 'research projects with negative elapsed hours');
 assertResearchSaveRejected((save) => {
   const project = save.researchProjects[0]!;
   project.status = 'completed';
-  project.progress = project.requiredProgress;
+  project.elapsedHours = project.requiredHours;
   project.completedAtTick = 1;
   save.unlockedRecipeIds = [];
 }, 'completed research projects without their unlocked plans');
+assertResearchSaveRejected((save) => {
+  const project = save.researchProjects[0]!;
+  project.status = 'completed';
+  project.elapsedHours = project.requiredHours - 1;
+  project.completedAtTick = 1;
+  save.unlockedRecipeIds = [...getBlueprintRecipeIds(researchSaveBlueprintId)];
+}, 'completed research projects with incomplete required hours');
 const completeResearchSave = structuredClone(researchSaveBase);
 completeResearchSave.researchProjects[0]!.status = 'completed';
-completeResearchSave.researchProjects[0]!.progress = completeResearchSave.researchProjects[0]!.requiredProgress;
+completeResearchSave.researchProjects[0]!.elapsedHours = completeResearchSave.researchProjects[0]!.requiredHours;
 completeResearchSave.researchProjects[0]!.completedAtTick = 1;
-completeResearchSave.unlockedRecipeIds = [...getBlueprintRecipeIds('research-tools')];
-assert(migrateGameState(completeResearchSave).researchProjects[0]?.status === 'completed', 'completed research projects with all plans unlocked must pass validation');
-const legacyCompletedSave = structuredClone(completeResearchSave);
+completeResearchSave.unlockedRecipeIds = [...getBlueprintRecipeIds(researchSaveBlueprintId)];
+assert(migrateGameState(completeResearchSave).researchProjects[0]?.status === 'completed', 'completed research projects with all plans unlocked and hours elapsed must pass validation');
+const legacyActiveSave = structuredClone(state);
+legacyActiveSave.schemaVersion = GAME_SCHEMA_VERSION - 1;
+legacyActiveSave.researchProjects = [{
+  id: 'legacy-research-tools-active',
+  seed: 'legacy-seed',
+  method: 'procedural',
+  domain: 'herramientas',
+  blueprintId: 'research-tools',
+  title: 'Ingeniería de campo',
+  description: 'Proyecto legado activo.',
+  progress: 1,
+  requiredProgress: 4,
+  status: 'active',
+  createdAtTick: 0,
+}];
+legacyActiveSave.unlockedRecipeIds = [];
+const migratedLegacyActive = migrateGameState(legacyActiveSave);
+assert(migratedLegacyActive.schemaVersion === GAME_SCHEMA_VERSION && migratedLegacyActive.researchProjects.length === getLegacyResearchRecipeIds('research-tools').length, 'legacy domain projects must migrate into one timed project per recipe');
+assert(migratedLegacyActive.researchProjects.every((project) => project.blueprintId.startsWith('research-') && project.blueprintId !== 'research-tools' && project.status === 'active' && project.requiredHours >= 1 && project.elapsedHours >= 0 && project.elapsedHours < project.requiredHours && project.progress === undefined && project.requiredProgress === undefined), 'migrated active legacy projects must use hour fields and per-recipe blueprints');
+assert(migratedLegacyActive.unlockedRecipeIds.length === 0, 'migrating an active legacy project must not unlock its plans early');
+const legacyCompletedSave = structuredClone(state);
 legacyCompletedSave.schemaVersion = GAME_SCHEMA_VERSION - 1;
+legacyCompletedSave.researchProjects = [{
+  id: 'legacy-research-tools-completed',
+  seed: 'legacy-seed',
+  method: 'procedural',
+  domain: 'herramientas',
+  blueprintId: 'research-tools',
+  title: 'Ingeniería de campo',
+  description: 'Proyecto legado completado.',
+  progress: 4,
+  requiredProgress: 4,
+  status: 'completed',
+  createdAtTick: 0,
+  completedAtTick: 1,
+}];
 legacyCompletedSave.unlockedRecipeIds = ['survey_kit'];
 const migratedLegacyCompleted = migrateGameState(legacyCompletedSave);
-assert(getBlueprintRecipeIds('research-tools').every((recipeId) => migratedLegacyCompleted.unlockedRecipeIds.includes(recipeId)), 'older completed research projects must backfill newly catalogued fabrication plans');
+assert(migratedLegacyCompleted.researchProjects.length > 1 && migratedLegacyCompleted.researchProjects.every((project) => project.status === 'completed' && project.elapsedHours === project.requiredHours && project.completedAtTick !== undefined), 'completed legacy research must migrate into completed per-recipe timed projects');
+assert(getLegacyResearchRecipeIds('research-tools').every((recipeId) => migratedLegacyCompleted.unlockedRecipeIds.includes(recipeId)), 'older completed research projects must backfill newly catalogued fabrication plans');
 
 assert(WORLD_THEMES.length >= 6 && new Set(WORLD_THEMES.map((theme) => theme.id)).size === WORLD_THEMES.length, 'the multiverse catalog must offer distinct playable themes');
 assert(WORLD_THEMES.every((theme) => theme.id === DEFAULT_WORLD_THEME_ID || (theme.environments.length > 0 && theme.creatureOrigins.length > 0 && theme.factionKinds.length > 0 && theme.regionNames.length > 0 && theme.factionNames.length > 0 && theme.scarNames.length > 0 && /^#[0-9a-fA-F]{6}$/.test(theme.accent) && /^#[0-9a-fA-F]{6}$/.test(theme.accentAlt) && professions.every((profession) => typeof worldProfessionLabel(theme, profession) === 'string') && theme.openingLine('Nara', 'Puerto', 'Umbral').includes('Nara'))), 'every theme must define coherent generation pools, accents, labels and an opening line');

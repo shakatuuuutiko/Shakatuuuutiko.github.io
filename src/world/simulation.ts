@@ -16,6 +16,7 @@ import { getCreatureArchetypes } from '../generation/catalogs';
 import { canonicalEconomyKey } from '../generation/datasets';
 import { isScarAccessible } from '../engine/scars';
 import { getMarketPrice } from '../engine/market';
+import { advanceResearchForWorldTick } from '../engine/research';
 
 export { getMarketPrice, getPlayerMarketRelationship } from '../engine/market';
 export type { MarketRelationship } from '../engine/market';
@@ -519,6 +520,8 @@ export function advanceWorld(
   const hourTotal = Math.floor(Number.isFinite(state.hour) ? state.hour : 0) + 1;
   const hour = ((hourTotal % 24) + 24) % 24;
   const day = Math.max(0, Math.floor(Number.isFinite(state.day) ? state.day : 0)) + Math.floor(hourTotal / 24);
+  const research = advanceResearchForWorldTick({ ...state, factions }, tick);
+  events.push(...research.events);
   const nextState: GameState = {
     ...state,
     tick: state.tick + 1,
@@ -530,6 +533,9 @@ export function advanceWorld(
     scars,
     creatures,
     npcs,
+    researchProjects: research.researchProjects,
+    unlockedRecipeIds: research.unlockedRecipeIds,
+    player: research.factionStanding ? { ...state.player, factionStanding: research.factionStanding } : state.player,
     events: [...state.events, ...events].slice(-MAX_EVENT_HISTORY),
   };
   return { state: nextState, events };

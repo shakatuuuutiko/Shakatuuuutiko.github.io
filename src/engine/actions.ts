@@ -1,9 +1,9 @@
-import type { ActionOutcome, BloodlineTier, Building, Creature, Environment, GameState, Item, JournalEntry, Location, MarketListing, ResearchDomain, ResearchMethod, Settlement, WorldEvent } from './types';
+import type { ActionOutcome, BloodlineTier, Building, Creature, Environment, GameState, Item, JournalEntry, Location, MarketListing, ResearchDomain, ResearchMethod, ResearchProject, Settlement, WorldEvent } from './types';
 import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from './types';
 import { buildCraftedBuilding, consumeCraftingMaterials, CRAFTING_RECIPES, getCraftingAvailability, getRecipeById, isRecipeUnlocked } from './crafting';
-import { getBlueprintRecipeIds, getResearchBlueprintById, getResearchBlueprintForDomain, getResearchDomainForFaction, getResearchDomainForItem, getMethodName, isBlueprintCompleted } from './research';
+import { buildResearchBlueprint, getBlueprintRecipeNames, getMethodName, getResearchDomainForFaction, getResearchDomainForItem, getResearchDomainForRecipe, getResearchMethodAttribute, getResearchMethodSkillTerms, getResearchRecipeIdFromBlueprint, isBlueprintCompleted, isResearchDomain, isResearchMethod, methodRequiresExterior, selectResearchRecipeForAction } from './research';
 import type { FieldActionPorts } from './fieldActionPorts';
-import { createRng, forkSeed, intBetween, pick } from './random';
+import { createRng, forkSeed, intBetween } from './random';
 import { generateCreature, generateEncounter, generateFaction, generateItem, generateResource, generateTechnology } from '../generation/generators';
 import { getMarketPrice, getPlayerMarketRelationship } from '../world/simulation';
 import { missionIsReady, recordMissionProgress, recordRecoveredMissionProgress } from './missions';
@@ -37,7 +37,7 @@ export type ActionBase =
   | { type: 'sell'; itemId: string; quantity?: number }
   | { type: 'sellBatch'; scope?: 'all' | 'material' | 'equipment'; maxUnits?: number }
   | { type: 'craft'; recipeId: string }
-  | { type: 'research'; method: ResearchMethod; domain?: ResearchDomain; targetId?: string; projectId?: string }
+  | { type: 'research'; method: ResearchMethod; domain?: ResearchDomain; targetId?: string; projectId?: string; blueprintId?: string }
   | { type: 'repair'; itemId: string }
   | { type: 'repairBatch' }
   | { type: 'modify'; itemId: string }
@@ -1607,113 +1607,115 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       return advance(state, `Construcción · ${building.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y construyes ${building.name} en ${location.name}. Servicios: ${building.services.join(', ')}.`, undefined, 'descubrimiento');
     }
     case 'research': {
-      let project = action.projectId ? state.researchProjects.find((candidate) => candidate.id === action.projectId) : undefined;
-      if (action.projectId && !project) return fail(state, 'El proyecto de investigación ya no está disponible.');
-      const method = project ? project.method : action.method;
-      if (method === 'information_theft' && state.expedition) return fail(state, 'La extracción de archivos requiere acceso a una red exterior; no puedes hacerlo dentro de una Cicatriz.');
-      if (method === 'reverse_engineering' && state.expedition) return fail(state, 'La ingeniería inversa requiere un banco de estudio exterior; no puedes hacerlo dentro de una Cicatriz.');
-      let blueprint = project ? getResearchBlueprintById(project.blueprintId) : undefined;
-      let targetId = project?.targetId;
+      const exteriorMessage = (method: ResearchMethod) => method === 'information_theft'
+        ? 'La extracción de archivos requiere acceso a una red exterior; no puedes hacerlo dentro de una Cicatriz.'
+        : 'La ingeniería inversa requiere un banco de estudio exterior; no puedes hacerlo dentro de una Cicatriz.';
+      if (action.projectId) {
+        const existing = state.researchProjects.find((candidate) => candidate.id === action.projectId);
+        if (!existing) return fail(state, 'El proyecto de investigación ya no está disponible.');
+        if (existing.status === 'completed') return fail(state, 'Ese proyecto ya concluyó; sus planos están disponibles en Fabricación.');
+        if (state.expedition && methodRequiresExterior(existing.method)) return fail(state, exteriorMessage(existing.method));
+        const remaining = Math.max(0, existing.requiredHours - existing.elapsedHours);
+        return fail(state, `El proyecto «${existing.title}» avanza automáticamente con las horas del mundo (${existing.elapsedHours}/${existing.requiredHours} h; faltan ${remaining} h). No hace falta repetir la acción.`);
+      }
+
+      const method = action.method;
+      if (!isResearchMethod(method)) return fail(state, 'Ese método de investigación no existe.');
+      if (action.domain !== undefined && !isResearchDomain(action.domain)) return fail(state, 'Esa disciplina de investigación no existe.');
+      if (state.expedition && methodRequiresExterior(method)) return fail(state, exteriorMessage(method));
+      let targetId = action.targetId;
       let reverseSource: Item | undefined;
-
-      if (!project) {
-        if (action.method === 'procedural') {
-          if (!action.domain) return fail(state, 'Elige una disciplina para iniciar el análisis procedural.');
-          blueprint = getResearchBlueprintForDomain(action.domain);
-        } else if (action.method === 'reverse_engineering') {
-          const item = state.player.inventory.find((candidate) => candidate.id === action.targetId);
-          if (!item) return fail(state, 'La ingeniería inversa requiere un objeto que esté en tu inventario.');
-          const domain = getResearchDomainForItem(item.category);
-          if (!domain) return fail(state, `No puedes inferir un plano útil a partir de materiales como «${item.name}».`);
-          blueprint = getResearchBlueprintForDomain(domain);
-          targetId = item.id;
-          reverseSource = item;
-        } else {
-          const faction = state.factions.find((candidate) => candidate.id === action.targetId);
-          if (!faction) return fail(state, 'No hay una facción identificable para extraer información.');
-          blueprint = getResearchBlueprintForDomain(getResearchDomainForFaction(faction.kind));
-          targetId = faction.id;
-        }
-        if (!blueprint) return fail(state, 'No hay un campo de investigación compatible con esa fuente.');
-        if (isBlueprintCompleted(blueprint.id, state.unlockedRecipeIds)) return fail(state, `Ya conoces todos los planos de «${blueprint.title}».`);
-        if (state.researchProjects.some((candidate) => candidate.status === 'active' && candidate.blueprintId === blueprint?.id)) {
-          return fail(state, `Ya hay un proyecto activo de «${blueprint.title}». Continúalo desde Investigación.`);
-        }
-        const projectSeed = actionSeed(state, `research:${blueprint.id}:${method}:${targetId ?? state.currentLocationId}`);
-        const projectRng = createRng(projectSeed);
-        const locationLabel = location?.biomeName ?? location?.name ?? env;
-        const reverseName = reverseSource?.name ?? 'un artefacto';
-        const source = method === 'procedural'
-          ? pick(projectRng, blueprint.proceduralTopics)
-          : method === 'reverse_engineering'
-            ? `Ingeniería inversa de ${reverseName}`
-            : `Archivo interceptado de ${state.factions.find((faction) => faction.id === targetId)?.name ?? 'una facción'}`;
-        const description = method === 'procedural'
-          ? `Protocolo generado a partir de ${source} y las condiciones de ${locationLabel}.`
-          : method === 'reverse_engineering'
-            ? `Descompones una unidad de ${reverseName}; los principios de diseño quedan registrados en el proyecto.`
-            : 'La fuente confirma que existe un archivo técnico; el contenido aún requiere verificación.';
-        if (reverseSource) consumeOneItem(state, reverseSource.id);
-        project = {
-          id: makeId(state, `research-${blueprint.id}`),
-          seed: projectSeed,
-          method,
-          domain: blueprint.domain,
-          blueprintId: blueprint.id,
-          title: `${source} · ${blueprint.title}`,
-          description,
-          ...(targetId ? { targetId } : {}),
-          progress: 0,
-          requiredProgress: blueprint.requiredProgress,
-          status: 'active',
-          createdAtTick: state.worldTick,
-        };
-        state.researchProjects.push(project);
+      if (method === 'reverse_engineering') {
+        const item = state.player.inventory.find((candidate) => candidate.id === action.targetId);
+        if (!item) return fail(state, 'La ingeniería inversa requiere un objeto que esté en tu inventario.');
+        if (!getResearchDomainForItem(item.category)) return fail(state, `No puedes inferir un plano útil a partir de materiales como «${item.name}».`);
+        targetId = item.id;
+        reverseSource = item;
+      } else if (method === 'information_theft') {
+        const faction = state.factions.find((candidate) => candidate.id === action.targetId);
+        if (!faction) return fail(state, 'No hay una facción identificable para extraer información.');
+        targetId = faction.id;
       }
 
-      if (!blueprint) return fail(state, 'El plano asociado a esta investigación ya no está catalogado.');
-      if (project.status === 'completed') return fail(state, 'Ese proyecto ya concluyó; sus planos están disponibles en Fabricación.');
-      const factionTarget = project.method === 'information_theft'
-        ? state.factions.find((faction) => faction.id === project.targetId)
-        : undefined;
-      if (project.method === 'information_theft' && !factionTarget) return fail(state, 'La facción de origen ya no está disponible para verificar la filtración.');
+      let recipeId: string | undefined;
+      if (action.blueprintId) {
+        recipeId = getResearchRecipeIdFromBlueprint(action.blueprintId);
+        const recipeDomain = recipeId ? getResearchDomainForRecipe(recipeId) : undefined;
+        if (!recipeId || !recipeDomain) return fail(state, 'Ese plano de investigación no existe en el catálogo.');
+        if (action.domain && action.domain !== recipeDomain) return fail(state, 'El plano indicado no pertenece a esa disciplina.');
+        if (method === 'reverse_engineering') {
+          const sourceDomain = reverseSource ? getResearchDomainForItem(reverseSource.category) : undefined;
+          if (sourceDomain !== recipeDomain) return fail(state, `Ese plano no se puede reconstruir a partir de «${reverseSource?.name ?? 'la fuente'}».`);
+        } else if (method === 'information_theft') {
+          const faction = state.factions.find((candidate) => candidate.id === targetId);
+          if (!faction || getResearchDomainForFaction(faction.kind) !== recipeDomain) return fail(state, 'Ese archivo no corresponde a la facción seleccionada.');
+        }
+      } else if (method === 'procedural') {
+        if (!action.domain) return fail(state, 'Elige una disciplina para iniciar el análisis procedural.');
+        recipeId = selectResearchRecipeForAction(state, method, action.domain, targetId);
+        if (!recipeId) {
+          const activeInDomain = state.researchProjects.some((project) => project.status === 'active' && project.domain === action.domain);
+          return fail(state, activeInDomain
+            ? 'Ya hay un proyecto activo en esa disciplina; avanza con las horas del mundo.'
+            : 'No quedan planos pendientes en esa disciplina.');
+        }
+      } else {
+        const theftFaction = method === 'information_theft' ? state.factions.find((candidate) => candidate.id === targetId) : undefined;
+        const domain = method === 'reverse_engineering'
+          ? (reverseSource ? getResearchDomainForItem(reverseSource.category) : undefined)
+          : theftFaction ? getResearchDomainForFaction(theftFaction.kind) : undefined;
+        if (!domain) return fail(state, 'No hay un campo de investigación compatible con esa fuente.');
+        recipeId = selectResearchRecipeForAction(state, method, domain, targetId);
+        if (!recipeId) {
+          const activeInDomain = state.researchProjects.some((project) => project.status === 'active' && project.domain === domain);
+          return fail(state, activeInDomain
+            ? 'Ya hay un proyecto activo para esa fuente; avanza con las horas del mundo.'
+            : 'No quedan planos compatibles con esa fuente por investigar.');
+        }
+      }
 
-      const terms = project.method === 'procedural'
-        ? ['investigación', 'ciencia', 'análisis', 'xenobiología', 'tecnología']
-        : project.method === 'reverse_engineering'
-          ? ['ingeniería', 'mecánica', 'electrónica', 'tecnología', 'artesanía']
-          : ['sigilo', 'espionaje', 'intrusión', 'hackeo', 'negociación'];
-      const attribute = project.method === 'information_theft' ? 'reflejos' : 'ingenio';
-      const roll = rollCheck(state, `research:${project.id}`, attribute, terms, 12 + blueprint.difficulty);
+      const blueprint = recipeId ? buildResearchBlueprint(state, { recipeId, method, targetId }) : undefined;
+      if (!blueprint || !recipeId) return fail(state, 'No hay un campo de investigación compatible con esa fuente.');
+      if (isBlueprintCompleted(blueprint.id, state.unlockedRecipeIds)) {
+        return fail(state, `Ya conoces el plano «${getRecipeById(recipeId)?.name ?? blueprint.title}».`);
+      }
+      if (state.researchProjects.some((candidate) => candidate.status === 'active' && candidate.blueprintId === blueprint.id)) {
+        return fail(state, `Ya hay un proyecto activo para «${blueprint.title}». Avanza con las horas del mundo.`);
+      }
+
+      const projectSeed = actionSeed(state, `research:${blueprint.id}:${method}:${targetId ?? state.currentLocationId}`);
+      const roll = rollCheck(state, `research:${blueprint.id}:${method}`, getResearchMethodAttribute(method), getResearchMethodSkillTerms(method), 10 + blueprint.difficulty);
+      const exceptional = roll.success && roll.total - roll.target >= 8;
+      const requiredHours = Math.max(1, blueprint.requiredHours + (exceptional ? -1 : roll.success ? 0 : 1));
+      const compromised = method === 'information_theft' && !roll.success;
+      if (reverseSource) consumeOneItem(state, reverseSource.id);
       state.player.stamina = Math.max(0, state.player.stamina - 1);
-      if (roll.success) project.progress = Math.min(project.requiredProgress, project.progress + 1 + (roll.total - roll.target >= 8 ? 1 : 0));
-      const specificEvents: WorldEvent[] = [];
-      let narrative = roll.success
-        ? `La operación de ${getMethodName(project.method).toLowerCase()} confirma evidencia para «${project.title}» (${project.progress}/${project.requiredProgress}).`
-        : `La evidencia no alcanza para validar el paso de «${project.title}». El proyecto conserva su progreso (${project.progress}/${project.requiredProgress}).`;
-      if (!roll.success && factionTarget) {
-        state.player.factionStanding[factionTarget.id] = Math.max(-100, (state.player.factionStanding[factionTarget.id] ?? 0) - 2);
-        narrative += ` La filtración deja rastros y tu reputación con ${factionTarget.name} cae 2 puntos.`;
-      }
-      if (project.progress >= project.requiredProgress) {
-        const recipeIds = getBlueprintRecipeIds(project.blueprintId);
-        state.unlockedRecipeIds = Array.from(new Set([...state.unlockedRecipeIds, ...recipeIds]));
-        project.status = 'completed';
-        project.completedAtTick = state.worldTick;
-        const recipes = CRAFTING_RECIPES.filter((recipe) => recipeIds.includes(recipe.id)).map((recipe) => recipe.name);
-        narrative += ` Investigación completada: desbloqueas ${recipes.join(', ')}.`;
-        if (factionTarget) narrative += ` La filtración confirma: ${factionTarget.hiddenInfo}`;
-        specificEvents.push({
-          id: makeId(state, `evt-research-${project.id}`),
-          tick: state.worldTick,
-          title: `Planos desbloqueados · ${blueprint.title}`,
-          description: `${project.title}: ${recipes.join(', ')}.`,
-          kind: 'jugador',
-          locationId: state.currentLocationId,
-        });
-      }
-      const rollLabel = `${getMethodName(project.method)} · ${blueprint.title}`;
-      return advance(state, `Investigación · ${blueprint.title}`, narrative, withRoll(rollLabel, roll), 'descubrimiento', specificEvents);
+      const project: ResearchProject = {
+        id: makeId(state, `research-${recipeId}`),
+        seed: projectSeed,
+        method,
+        domain: blueprint.domain,
+        blueprintId: blueprint.id,
+        title: blueprint.title,
+        description: blueprint.description,
+        ...(targetId ? { targetId } : {}),
+        elapsedHours: 0,
+        requiredHours,
+        status: 'active',
+        createdAtTick: state.worldTick,
+        ...(compromised ? { compromised: true } : {}),
+      };
+      state.researchProjects.push(project);
+      const recipeNames = getBlueprintRecipeNames(blueprint.id);
+      const rollLabel = `${getMethodName(method)} · ${blueprint.title}`;
+      const timingNote = roll.success
+        ? (exceptional ? 'La preparación fue excepcional y recorta una hora del estudio.' : 'La preparación fue sólida.')
+        : 'La preparación encontró fricción y añade una hora al estudio.';
+      const extractionNote = compromised
+        ? ' La extracción dejó rastro: al concluir, la facción podría detectarlo y restar 2 puntos de reputación.'
+        : '';
+      const narrative = `Inicias «${blueprint.title}» (${blueprint.domain}, dificultad ${blueprint.difficulty}). ${blueprint.description} ${timingNote} El proyecto requiere ${requiredHours} hora(s) de mundo, avanza automáticamente con el reloj y al concluir desbloquea ${recipeNames.join(', ')}.${extractionNote}`;
+      return advance(state, `Investigación iniciada · ${blueprint.title}`, narrative, withRoll(rollLabel, roll), 'descubrimiento');
     }
     case 'repair': {
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);

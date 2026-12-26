@@ -4,7 +4,7 @@ import { getChunkId, LEGACY_CHUNK_ID, parseChunkId } from '../world/chunkCoordin
 import { getBiomeEnvironmentById } from '../generation/biome-index';
 import { CRAFTING_RECIPES } from '../engine/crafting';
 import { DEFAULT_WORLD_THEME_ID, isWorldThemeId } from '../engine/multiverse';
-import { getBlueprintRecipeIds, getResearchBlueprintById, RESEARCH_METHODS } from '../engine/research';
+import { getResearchDomainForRecipe, getResearchRecipeIdFromBlueprint, getLegacyResearchDomain, getLegacyResearchRecipeIds, getLegacyResearchHours, getBlueprintRecipeIds, MAX_RESEARCH_HOURS, RESEARCH_METHODS } from '../engine/research';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -289,78 +289,179 @@ export function migrateGameState(value: unknown): GameState {
   }
   state.unlockedRecipeIds = unlockedRecipeIds;
   const unlockedRecipeSet = new Set(unlockedRecipeIds);
+  // v13 → v14: research advances automatically by world hours and uses one procedural blueprint per recipe.
   if (version < GAME_SCHEMA_VERSION) {
-    // Migración de versiones anteriores: ser tolerante con proyectos de investigación obsoletos.
-    const researchProjects = recordArray(state.researchProjects, 'researchProjects', [
-      'id', 'seed', 'method', 'domain', 'blueprintId', 'title', 'description', 'status',
-    ]);
-    const projectIds = new Set<string>();
     const validResearchMethods = new Set<string>(RESEARCH_METHODS.map((method) => method.id));
-    const validResearchProjects: Record<string, unknown>[] = [];
-    for (const [index, project] of researchProjects.entries()) {
-      const path = `researchProjects[${index}]`;
-      const blueprint = getResearchBlueprintById(String(project.blueprintId));
-      if (!blueprint) continue;
-      for (const key of ['id', 'seed', 'blueprintId', 'title', 'description'] as const) stringField(project, key, path);
-      if (projectIds.has(project.id as string)) continue;
-      projectIds.add(project.id as string);
-      if (!validResearchMethods.has(String(project.method))) continue;
-      if (!['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina'].includes(String(project.domain))) continue;
-      if (!['active', 'completed'].includes(String(project.status))) continue;
-      numberField(project, 'progress', path);
-      numberField(project, 'requiredProgress', path);
-      numberField(project, 'createdAtTick', path);
-      boundedNumberField(project, 'requiredProgress', path, 1, 100);
-      boundedNumberField(project, 'progress', path, 0, project.requiredProgress as number);
-      boundedNumberField(project, 'createdAtTick', path, 0, Number.MAX_SAFE_INTEGER);
-      optionalStringField(project, 'targetId', path);
-      if (project.completedAtTick !== undefined) boundedNumberField(project, 'completedAtTick', path, 0, Number.MAX_SAFE_INTEGER);
-      if (project.status === 'completed') {
-        const missingRecipes = getBlueprintRecipeIds(blueprint.id).filter((recipeId) => !unlockedRecipeSet.has(recipeId));
-        if (missingRecipes.length > 0) {
-          unlockedRecipeIds.push(...missingRecipes);
-          state.unlockedRecipeIds = unlockedRecipeIds;
-          for (const recipeId of missingRecipes) unlockedRecipeSet.add(recipeId);
-        }
+    const validDomains = new Set<string>(['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina']);
+    const rawProjects = Array.isArray(state.researchProjects) ? state.researchProjects : [];
+    const validProjects: Record<string, unknown>[] = [];
+    const usedProjectIds = new Set<string>();
+    const qualifyProjectId = (baseId: string): string => {
+      let candidate = baseId;
+      let suffix = 2;
+      while (usedProjectIds.has(candidate)) {
+        candidate = `${baseId}-${suffix}`;
+        suffix += 1;
       }
-      validResearchProjects.push(project);
+      usedProjectIds.add(candidate);
+      return candidate;
+    };
+    const unlockRecipes = (recipeIds: readonly string[]): void => {
+      for (const recipeId of recipeIds) {
+        if (!knownRecipeIds.has(recipeId) || unlockedRecipeSet.has(recipeId)) continue;
+        unlockedRecipeSet.add(recipeId);
+        unlockedRecipeIds.push(recipeId);
+      }
+    };
+    const worldTick = typeof state.worldTick === 'number' && Number.isFinite(state.worldTick)
+      ? Math.max(0, Math.floor(state.worldTick))
+      : 0;
+    for (const rawProject of rawProjects) {
+      if (!isRecord(rawProject)) continue;
+      const rawBlueprintId = typeof rawProject.blueprintId === 'string' ? rawProject.blueprintId : '';
+      const method = validResearchMethods.has(String(rawProject.method)) ? String(rawProject.method) : 'procedural';
+      const baseId = typeof rawProject.id === 'string' && rawProject.id.trim() ? rawProject.id : `research-migrated-${validProjects.length}`;
+      const seed = typeof rawProject.seed === 'string' && rawProject.seed.trim() ? rawProject.seed : String(state.seed);
+      const baseTitle = typeof rawProject.title === 'string' && rawProject.title.trim() ? rawProject.title : 'Investigación heredada';
+      const baseDescription = typeof rawProject.description === 'string' && rawProject.description.trim()
+        ? rawProject.description
+        : 'Proyecto migrado al sistema de investigación por tiempo.';
+      const targetId = typeof rawProject.targetId === 'string' && rawProject.targetId.trim() ? rawProject.targetId : undefined;
+      const createdAtTick = typeof rawProject.createdAtTick === 'number' && Number.isFinite(rawProject.createdAtTick)
+        ? Math.max(0, Math.floor(rawProject.createdAtTick))
+        : 0;
+      const legacyDomain = getLegacyResearchDomain(rawBlueprintId);
+      if (legacyDomain) {
+        const legacyRecipes = getLegacyResearchRecipeIds(rawBlueprintId).filter((recipeId) => knownRecipeIds.has(recipeId));
+        if (legacyRecipes.length === 0) continue;
+        const progress = typeof rawProject.progress === 'number' && Number.isFinite(rawProject.progress) ? Math.max(0, rawProject.progress) : 0;
+        const requiredProgress = typeof rawProject.requiredProgress === 'number' && Number.isFinite(rawProject.requiredProgress) && rawProject.requiredProgress > 0
+          ? rawProject.requiredProgress
+          : 1;
+        const ratio = Math.min(1, progress / requiredProgress);
+        const completed = rawProject.status === 'completed' || ratio >= 1;
+        const requiredHours = Math.max(1, getLegacyResearchHours(rawBlueprintId));
+        const completedAtTick = completed
+          ? (typeof rawProject.completedAtTick === 'number' && Number.isFinite(rawProject.completedAtTick)
+            ? Math.max(createdAtTick, Math.floor(rawProject.completedAtTick))
+            : Math.max(createdAtTick, worldTick))
+          : undefined;
+        for (const recipeId of legacyRecipes) {
+          const recipe = CRAFTING_RECIPES.find((entry) => entry.id === recipeId);
+          const domain = getResearchDomainForRecipe(recipeId) ?? legacyDomain;
+          if (!recipe || !validDomains.has(domain)) continue;
+          const project: Record<string, unknown> = {
+            id: qualifyProjectId(legacyRecipes.length === 1 ? baseId : `${baseId}:${recipeId}`),
+            seed,
+            method,
+            domain,
+            blueprintId: `research-${recipeId}`,
+            title: `${recipe.name} · ${baseTitle}`,
+            description: baseDescription,
+            elapsedHours: completed ? requiredHours : Math.min(Math.max(0, Math.floor(ratio * requiredHours)), Math.max(0, requiredHours - 1)),
+            requiredHours,
+            status: completed ? 'completed' : 'active',
+            createdAtTick,
+            ...(targetId ? { targetId } : {}),
+            ...(completedAtTick !== undefined ? { completedAtTick } : {}),
+            ...(method === 'information_theft' && rawProject.compromised === true ? { compromised: true } : {}),
+          };
+          if (completed) unlockRecipes([recipeId]);
+          validProjects.push(project);
+        }
+        continue;
+      }
+
+      // Ya usa un plano por receta (posible guardado v14 en migración forzada o parcial).
+      const recipeId = getResearchRecipeIdFromBlueprint(rawBlueprintId);
+      const recipe = recipeId ? CRAFTING_RECIPES.find((entry) => entry.id === recipeId) : undefined;
+      const domain = recipeId ? getResearchDomainForRecipe(recipeId) : undefined;
+      if (!recipe || !recipeId || !domain || !validDomains.has(domain)) continue;
+      const requiredHours = typeof rawProject.requiredHours === 'number' && Number.isFinite(rawProject.requiredHours) && rawProject.requiredHours >= 1
+        ? Math.min(MAX_RESEARCH_HOURS, Math.max(1, Math.round(rawProject.requiredHours)))
+        : Math.max(1, getLegacyResearchHours(rawBlueprintId));
+      const completed = rawProject.status === 'completed'
+        || (typeof rawProject.elapsedHours === 'number' && Number.isFinite(rawProject.elapsedHours) && rawProject.elapsedHours >= requiredHours);
+      const elapsedHours = completed
+        ? requiredHours
+        : (typeof rawProject.elapsedHours === 'number' && Number.isFinite(rawProject.elapsedHours)
+          ? Math.min(requiredHours - 1, Math.max(0, Math.floor(rawProject.elapsedHours)))
+          : 0);
+      const completedAtTick = completed
+        ? (typeof rawProject.completedAtTick === 'number' && Number.isFinite(rawProject.completedAtTick)
+          ? Math.max(createdAtTick, Math.floor(rawProject.completedAtTick))
+          : Math.max(createdAtTick, worldTick))
+        : undefined;
+      const project: Record<string, unknown> = {
+        id: qualifyProjectId(baseId),
+        seed,
+        method,
+        domain,
+        blueprintId: `research-${recipeId}`,
+        title: baseTitle,
+        description: baseDescription,
+        elapsedHours,
+        requiredHours,
+        status: completed ? 'completed' : 'active',
+        createdAtTick,
+        ...(targetId ? { targetId } : {}),
+        ...(completedAtTick !== undefined ? { completedAtTick } : {}),
+        ...(method === 'information_theft' && rawProject.compromised === true ? { compromised: true } : {}),
+      };
+      if (completed) unlockRecipes([recipeId]);
+      validProjects.push(project);
     }
-    state.researchProjects = validResearchProjects as unknown as GameState['researchProjects'];
+    state.researchProjects = validProjects as unknown as GameState['researchProjects'];
   } else {
     // Versión actual: validación estricta de proyectos de investigación.
     const researchProjects = recordArray(state.researchProjects, 'researchProjects', [
       'id', 'seed', 'method', 'domain', 'blueprintId', 'title', 'description', 'status',
     ]);
     const projectIds = new Set<string>();
+    const activeBlueprintIds = new Set<string>();
     const validResearchMethods = new Set<string>(RESEARCH_METHODS.map((method) => method.id));
+    const validDomains = new Set<string>(['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina']);
     for (const [index, project] of researchProjects.entries()) {
       const path = `researchProjects[${index}]`;
       for (const key of ['id', 'seed', 'blueprintId', 'title', 'description'] as const) stringField(project, key, path);
       if (projectIds.has(project.id as string)) throw new Error(`${path}.id está duplicado.`);
       projectIds.add(project.id as string);
       if (!validResearchMethods.has(String(project.method))) throw new Error(`${path}.method no es válido.`);
-      if (!['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina'].includes(String(project.domain))) throw new Error(`${path}.domain no es válido.`);
-      const blueprint = getResearchBlueprintById(project.blueprintId as string);
-      if (!blueprint) throw new Error(`${path}.blueprintId no existe en el catálogo de investigación.`);
-      if (project.domain !== blueprint.domain) throw new Error(`${path}.domain no coincide con el plano ${blueprint.id}.`);
-      numberField(project, 'progress', path);
-      numberField(project, 'requiredProgress', path);
+      if (!validDomains.has(String(project.domain))) throw new Error(`${path}.domain no es válido.`);
+      const recipeId = getResearchRecipeIdFromBlueprint(project.blueprintId as string);
+      const recipeDomain = recipeId ? getResearchDomainForRecipe(recipeId) : undefined;
+      if (!recipeId || !recipeDomain) throw new Error(`${path}.blueprintId no existe en el catálogo de investigación.`);
+      if (project.domain !== recipeDomain) throw new Error(`${path}.domain no coincide con el plano ${String(project.blueprintId)}.`);
+      numberField(project, 'elapsedHours', path);
+      numberField(project, 'requiredHours', path);
       numberField(project, 'createdAtTick', path);
-      boundedNumberField(project, 'requiredProgress', path, 1, 100);
-      boundedNumberField(project, 'progress', path, 0, project.requiredProgress as number);
+      boundedNumberField(project, 'requiredHours', path, 1, MAX_RESEARCH_HOURS);
+      if (!Number.isInteger(project.requiredHours)) throw new Error(`${path}.requiredHours debe ser un entero.`);
+      boundedNumberField(project, 'elapsedHours', path, 0, project.requiredHours as number);
+      if (!Number.isInteger(project.elapsedHours)) throw new Error(`${path}.elapsedHours debe ser un entero.`);
       boundedNumberField(project, 'createdAtTick', path, 0, Number.MAX_SAFE_INTEGER);
       optionalStringField(project, 'targetId', path);
       if (project.completedAtTick !== undefined) boundedNumberField(project, 'completedAtTick', path, 0, Number.MAX_SAFE_INTEGER);
+      if (project.compromised !== undefined && typeof project.compromised !== 'boolean') throw new Error(`${path}.compromised debe ser booleano.`);
+      if (project.compromised === true && project.method !== 'information_theft') throw new Error(`${path}.compromised solo aplica a robo de información.`);
+      if (!['active', 'completed'].includes(String(project.status))) throw new Error(`${path}.status no es válido.`);
+      const missingRecipes = getBlueprintRecipeIds(project.blueprintId as string).filter((id) => !unlockedRecipeSet.has(id));
       if (project.status === 'completed') {
-        if (project.progress !== project.requiredProgress) throw new Error(`${path} figura completado sin alcanzar el progreso requerido.`);
-        const missingRecipes = getBlueprintRecipeIds(blueprint.id).filter((recipeId) => !unlockedRecipeSet.has(recipeId));
+        if (project.elapsedHours !== project.requiredHours) throw new Error(`${path} figura completado sin completar las horas requeridas.`);
         if (missingRecipes.length > 0) {
           throw new Error(`${path} figura completado sin los planos desbloqueados: ${missingRecipes.join(', ')}.`);
         }
+      } else {
+        if (Number(project.elapsedHours) >= Number(project.requiredHours)) throw new Error(`${path} sigue activo con las horas completadas.`);
+        if (project.completedAtTick !== undefined) throw new Error(`${path} activo no puede tener completedAtTick.`);
+        if (activeBlueprintIds.has(project.blueprintId as string)) throw new Error(`${path}.blueprintId tiene más de un proyecto activo.`);
+        if (missingRecipes.length === 0) throw new Error(`${path} sigue activo pero sus planos ya están desbloqueados.`);
+        activeBlueprintIds.add(project.blueprintId as string);
       }
     }
     state.researchProjects = researchProjects as unknown as GameState['researchProjects'];
   }
+  state.unlockedRecipeIds = unlockedRecipeIds;
   for (const scar of scars) {
     if (scar.collapsed === true || scar.state === 'sellada' || (typeof scar.instability === 'number' && scar.instability >= 100)) {
       scar.collapsed = true;
