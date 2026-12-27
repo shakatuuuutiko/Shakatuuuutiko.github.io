@@ -231,6 +231,8 @@ export interface Building {
   era: 'precolapso' | 'hibrido' | 'reconstruccion';
   services: string[];
   factionControl?: string;
+  /** Identificador del personaje que se apropió del edificio/vehículo, si corresponde. */
+  ownerId?: string;
 }
 
 export interface Settlement {

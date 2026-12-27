@@ -1,7 +1,7 @@
 import { createRng, forkSeed } from './random';
 import { isScarAccessible } from './scars';
 import { corpsesInSector } from './fieldObjects';
-import type { Environment, GameState, Location } from './types';
+import type { Building, Environment, GameState, Location } from './types';
 
 export type LocalPlaceKind =
   | 'nucleo'
@@ -23,6 +23,8 @@ export interface LocalPlaceAction {
   id: string;
   label: string;
   actionType: 'use' | 'repair' | 'appropriate' | 'investigate' | 'recycle' | 'travel' | 'collect' | 'forage' | 'scan' | 'hunt';
+  /** Identificador del objetivo del motor (id del edificio o ubicación). Undefined para acciones de servicio sin objetivo de edificio. */
+  targetId?: string;
   disabled?: boolean;
   disabledReason?: string;
 }
@@ -122,6 +124,48 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+/** Tipos de edificio que representan realmente una nave o vehículo (no solo un nombre con el prefijo "Nave"). */
+const SHIP_TYPE_TERMS = ['nave', 'casco', 'dique', 'hangar', 'astillero', 'muelle'];
+
+export function isShipBuilding(building: Building): boolean {
+  const bType = building.type.toLowerCase();
+  return SHIP_TYPE_TERMS.some((term) => bType.includes(term));
+}
+
+function isWorkshopBuilding(building: Building): boolean {
+  const bType = building.type.toLowerCase();
+  const bName = building.name.toLowerCase();
+  const bDesc = building.description.toLowerCase();
+  return bType.includes('taller') || bName.includes('taller') || bDesc.includes('repar');
+}
+
+function isLabBuilding(building: Building): boolean {
+  const bType = building.type.toLowerCase();
+  const bName = building.name.toLowerCase();
+  const bDesc = building.description.toLowerCase();
+  return bType.includes('laboratorio') || bName.includes('laboratorio') || bDesc.includes('investig');
+}
+
+function isRecycleBuilding(building: Building): boolean {
+  const bType = building.type.toLowerCase();
+  const bName = building.name.toLowerCase();
+  const bDesc = building.description.toLowerCase();
+  return bType.includes('depósito') || bName.includes('chatarra') || bName.includes('depósito') || bDesc.includes('recicl');
+}
+
+function isMedicalBuilding(building: Building): boolean {
+  const bType = building.type.toLowerCase();
+  const bName = building.name.toLowerCase();
+  const bDesc = building.description.toLowerCase();
+  return bType.includes('clínica') || bName.includes('clínica') || bName.includes('médico') || bDesc.includes('cur');
+}
+
+function isTransitBuilding(building: Building): boolean {
+  const bType = building.type.toLowerCase();
+  const bName = building.name.toLowerCase();
+  return bName.includes('estación') || bName.includes('andén') || bName.includes('muelle') || bType.includes('transito');
+}
+
 /** Builds a deterministic, sector-local map of the places inside the current settlement or zone. */
 export function getLocalPlaces(state: GameState): LocalPlace[] {
   const location: Location | undefined = state.locations.find((entry) => entry.id === state.currentLocationId);
@@ -146,51 +190,55 @@ export function getLocalPlaces(state: GameState): LocalPlace[] {
 
   for (const building of location.buildings) {
     const buildingActions: LocalPlaceAction[] = [];
-    const bName = building.name.toLowerCase();
-    const bType = building.type.toLowerCase();
-    const bDesc = building.description.toLowerCase();
-    const isShip = bName.includes('nave') || bName.includes('espacial') || bType.includes('nave') || bDesc.includes('nave');
-    const isWorkshop = bName.includes('taller') || bType.includes('taller') || bDesc.includes('repar');
-    const isLab = bName.includes('laboratorio') || bType.includes('laboratorio') || bDesc.includes('investig');
-    const isRecycle = bName.includes('chatarra') || bName.includes('depósito') || bType.includes('depósito') || bDesc.includes('recicl');
-    const isMedical = bName.includes('clínica') || bName.includes('médico') || bType.includes('clínica') || bDesc.includes('cur');
-    const isTransit = bName.includes('estación') || bName.includes('andén') || bName.includes('muelle') || bType.includes('transito');
+    const isShip = isShipBuilding(building);
+    const isWorkshop = isWorkshopBuilding(building);
+    const isLab = isLabBuilding(building);
+    const isRecycle = isRecycleBuilding(building);
+    const isMedical = isMedicalBuilding(building);
+    const isTransit = isTransitBuilding(building);
+
+    const baseKind = isShip ? 'nave' : isWorkshop ? 'taller' : isLab ? 'laboratorio' : isRecycle ? 'reciclaje' : isMedical ? 'servicio' : 'servicio';
 
     if (isShip) {
       buildingActions.push(
-        { id: `use:${building.id}`, label: 'Usar nave', actionType: 'use' },
-        { id: `repair:${building.id}`, label: 'Reparar nave', actionType: 'repair' },
-        { id: `appropriate:${building.id}`, label: 'Apropiarse', actionType: 'appropriate' },
-        { id: `investigate:${building.id}`, label: 'Investigar', actionType: 'investigate' },
-        { id: `recycle:${building.id}`, label: 'Reciclar', actionType: 'recycle' }
+        { id: 'use', label: 'Usar nave', actionType: 'use', targetId: building.id },
+        { id: 'repair', label: 'Reparar nave', actionType: 'repair', targetId: building.id },
+        { id: 'appropriate', label: 'Apropiarse', actionType: 'appropriate', targetId: building.id },
+        { id: 'investigate', label: 'Investigar', actionType: 'investigate', targetId: building.id },
+        { id: 'recycle', label: 'Reciclar', actionType: 'recycle', targetId: building.id }
       );
     } else if (isWorkshop) {
       buildingActions.push(
-        { id: `repair:${building.id}`, label: 'Reparar equipo', actionType: 'repair' },
-        { id: `recycle:${building.id}`, label: 'Reciclar piezas', actionType: 'recycle' }
+        { id: 'repair', label: 'Reparar equipo', actionType: 'repair', targetId: building.id },
+        { id: 'recycle', label: 'Reciclar piezas', actionType: 'recycle', targetId: building.id }
       );
     } else if (isLab) {
       buildingActions.push(
-        { id: `investigate:${building.id}`, label: 'Investigar tecnología', actionType: 'investigate' }
+        { id: 'investigate', label: 'Investigar tecnología', actionType: 'investigate', targetId: building.id }
       );
     } else if (isRecycle) {
       buildingActions.push(
-        { id: `recycle:${building.id}`, label: 'Reciclar materiales', actionType: 'recycle' }
+        { id: 'recycle', label: 'Reciclar materiales', actionType: 'recycle', targetId: building.id }
       );
     } else if (isMedical) {
       buildingActions.push(
-        { id: `use:${building.id}`, label: 'Curarse', actionType: 'use' }
+        { id: 'use', label: 'Curarse', actionType: 'use', targetId: building.id }
       );
     } else if (isTransit) {
-      buildingActions.push(
-        { id: `travel:${building.id}`, label: 'Viajar rápido', actionType: 'travel' }
-      );
+      buildingActions.push({
+        id: 'travel',
+        label: 'Viajar rápido',
+        actionType: 'travel',
+        disabled: true,
+        disabledReason: 'Los viajes entre sectores se hacen desde el mapa de rutas regionales.',
+        targetId: building.id,
+      });
     }
 
     spots.push({
       id: `${location.id}:building:${building.id}`,
       name: building.name,
-      kind: isShip ? 'nave' : isWorkshop ? 'taller' : isLab ? 'laboratorio' : isRecycle ? 'reciclaje' : isMedical ? 'servicio' : 'servicio',
+      kind: baseKind,
       description: building.description,
       services: [...building.services],
       status: `CONDICIÓN ${building.condition}%`,
@@ -205,6 +253,16 @@ export function getLocalPlaces(state: GameState): LocalPlace[] {
     [candidateSpots[index], candidateSpots[swap]] = [candidateSpots[swap]!, candidateSpots[index]!];
   }
   for (const [name, kind, description, actions] of candidateSpots.slice(0, 3)) {
+    const civicActions: LocalPlaceAction[] = [];
+    for (const action of actions) {
+      // Los puntos cívicos son servicios sin un edificio objetivo real. Las acciones que requieren
+      // un edificio (nave, taller, laboratorio, reciclaje) se deshabilitan; las de recolección,
+      // rastreo, escaneo y recolección de cuerpos no necesitan objetivo de edificio.
+      const needsBuilding = action.actionType === 'use' || action.actionType === 'repair' || action.actionType === 'appropriate' || action.actionType === 'investigate' || action.actionType === 'recycle' || action.actionType === 'travel';
+      civicActions.push(needsBuilding
+        ? { ...action, disabled: true, disabledReason: 'Este punto de servicio no tiene un edificio objetivo asignado en el sector.' }
+        : { ...action, targetId: undefined });
+    }
     spots.push({
       id: `${location.id}:spot:${name}`,
       name,
@@ -212,7 +270,7 @@ export function getLocalPlaces(state: GameState): LocalPlace[] {
       description,
       services: [],
       status: kind === 'mercado' && settlement ? `${settlement.market.length} referencias` : 'PUNTO LOCAL',
-      actions,
+      actions: civicActions,
       sourceId: undefined,
     });
   }

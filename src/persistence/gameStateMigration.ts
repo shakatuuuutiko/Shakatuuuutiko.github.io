@@ -558,6 +558,7 @@ export function migrateGameState(value: unknown): GameState {
     for (const [buildingIndex, building] of buildings.entries()) {
       numberField(building, 'condition', `locations[${index}].buildings[${buildingIndex}]`, 0);
       stringArray(building.services, `locations[${index}].buildings[${buildingIndex}].services`);
+      optionalStringField(building, 'ownerId', `locations[${index}].buildings[${buildingIndex}]`);
     }
     for (const connection of location.connections as string[]) if (!locationIds.has(connection)) throw new Error(`La ruta ${connection} no existe en el mapa.`);
   }

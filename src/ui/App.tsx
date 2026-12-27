@@ -926,7 +926,7 @@ function LocalPlaceMarker({ place, onAction }: { place: LocalPlace; onAction: (a
   const PrimaryIcon = primaryAction ? localActionIcon(primaryAction) : null;
   return <div className={`local-place kind-${place.kind}`} style={{ left: `${place.x}%`, top: `${place.y}%` }} title={`${place.name} · ${place.status} · ${place.description}`}>
     <span className="place-point" /><span className="place-label">{place.name}</span>
-    {primaryAction && PrimaryIcon && <button type="button" className="place-action-btn" aria-label={`${primaryAction.label} · ${place.name}`} onClick={() => onAction(primaryAction.id, place.sourceId ?? place.id)} title={primaryAction.label}><PrimaryIcon size={12} strokeWidth={2} /></button>}
+    {primaryAction && PrimaryIcon && <button type="button" className="place-action-btn" aria-label={`${primaryAction.label} · ${place.name}`} onClick={() => onAction(primaryAction.id, primaryAction.targetId ?? place.sourceId ?? place.id)} title={primaryAction.disabledReason || primaryAction.label} disabled={Boolean(primaryAction.disabled)}><PrimaryIcon size={12} strokeWidth={2} /></button>}
     {place.actions.length > 1 && <span className="place-action-count" title={place.actions.slice(1).map((action) => action.label).join(' · ')}>+{place.actions.length - 1}</span>}
   </div>;
 }
@@ -960,18 +960,18 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
   const coords = new Map(positions.map(({ entry, x, y }) => [entry.id, { x, y }]));
   const links = locations.flatMap((entry) => entry.connections.filter((target) => entry.id < target).map((target) => [entry.id, target] as const));
   const canReach = (locationId: string) => Boolean(current && !state.expedition && locationId !== current.id && (current.connections.length === 0 || current.connections.includes(locationId)));
-  const handlePlaceAction = (actionId: string, targetId: string) => {
-    if (actionId === 'setHomeBase') act({ type: 'setHomeBase', locationId: targetId });
-    else if (actionId === 'claimOutpost') act({ type: 'claimOutpost', locationId: targetId });
+  const handlePlaceAction = (actionId: string, targetId?: string) => {
+    if (actionId === 'setHomeBase') act({ type: 'setHomeBase', locationId: targetId ?? '' });
+    else if (actionId === 'claimOutpost') act({ type: 'claimOutpost', locationId: targetId ?? '' });
     else if (actionId === 'travel') {
       const targetLocation = state.locations.find((entry) => entry.id === targetId);
-      if (targetLocation) act({ type: 'travel', locationId: targetId });
+      if (targetLocation) act({ type: 'travel', locationId: targetLocation.id });
     }
-    else if (actionId === 'use') act({ type: 'useVehicle', targetId });
-    else if (actionId === 'repair') act({ type: 'repairVehicle', targetId });
-    else if (actionId === 'appropriate') act({ type: 'appropriateVehicle', targetId });
-    else if (actionId === 'investigate') act({ type: 'investigatePlace', targetId });
-    else if (actionId === 'recycle') act({ type: 'recyclePlace', targetId });
+    else if (actionId === 'use') act({ type: 'useVehicle', targetId: targetId ?? '' });
+    else if (actionId === 'repair') act({ type: 'repairVehicle', targetId: targetId ?? '' });
+    else if (actionId === 'appropriate') act({ type: 'appropriateVehicle', targetId: targetId ?? '' });
+    else if (actionId === 'investigate') act({ type: 'investigatePlace', targetId: targetId ?? '' });
+    else if (actionId === 'recycle') act({ type: 'recyclePlace', targetId: targetId ?? '' });
     else if (actionId === 'collect') act({ type: 'collectCorpses' });
     else if (actionId === 'forage') act({ type: 'forage' });
     else if (actionId === 'hunt') act({ type: 'searchFauna' });
@@ -988,7 +988,7 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
         {localPlaces.map((place) => <LocalPlaceMarker key={place.id} place={place} onAction={handlePlaceAction} />)}
         <div className="map-axis axis-x">LOCAL // {current?.name ?? state.seed.slice(0, 4)}</div><div className="map-axis axis-y">{current?.region ?? ''} · {String(state.day).padStart(2, '0')}</div>
       </div>
-      <div className="location-list scroll-region" role="region" aria-label="Lugares de la ciudad actual" tabIndex={0}>{localPlaces.map((place) => <div className={`location-row ${place.kind === 'nucleo' ? 'current' : ''}`} key={place.id}><div className="location-symbol">{place.kind === 'restos' ? <Skull size={15} /> : place.kind === 'nicho' ? <PawPrint size={15} /> : place.kind === 'nave' ? <Rocket size={15} /> : place.kind === 'taller' ? <Wrench size={15} /> : place.kind === 'laboratorio' ? <Cpu size={15} /> : place.kind === 'reciclaje' ? <Recycle size={15} /> : place.kind === 'vivienda' ? <Home size={15} /> : place.kind === 'puesto' ? <MapPin size={15} /> : <MapPin size={15} />}</div><div className="location-data"><b>{place.name}</b><span>{place.description}{place.services.length ? ` · ${place.services.join(', ')}` : ''}</span></div><div className="location-status">{place.status}</div><div className="place-actions">{place.actions.map((action) => <button key={action.id} type="button" className="place-list-action" onClick={() => handlePlaceAction(action.id, place.sourceId ?? place.id)} disabled={action.disabled}>{action.label}</button>)}</div></div>)}</div>
+      <div className="location-list scroll-region" role="region" aria-label="Lugares de la ciudad actual" tabIndex={0}>{localPlaces.map((place) => <div className={`location-row ${place.kind === 'nucleo' ? 'current' : ''}`} key={place.id}><div className="location-symbol">{place.kind === 'restos' ? <Skull size={15} /> : place.kind === 'nicho' ? <PawPrint size={15} /> : place.kind === 'nave' ? <Rocket size={15} /> : place.kind === 'taller' ? <Wrench size={15} /> : place.kind === 'laboratorio' ? <Cpu size={15} /> : place.kind === 'reciclaje' ? <Recycle size={15} /> : place.kind === 'vivienda' ? <Home size={15} /> : place.kind === 'puesto' ? <MapPin size={15} /> : <MapPin size={15} />}</div><div className="location-data"><b>{place.name}</b><span>{place.description}{place.services.length ? ` · ${place.services.join(', ')}` : ''}</span></div><div className="location-status">{place.status}</div><div className="place-actions">{place.actions.map((action) => <button key={action.id} type="button" className="place-list-action" onClick={() => handlePlaceAction(action.id, action.targetId ?? place.sourceId ?? place.id)} disabled={action.disabled} title={action.disabledReason || action.label}>{action.label}</button>)}</div></div>)}</div>
       {localCorpses.length > 0 && <div className="local-corpses"><span><Skull size={14} /> {localCorpses.length} cuerpo(s) de bestia sin recoger en {current?.name}</span><ActionButton icon={Backpack} tone="primary" disabled={Boolean(state.expedition)} onClick={() => act({ type: 'collectCorpses' })}>Recoger cuerpos</ActionButton></div>}
     </> : <>
       <div className="sector-map">

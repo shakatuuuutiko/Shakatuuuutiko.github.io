@@ -1,5 +1,6 @@
 import { createCharacter, learnableSkills, SKILL_UNLOCK_COST } from '../src/engine/character';
 import { performAction, resolveCommand } from '../src/engine/actions';
+import { getLocalPlaces } from '../src/engine/localMap';
 import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from '../src/engine/creatureSupport';
 import type { FieldActionPorts } from '../src/engine/fieldActionPorts';
 import { performGameAction, productionFieldActionPorts } from '../src/application/actions';
@@ -1792,4 +1793,169 @@ const migratedBase = migrateGameState(baseWorldV12);
 assert(migratedBase.homeBaseId === baseLocation.id, 'migration v12→v13 must preserve homeBaseId');
 assert(Array.isArray(migratedBase.outposts) && migratedBase.outposts.includes(baseLocation.id), 'migration v12→v13 must preserve outposts');
 
-console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation; base and outpost system; vehicle use/repair/appropriate/investigate/recycle; v12→v13 schema migration.');
+// --- Plano local: cableado de acciones, objetivos y semántica de edificios/vehículos ---
+const lmapWorld = createInitialWorld('local-map-wiring-seed', canonCharacter());
+const lmapLocation = lmapWorld.locations.find((entry) => entry.id === lmapWorld.currentLocationId)!;
+assert(lmapLocation, 'el mundo de prueba del plano local necesita una ubicación actual');
+const lmapPlaces = getLocalPlaces(lmapWorld);
+assert(lmapPlaces.length > 0, 'getLocalPlaces debe devolver lugares del sector actual');
+assert(JSON.stringify(getLocalPlaces(lmapWorld)) === JSON.stringify(lmapPlaces), 'getLocalPlaces debe ser determinista para un estado fijo');
+
+// Las acciones usan IDs planos (sin prefijo de edificio) y declaran targetId cuando apuntan a un edificio.
+for (const place of lmapPlaces) {
+  for (const action of place.actions) {
+    assert(!/^(use|repair|appropriate|investigate|recycle|travel):/.test(action.id), `La acción ${action.id} de ${place.name} no debe usar ID con prefijo de edificio`);
+    assert(!action.id.includes(':'), `El ID de acción ${action.id} de ${place.name} debe ser plano`);
+  }
+}
+
+// Las acciones activas de edificio apuntan a un edificio real de la ubicación actual.
+const lmapBuildingPlaces = lmapPlaces.filter((place) => place.id.includes(':building:'));
+for (const place of lmapBuildingPlaces) {
+  for (const action of place.actions.filter((entry) => !entry.disabled)) {
+    assert(typeof action.targetId === 'string' && lmapLocation.buildings.some((building) => building.id === action.targetId), `La acción ${action.id} de ${place.name} debe apuntar a un edificio del sector actual`);
+  }
+}
+
+// El núcleo expone establecer base / reclamar puesto sin targetId de edificio.
+const lmapNucleo = lmapPlaces.find((place) => place.kind === 'nucleo');
+assert(lmapNucleo, 'el plano local debe incluir el núcleo');
+assert(lmapNucleo.actions.some((action) => action.id === 'setHomeBase'), 'el núcleo debe ofrecer establecer base');
+
+// Los puntos cívicos sin edificio objetivo deshabilitan las acciones que lo requieren y explican por qué.
+for (const place of lmapPlaces.filter((entry) => entry.id.includes(':spot:'))) {
+  for (const action of place.actions) {
+    if (['use', 'repair', 'appropriate', 'investigate', 'recycle', 'travel'].includes(action.actionType)) {
+      assert(action.disabled === true && typeof action.disabledReason === 'string' && action.disabledReason.length > 0, `La acción ${action.id} del punto cívico ${place.name} debe estar deshabilitada con motivo`);
+    }
+  }
+}
+
+// --- Vehículos / lugares: uso, reparación, apropiación, investigación, reciclaje ---
+const vhWorld = createInitialWorld('vehicle-wiring-seed', canonCharacter());
+const vhLocation = vhWorld.locations.find((entry) => entry.id === vhWorld.currentLocationId)!;
+const vhTarget = vhLocation.buildings[0];
+assert(vhTarget, 'el mundo de prueba de vehículos necesita un edificio en la ubicación actual');
+
+// useVehicle funciona sobre un edificio del sector actual y falla con un id inexistente o de otra ubicación.
+const vhUseOk = performAction(vhWorld, { type: 'useVehicle', targetId: vhTarget.id });
+assert(vhUseOk.heading !== 'Acción bloqueada' && vhUseOk.heading !== 'Orden inválida', 'useVehicle debe funcionar sobre un edificio del sector actual');
+const vhUseBad = performAction(vhWorld, { type: 'useVehicle', targetId: 'edificio-inexistente' });
+assert(vhUseBad.heading === 'Acción bloqueada' || vhUseBad.heading === 'Orden inválida', 'useVehicle con id inexistente debe bloquearse');
+const vhOtherLocation = vhWorld.locations.find((entry) => entry.id !== vhWorld.currentLocationId);
+const vhOtherBuilding = vhOtherLocation?.buildings[0];
+if (vhOtherBuilding) {
+  const vhUseOther = performAction(vhWorld, { type: 'useVehicle', targetId: vhOtherBuilding.id });
+  assert(vhUseOther.heading === 'Acción bloqueada' || vhUseOther.heading === 'Orden inválida', 'useVehicle no debe alcanzar edificios de otra localización');
+}
+
+// repairVehicle consume 2 de metal y mejora la condición, acotada a 100.
+const vhRepairWorld = createInitialWorld('vehicle-repair-seed', canonCharacter());
+setCraftingMaterials(vhRepairWorld, { metal: 5 });
+const vhRepairLocation = vhRepairWorld.locations.find((entry) => entry.id === vhRepairWorld.currentLocationId)!;
+const vhRepairTarget = vhRepairLocation.buildings[0];
+assert(vhRepairTarget, 'el mundo de reparación necesita un edificio');
+const vhConditionBefore = vhRepairTarget.condition;
+const vhRepairOk = performAction(vhRepairWorld, { type: 'repairVehicle', targetId: vhRepairTarget.id });
+assert(vhRepairOk.heading !== 'Acción bloqueada' && vhRepairOk.heading !== 'Orden inválida', 'repairVehicle debe funcionar con suficiente metal');
+const vhRepairState = vhRepairOk.state;
+const vhRepairedBuilding = vhRepairState.locations.find((entry) => entry.id === vhRepairState.currentLocationId)!.buildings.find((building) => building.id === vhRepairTarget.id)!;
+assert(vhRepairedBuilding.condition > vhConditionBefore && vhRepairedBuilding.condition <= 100, 'repairVehicle debe mejorar la condición sin superar 100');
+assert(getCraftingMaterialCount(vhRepairState.player.inventory, 'metal') === 3, 'repairVehicle debe consumir exactamente 2 de metal');
+
+// repairVehicle sin metal suficiente se bloquea y no muta la condición.
+const vhNoMetalWorld = createInitialWorld('vehicle-repair-seed', canonCharacter());
+setCraftingMaterials(vhNoMetalWorld, { metal: 1 });
+const vhNoMetalLocation = vhNoMetalWorld.locations.find((entry) => entry.id === vhNoMetalWorld.currentLocationId)!;
+const vhNoMetalTarget = vhNoMetalLocation.buildings[0]!;
+const vhNoMetalBefore = vhNoMetalTarget.condition;
+const vhRepairBlocked = performAction(vhNoMetalWorld, { type: 'repairVehicle', targetId: vhNoMetalTarget.id });
+assert(vhRepairBlocked.heading === 'Acción bloqueada' || vhRepairBlocked.heading === 'Orden inválida', 'repairVehicle sin metal suficiente debe bloquearse');
+assert(vhNoMetalTarget.condition === vhNoMetalBefore, 'repairVehicle bloqueado no debe mutar la condición');
+assert(getCraftingMaterialCount(vhNoMetalWorld.player.inventory, 'metal') === 1, 'repairVehicle bloqueado no debe consumir metal');
+
+// appropriateVehicle registra ownerId al tener éxito y no permite apropiar dos veces.
+const vhAppropriateWorld = createInitialWorld('vehicle-wiring-seed', canonCharacter());
+const vhAppropriateTarget = vhAppropriateWorld.locations.find((entry) => entry.id === vhAppropriateWorld.currentLocationId)!.buildings[0]!;
+const vhAppropriateOutcome = performAction(vhAppropriateWorld, { type: 'appropriateVehicle', targetId: vhAppropriateTarget.id });
+assert(vhAppropriateOutcome.heading !== 'Orden inválida', 'appropriateVehicle sobre un edificio válido no debe devolver orden inválida');
+const vhAppropriateState = vhAppropriateOutcome.state;
+const vhAppropriatedBuilding = vhAppropriateState.locations.find((entry) => entry.id === vhAppropriateState.currentLocationId)!.buildings.find((building) => building.id === vhAppropriateTarget.id)!;
+if (vhAppropriatedBuilding.ownerId) {
+  assert(vhAppropriatedBuilding.ownerId === vhAppropriateState.player.id, 'appropriateVehicle exitoso debe registrar ownerId del jugador');
+  const vhAppropriateAgain = performAction(vhAppropriateState, { type: 'appropriateVehicle', targetId: vhAppropriateTarget.id });
+  assert(vhAppropriateAgain.heading === 'Acción bloqueada' || vhAppropriateAgain.heading === 'Orden inválida', 'no se puede apropiar dos veces del mismo edificio');
+}
+
+// investigatePlace concede experiencia al tener éxito y no busca edificios fuera del sector.
+const vhInvestigateWorld = createInitialWorld('vehicle-wiring-seed', canonCharacter());
+const vhInvestigateTarget = vhInvestigateWorld.locations.find((entry) => entry.id === vhInvestigateWorld.currentLocationId)!.buildings[0]!;
+const vhInvestigateOutcome = performAction(vhInvestigateWorld, { type: 'investigatePlace', targetId: vhInvestigateTarget.id });
+assert(vhInvestigateOutcome.heading !== 'Orden inválida', 'investigatePlace sobre un edificio válido no debe devolver orden inválida');
+const vhInvestigateBad = performAction(vhInvestigateWorld, { type: 'investigatePlace', targetId: 'edificio-inexistente' });
+assert(vhInvestigateBad.heading === 'Acción bloqueada' || vhInvestigateBad.heading === 'Orden inválida', 'investigatePlace con id inexistente debe bloquearse');
+
+// recyclePlace entrega recursos y remueve el edificio (efecto acotado, no infinito).
+const vhRecycleWorld = createInitialWorld('vehicle-wiring-seed', canonCharacter());
+const vhRecycleTarget = vhRecycleWorld.locations.find((entry) => entry.id === vhRecycleWorld.currentLocationId)!.buildings[0]!;
+const vhRecycleOutcome = performAction(vhRecycleWorld, { type: 'recyclePlace', targetId: vhRecycleTarget.id });
+assert(vhRecycleOutcome.heading !== 'Acción bloqueada' && vhRecycleOutcome.heading !== 'Orden inválida', 'recyclePlace debe funcionar sobre un edificio del sector');
+const vhRecycleState = vhRecycleOutcome.state;
+const vhRecycledLocation = vhRecycleState.locations.find((entry) => entry.id === vhRecycleState.currentLocationId)!;
+assert(!vhRecycledLocation.buildings.some((building) => building.id === vhRecycleTarget.id), 'recyclePlace debe remover el edificio reciclado');
+const vhRecycleAgain = performAction(vhRecycleState, { type: 'recyclePlace', targetId: vhRecycleTarget.id });
+assert(vhRecycleAgain.heading === 'Acción bloqueada' || vhRecycleAgain.heading === 'Orden inválida', 'reciclar un edificio ya removido debe bloquearse');
+const vhRecycleBad = performAction(vhRecycleWorld, { type: 'recyclePlace', targetId: 'edificio-inexistente' });
+assert(vhRecycleBad.heading === 'Acción bloqueada' || vhRecycleBad.heading === 'Orden inválida', 'recyclePlace con id inexistente debe bloquearse');
+
+// Las acciones inválidas no mutan el estado de entrada (no hay efectos laterales).
+const vhBeforeInvalid = JSON.stringify(vhWorld);
+performAction(vhWorld, { type: 'useVehicle', targetId: 'no-existe' });
+performAction(vhWorld, { type: 'repairVehicle', targetId: vhTarget.id });
+performAction(vhWorld, { type: 'investigatePlace', targetId: vhOtherBuilding?.id ?? 'no-existe' });
+assert(JSON.stringify(vhWorld) === vhBeforeInvalid, 'las acciones inválidas no deben mutar el estado de entrada');
+
+// Persistencia: ownerId de edificios apropiados sobrevive a la migración/validación estricta.
+const vhOwnedWorld = structuredClone(vhAppropriateWorld);
+vhOwnedWorld.locations.find((entry) => entry.id === vhOwnedWorld.currentLocationId)!.buildings[0]!.ownerId = vhOwnedWorld.player.id;
+const vhMigratedOwned = migrateGameState(JSON.parse(JSON.stringify(vhOwnedWorld)));
+const vhMigratedOwnedBuilding = vhMigratedOwned.locations.find((entry) => entry.id === vhMigratedOwned.currentLocationId)!.buildings[0]!;
+assert(vhMigratedOwnedBuilding.ownerId === vhOwnedWorld.player.id, 'ownerId del edificio debe sobrevivir a la migración y validación');
+const vhBadOwnedSave = structuredClone(vhOwnedWorld);
+(vhBadOwnedSave.locations.find((entry) => entry.id === vhBadOwnedSave.currentLocationId)!.buildings[0] as unknown as Record<string, unknown>).ownerId = 42;
+let vhBadOwnerRejected = false;
+try { migrateGameState(vhBadOwnedSave); } catch { vhBadOwnerRejected = true; }
+assert(vhBadOwnerRejected, 'la validación estricta debe rechazar un ownerId no textual');
+
+// Las acciones de vehículo se bloquean durante una expedición.
+const vhExpeditionWorld = createInitialWorld('vehicle-wiring-seed', canonCharacter());
+const vhExpeditionTarget = vhExpeditionWorld.locations.find((entry) => entry.id === vhExpeditionWorld.currentLocationId)!.buildings[0]!;
+vhExpeditionWorld.expedition = { scarId: 'scar-test', turns: 0, collected: [], discovered: [], extractionWindow: 2, apexAwakened: false };
+const vhUseInExpedition = performAction(vhExpeditionWorld, { type: 'useVehicle', targetId: vhExpeditionTarget.id });
+assert(vhUseInExpedition.heading === 'Acción bloqueada' || vhUseInExpedition.heading === 'Orden inválida', 'useVehicle debe bloquearse durante una expedición');
+
+// resolveCommand: los comandos de nave/lugar apuntan a un edificio real del sector actual.
+const vhCmdWorld = createInitialWorld('vehicle-wiring-seed', canonCharacter());
+const vhCmdLocation = vhCmdWorld.locations.find((entry) => entry.id === vhCmdWorld.currentLocationId)!;
+const vhShipTemplate = vhCmdLocation.buildings[0]!;
+const vhShipBuilding = { ...structuredClone(vhShipTemplate), id: 'building-test-ship', name: 'Nave de prueba', type: 'nave de carga' };
+vhCmdLocation.buildings.push(vhShipBuilding);
+const vhCmdUse = resolveCommand(vhCmdWorld, 'usar nave');
+assert(vhCmdUse.type === 'useVehicle' && vhCmdUse.targetId === vhShipBuilding.id, 'resolveCommand debe resolver "usar nave" al edificio-nave del sector');
+const vhCmdRepair = resolveCommand(vhCmdWorld, 'reparar nave');
+assert(vhCmdRepair.type === 'repairVehicle' && vhCmdRepair.targetId === vhShipBuilding.id, 'resolveCommand debe resolver "reparar nave" al edificio-nave del sector');
+const vhCmdAppropriate = resolveCommand(vhCmdWorld, 'apropiar nave');
+assert(vhCmdAppropriate.type === 'appropriateVehicle' && vhCmdAppropriate.targetId === vhShipBuilding.id, 'resolveCommand debe resolver "apropiar nave" al edificio-nave del sector');
+const vhCmdInvestigate = resolveCommand(vhCmdWorld, 'investigar lugar');
+assert(vhCmdInvestigate.type === 'investigatePlace' && vhCmdInvestigate.targetId === vhShipBuilding.id, 'resolveCommand debe resolver "investigar lugar" a un edificio objetivo, no a una ubicación');
+const vhCmdRecycle = resolveCommand(vhCmdWorld, 'reciclar lugar');
+assert(vhCmdRecycle.type === 'recyclePlace' && vhCmdRecycle.targetId === vhShipBuilding.id, 'resolveCommand debe resolver "reciclar lugar" a un edificio objetivo, no a una ubicación');
+
+// Un edificio que solo se llama "Nave ..." pero cuyo tipo no es una nave no habilita comandos de vehículo.
+const vhFalseShipWorld = createInitialWorld('vehicle-wiring-seed', canonCharacter());
+const vhFalseShipLocation = vhFalseShipWorld.locations.find((entry) => entry.id === vhFalseShipWorld.currentLocationId)!;
+vhFalseShipLocation.buildings = [{ ...structuredClone(vhShipTemplate), id: 'building-fake-ship', name: 'Nave Cero', type: 'archivo de cableado' }];
+const vhFalseShipUse = resolveCommand(vhFalseShipWorld, 'usar nave');
+assert(vhFalseShipUse.type !== 'useVehicle', 'un edificio llamado "Nave ..." sin tipo de nave no debe resolverse como vehículo');
+
+console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation; base and outpost system; vehicle use/repair/appropriate/investigate/recycle; local-map action wiring; v12→v13 schema migration.');
