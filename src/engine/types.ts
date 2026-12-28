@@ -17,7 +17,7 @@ export const MAX_BEAST_POWERS = 3;
 export const MIN_LIVE_CREATURES_PER_ZONE = 2;
 export const MAX_LIVE_CREATURES_PER_ZONE = 4;
 export const MAX_FIELD_CORPSES = 40;
-export const GAME_SCHEMA_VERSION = 14;
+export const GAME_SCHEMA_VERSION = 15;
 
 export interface FieldCache {
   /** Neutralized beast corpses left in the sector, tagged with `sector:<locationId>`. */
@@ -376,7 +376,10 @@ export interface GameState {
   hour: number;
   player: Character;
   currentLocationId: string;
+  /** Chunks whose entities are materialized in the top-level entity arrays. */
   loadedChunkIds?: string[];
+  /** Inactive/discovered chunks summarized and preserved for deterministic restoration on return. */
+  chunkStates?: WorldChunkState[];
   locations: Location[];
   creatures: Creature[];
   npcs: Npc[];

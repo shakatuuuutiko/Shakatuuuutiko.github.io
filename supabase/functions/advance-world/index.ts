@@ -6,7 +6,6 @@ import { composeGameState, splitGameState, type WorldState } from '../shared/sta
 
 const MAX_HOURS_PER_WORLD_PER_RUN = 24;
 const MAX_WORLDS_PER_RUN = 100;
-const ACTIVE_CHUNK_PRESENCE_MILLISECONDS = 2 * 60 * 1000;
 
 function requiredEnv(name: string): string {
   const value = Deno.env.get(name);
@@ -49,23 +48,18 @@ Deno.serve(async (request) => {
 
       const storedCharacters = characters.map((entry) => ({ state: entry.state as CharacterState, status: entry.status }));
       const activeCharacters = storedCharacters.filter((entry) => entry.status === 'alive').map((entry) => entry.state);
-      const activeSince = now.getTime() - ACTIVE_CHUNK_PRESENCE_MILLISECONDS;
-      const activeChunkIds = [...new Set((characters ?? [])
-        .filter((entry) => entry.status === 'alive' && entry.active_chunk_id && Date.parse(entry.last_active_at ?? '') >= activeSince)
-        .map((entry) => entry.active_chunk_id as string))];
       const protectedScarIds = new Set(activeCharacters
         .map((character) => character.expedition?.scarId)
         .filter((scarId): scarId is string => Boolean(scarId)));
       const seedCharacter = storedCharacters[0]?.state;
       if (!seedCharacter) continue;
 
-      const { data: storedChunks, error: chunkError } = activeChunkIds.length
-        ? await client.from('world_chunks').select('state').eq('world_id', world.id).in('chunk_id', activeChunkIds)
-        : { data: [], error: null };
+      const { data: storedChunks, error: chunkError } = await client.from('world_chunks')
+        .select('state').eq('world_id', world.id);
       if (chunkError) throw chunkError;
-      const activeChunks = (storedChunks ?? []).map((entry) => entry.state as WorldChunkState);
+      const worldChunks = (storedChunks ?? []).map((entry) => entry.state as WorldChunkState);
       const legacyState = state as WorldState & Partial<Pick<GameState, 'locations' | 'creatures' | 'npcs' | 'settlements' | 'scars'>>;
-      const chunksForSimulation = activeChunks.length > 0 || !legacyState.locations?.length ? activeChunks : undefined;
+      const chunksForSimulation = worldChunks.length > 0 || !legacyState.locations?.length ? worldChunks : undefined;
       let simulated: GameState = composeGameState(state, seedCharacter, chunksForSimulation);
       for (let hour = 0; hour < dueHours; hour += 1) {
         simulated = advanceWorld(simulated, protectedScarIds).state;

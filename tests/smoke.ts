@@ -6,7 +6,7 @@ import type { FieldActionPorts } from '../src/engine/fieldActionPorts';
 import { performGameAction, productionFieldActionPorts } from '../src/application/actions';
 import { advanceProductionWorld, productionWorldSimulationPorts } from '../src/application/world';
 import { isScarAccessible } from '../src/engine/scars';
-import { createInitialWorld, generateCreature, generateCreatureVariant, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldEvent } from '../src/generation/generators';
+import { createInitialWorld, generateCreature, generateCreatureVariant, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldChunk, generateWorldEvent } from '../src/generation/generators';
 import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
 import { getBiomeEnvironmentById, getBiomeIndexIds } from '../src/generation/biome-index';
 import { ANATOMY_PART_CATALOG, ANATOMY_SUBPART_CATALOG } from '../src/generation/catalog-fragments/anatomy';
@@ -30,6 +30,7 @@ import { GAME_SCHEMA_VERSION } from '../src/engine/types';
 import { DEFAULT_WORLD_THEME_ID, WORLD_THEMES, getWorldTheme, isWorldThemeId, worldProfessionLabel } from '../src/engine/multiverse';
 import { professions } from '../src/engine/character';
 import { splitGameState, composeGameState, newCharacterState } from '../supabase/functions/shared/state';
+import { chunkMapPosition, getChunkCoordinateBounds, getChunkMapEntries, getFrontierMapCoordinates, getKnownLocations } from '../src/world/chunkMap';
 import { ActionRequestError, parseAction } from '../supabase/functions/shared/actionValidation';
 import type { GameState } from '../src/engine/types';
 
@@ -39,6 +40,29 @@ function assert(condition: unknown, message: string): asserts condition {
 
 const advanceTestWorld = (current: GameState, protectedScarIds?: ReadonlySet<string>) =>
   advanceWorld(current, protectedScarIds, productionWorldSimulationPorts);
+
+function scoutFrontier(current: GameState): GameState {
+  const outcome = performGameAction(current, { type: 'scout' });
+  if (outcome.heading === 'Acción bloqueada' || outcome.heading === 'Orden inválida') {
+    throw new Error(`Scout fixture failed: ${outcome.narrative}`);
+  }
+  return outcome.state;
+}
+
+function assertArchivedActiveInvariant(game: GameState, label: string): void {
+  const activeLocation = game.locations.find((location) => location.id === game.currentLocationId);
+  assert(Boolean(activeLocation), `${label}: current location must be materialized`);
+  assert(game.loadedChunkIds?.length === 1 && game.loadedChunkIds[0] === activeLocation!.chunkId, `${label}: loadedChunkIds must contain only the active chunk`);
+  assert(game.locations.every((location) => location.chunkId === activeLocation!.chunkId), `${label}: top-level locations must belong to the active chunk`);
+  const archivedChunkIds = new Set((game.chunkStates ?? []).map((chunk) => chunk.id));
+  assert(!archivedChunkIds.has(activeLocation!.chunkId), `${label}: active chunk must not also be archived`);
+  const activeLocationIds = new Set(game.locations.map((location) => location.id));
+  const archivedLocationIds = new Set((game.chunkStates ?? []).flatMap((chunk) => chunk.locations.map((location) => location.id)));
+  for (const id of activeLocationIds) assert(!archivedLocationIds.has(id), `${label}: active location ${id} duplicated in archive`);
+  assert(game.creatures.every((creature) => activeLocationIds.has(creature.locationId) || game.scars.some((scar) => scar.id === creature.locationId)), `${label}: top-level creatures must reference the active chunk`);
+  assert(game.npcs.every((npc) => activeLocationIds.has(npc.locationId)), `${label}: top-level contacts must reference the active chunk`);
+  assert(game.settlements.every((settlement) => activeLocationIds.has(settlement.locationId)), `${label}: top-level settlements must reference the active chunk`);
+}
 
 function setCraftingMaterials(game: GameState, amounts: Record<string, number>): void {
   const location = game.locations.find((entry) => entry.id === game.currentLocationId);
@@ -113,6 +137,7 @@ delete legacyMission.progress;
 delete legacyMission.required;
 const migrated = migrateGameState(legacy);
 assert(migrated.schemaVersion === GAME_SCHEMA_VERSION && migrated.worldTick === 7 && migrated.actionCount === 7 && migrated.tick === 14 && migrated.scars[0]?.residentCreatureIds?.length && migrated.scars[0]?.createdAtTick === 7, 'legacy saves must preserve elapsed world time and action history while migrating Scar lifetime metadata');
+assert(migrated.loadedChunkIds?.length === 1 && migrated.loadedChunkIds[0] === migrated.locations[0]?.chunkId && migrated.chunkStates?.length === 0, 'legacy saves must migrate into a single active chunk with an empty archive');
 assert(migrated.missions[0]?.objectiveType === 'visit' && migrated.player.installedCyberware.length === 0, 'legacy saves must receive compatible defaults');
 assert(!('selectedPanel' in migrated) && !('narratorSettings' in migrated), 'migrated mechanical saves must exclude presentation settings');
 const legacyChunkSave = structuredClone(state) as unknown as Record<string, unknown>;
@@ -229,6 +254,18 @@ const restoredResearch = composeGameState(splitResearch.world, splitResearch.cha
 const freshCharacter = newCharacterState(createCharacter('Ivo Rook', 'Cazador de Cicatrices', 'fresh-research-character'), proceduralResearch.currentLocationId, splitResearch.world);
 const freshCharacterGame = composeGameState(splitResearch.world, freshCharacter, splitResearch.chunks);
 assert(!('researchProjects' in splitResearch.world) && restoredResearch.unlockedRecipeIds.includes(proceduralRecipeId) && freshCharacterGame.unlockedRecipeIds.length === 0, 'multiplayer research and learned plans must persist per character rather than leak through shared world state');
+assert(!('chunkStates' in splitResearch.world) && !('locations' in splitResearch.world) && splitResearch.chunks.length === 1, 'shared world state must not contain materialized or archived chunk entities');
+const scoutedShared = scoutFrontier(structuredClone(state));
+const scoutedSharedLocation = scoutedShared.chunkStates![0]!.locations[0]!;
+const sharedSplit = splitGameState(scoutedShared, scoutedShared.currentLocationId);
+assert(sharedSplit.chunks.length === 2 && sharedSplit.chunks.some((chunk) => chunk.id === scoutedSharedLocation.chunkId) && sharedSplit.chunks.some((chunk) => chunk.id === scoutedShared.loadedChunkIds![0]), 'splitting a scouted world must emit both active and archived chunks');
+const restoredScouted = composeGameState(sharedSplit.world, sharedSplit.character, sharedSplit.chunks);
+assertArchivedActiveInvariant(restoredScouted, 'composed active chunk');
+assert(restoredScouted.loadedChunkIds?.[0] === scoutedShared.loadedChunkIds?.[0] && restoredScouted.locations.length === 1 && restoredScouted.locations[0]?.id === state.currentLocationId && restoredScouted.chunkStates?.length === 1 && restoredScouted.chunkStates[0]?.id === scoutedSharedLocation.chunkId, 'composing shared state must materialize only the active chunk and keep the rest archived');
+const otherCharacterInScoutedChunk = { ...sharedSplit.character, currentLocationId: scoutedSharedLocation.id, currentChunkId: scoutedSharedLocation.chunkId! };
+const composedElsewhere = composeGameState(sharedSplit.world, otherCharacterInScoutedChunk, sharedSplit.chunks);
+assertArchivedActiveInvariant(composedElsewhere, 'composed character destination');
+assert(composedElsewhere.loadedChunkIds?.[0] === scoutedSharedLocation.chunkId && composedElsewhere.locations.length === 1 && composedElsewhere.locations[0]?.id === scoutedSharedLocation.id && composedElsewhere.chunkStates?.length === 1 && composedElsewhere.chunkStates[0]?.id === state.loadedChunkIds![0], 'composing a character in another chunk must materialize only that character chunk');
 
 const opportunityState = createInitialWorld('research-opportunity-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'research-opportunity-seed'));
 const gatedRecipes = CRAFTING_RECIPES.filter((recipe) => recipe.researchId !== undefined);
@@ -349,15 +386,103 @@ assert(!isSafeNarrativeFlavor('Una patrulla corporativa te sigue por el corredor
 assert(!isSafeNarrativeFlavor('Recuperas 3 objetos y ganas 20 créditos.'), 'AI flavor must reject invented item counts and credits');
 assert(!isSafeNarrativeFlavor('Pierdes 8 de integridad al caer.'), 'AI flavor must reject invented health changes');
 assert(JSON.stringify(state.locations) === JSON.stringify(repeated.locations), 'a fixed seed must reproduce the map');
-assert(state.loadedChunkIds?.length >= 5 && state.loadedChunkIds.length <= 8 && new Set(state.locations.map((location) => location.chunkId)).size === state.loadedChunkIds.length, 'new worlds must start with five to eight coordinate chunks');
+assert(state.locations.length === 1 && state.loadedChunkIds?.length === 1 && state.loadedChunkIds[0] === state.locations[0]?.chunkId && state.chunkStates?.length === 0, 'new worlds must materialize only the origin chunk with an empty archive');
 assert(state.locations.every((location) => Number.isSafeInteger(location.chunkX) && Number.isSafeInteger(location.chunkY) && location.chunkId === getChunkId(location.chunkX!, location.chunkY!)), 'generated locations must carry canonical chunk coordinates');
+assert(state.locations[0]?.chunkX === 0 && state.locations[0]?.chunkY === 0 && state.locations[0]?.chunkId === getChunkId(0, 0) && state.loadedChunkIds?.[0] === getChunkId(0, 0), 'new worlds must start at chunk [0, 0]');
+assertArchivedActiveInvariant(state, 'initial world');
 const otherSeedWorld = createInitialWorld('different-procedural-world', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'different-procedural-world'));
-assert(JSON.stringify(state.locations.map((location) => [location.chunkX, location.chunkY])) !== JSON.stringify(otherSeedWorld.locations.map((location) => [location.chunkX, location.chunkY])), 'different seeds must generate different chunk layouts');
+assert(state.locations[0]?.id !== otherSeedWorld.locations[0]?.id || state.locations[0]?.biomeId !== otherSeedWorld.locations[0]?.biomeId || state.locations[0]?.name !== otherSeedWorld.locations[0]?.name, 'different seeds must generate distinct origin locations');
 const startingLocation = state.locations.find((location) => location.id === state.currentLocationId)!;
-const oldChunkIds = new Set(state.loadedChunkIds);
-const scoutWithChunk = performGameAction(structuredClone(state), { type: 'scout' }).state;
-const scoutedLocation = scoutWithChunk.locations.find((location) => !state.locations.some((existing) => existing.id === location.id));
-assert(Boolean(scoutedLocation?.chunkId && !oldChunkIds.has(scoutedLocation.chunkId) && getAdjacentChunkCoordinates({ x: startingLocation.chunkX!, y: startingLocation.chunkY! }).some(({ x, y }) => x === scoutedLocation.chunkX && y === scoutedLocation.chunkY)), 'scouting must allocate a connected, previously unused neighboring chunk');
+const originChunkId = startingLocation.chunkId!;
+const scoutWithChunk = scoutFrontier(structuredClone(state));
+assertArchivedActiveInvariant(scoutWithChunk, 'scouted world');
+const scoutedChunk = scoutWithChunk.chunkStates?.[0];
+const scoutedLocation = scoutedChunk?.locations[0];
+assert(Boolean(scoutedChunk && scoutedLocation?.chunkId === scoutedChunk.id && !scoutWithChunk.locations.some((location) => location.id === scoutedLocation.id)), 'scouting must archive the newly generated chunk instead of materializing it');
+assert(scoutedLocation!.chunkId !== originChunkId && getAdjacentChunkCoordinates({ x: startingLocation.chunkX!, y: startingLocation.chunkY! }).some(({ x, y }) => x === scoutedLocation!.chunkX && y === scoutedLocation!.chunkY), 'scouting must allocate a connected, previously unused neighboring chunk');
+assert(scoutWithChunk.locations.length === 1 && scoutWithChunk.locations[0]?.id === startingLocation.id && scoutWithChunk.loadedChunkIds?.[0] === originChunkId, 'scouting must not materialize extra chunks in active state');
+const originConnections = scoutWithChunk.locations[0]?.connections ?? [];
+const scoutedConnections = scoutedChunk?.locations[0]?.connections ?? [];
+assert(originConnections.includes(scoutedLocation!.id) && scoutedConnections.includes(startingLocation.id), 'scouting must link the origin and frontier locations on both sides');
+assert(scoutedChunk?.summary && scoutedChunk.creatures.length > 0 && scoutedChunk.lastSimulatedWorldTick === scoutWithChunk.worldTick, 'archived frontier chunks must keep entities and a summary');
+const mapEntries = getChunkMapEntries(scoutWithChunk);
+const activeMapEntry = mapEntries.find((entry) => entry.active);
+const archivedMapEntry = mapEntries.find((entry) => !entry.active);
+assert(mapEntries.length === 2 && activeMapEntry?.locationId === startingLocation.id && archivedMapEntry?.locationId === scoutedLocation!.id, 'chunk map must expose the active chunk and archived chunks with their locations');
+assert(archivedMapEntry!.x === scoutedLocation!.chunkX && archivedMapEntry!.y === scoutedLocation!.chunkY && archivedMapEntry!.environment === scoutedLocation!.environment && archivedMapEntry!.summary.settlementCount === scoutedChunk!.summary.settlementCount, 'archived chunk map entries must carry real coordinates, environment and summary');
+const mapBounds = getChunkCoordinateBounds(mapEntries, 0);
+const activeMapPosition = chunkMapPosition(activeMapEntry!, mapBounds);
+const archivedMapPosition = chunkMapPosition(archivedMapEntry!, mapBounds);
+assert(mapBounds.width >= 2 && activeMapPosition.left >= 0 && activeMapPosition.left <= 100 && archivedMapPosition.left >= 0 && archivedMapPosition.left <= 100 && (activeMapPosition.left !== archivedMapPosition.left || activeMapPosition.top !== archivedMapPosition.top), 'chunk map positions must use computed bounds without capping or wrapping');
+const frontierMapCells = getFrontierMapCoordinates(mapEntries, { x: startingLocation.chunkX!, y: startingLocation.chunkY! });
+assert(frontierMapCells.length >= 3 && frontierMapCells.every((cell) => !mapEntries.some((entry) => entry.x === cell.x && entry.y === cell.y)), 'chunk map frontier must list unexplored neighboring coordinates');
+const hydratedWorld = performGameAction(structuredClone(scoutWithChunk), { type: 'travel', locationId: scoutedLocation!.id }).state;
+assertArchivedActiveInvariant(hydratedWorld, 'hydrated destination');
+assert(hydratedWorld.currentLocationId === scoutedLocation!.id && hydratedWorld.loadedChunkIds?.[0] === scoutedLocation!.chunkId && hydratedWorld.locations.some((location) => location.id === scoutedLocation!.id), 'traveling to an archived chunk must materialize that destination chunk');
+assert(hydratedWorld.chunkStates?.length === 1 && hydratedWorld.chunkStates[0]?.id === originChunkId && hydratedWorld.chunkStates[0]?.locations[0]?.id === startingLocation.id && !hydratedWorld.chunkStates.some((chunk) => chunk.id === scoutedLocation!.chunkId), 'traveling must archive the previous active chunk and remove the hydrated archive entry');
+assert(hydratedWorld.creatures.some((creature) => creature.locationId === scoutedLocation!.id) && hydratedWorld.locations[0]?.id === scoutedLocation!.id, 'hydrated chunk entities must become the active top-level entities');
+const returnedWorld = performGameAction(structuredClone(hydratedWorld), { type: 'travel', locationId: startingLocation.id }).state;
+assertArchivedActiveInvariant(returnedWorld, 'restored origin');
+assert(returnedWorld.currentLocationId === startingLocation.id && returnedWorld.loadedChunkIds?.[0] === originChunkId && returnedWorld.locations.some((location) => location.id === startingLocation.id) && returnedWorld.chunkStates?.some((chunk) => chunk.id === scoutedLocation!.chunkId), 'returning to an archived chunk must restore it deterministically');
+const validatedHydratedWorld = migrateGameState(JSON.parse(JSON.stringify(hydratedWorld)));
+assertArchivedActiveInvariant(validatedHydratedWorld, 'validated hydrated world');
+assert(validatedHydratedWorld.currentLocationId === hydratedWorld.currentLocationId && validatedHydratedWorld.loadedChunkIds?.[0] === hydratedWorld.loadedChunkIds?.[0] && validatedHydratedWorld.chunkStates?.[0]?.id === hydratedWorld.chunkStates?.[0]?.id && JSON.stringify(migrateGameState(JSON.parse(JSON.stringify(validatedHydratedWorld)))) === JSON.stringify(validatedHydratedWorld), 'v15 states with active and archived chunks must survive strict save validation and remain stable');
+const directChunkA = generateWorldChunk(state.seed, { x: 7, y: 0 }, { themeId: state.themeId, factions: state.factions, tick: state.worldTick });
+const directChunkB = generateWorldChunk(state.seed, { x: 7, y: 0 }, { themeId: state.themeId, factions: state.factions, tick: state.worldTick });
+assert(JSON.stringify(directChunkA) === JSON.stringify(directChunkB) && directChunkA.id === getChunkId(7, 0) && directChunkA.x === 7 && directChunkA.y === 0 && directChunkA.locations[0]?.chunkId === directChunkA.id, 'generateWorldChunk must deterministically materialize a chunk at its requested coordinates');
+const v14Fixture = JSON.parse(JSON.stringify(scoutWithChunk)) as Record<string, unknown>;
+const v14ArchivedChunk = (v14Fixture.chunkStates as NonNullable<GameState['chunkStates']>)[0]!;
+const v14Locations = v14Fixture.locations as GameState['locations'];
+const v14ActiveLocation = v14Locations[0]!;
+v14Fixture.schemaVersion = 14;
+delete v14Fixture.chunkStates;
+v14Fixture.loadedChunkIds = [v14ActiveLocation.chunkId, v14ArchivedChunk.id];
+for (const location of v14ArchivedChunk.locations) {
+  if (!location.connections.includes(v14ActiveLocation.id)) location.connections.push(v14ActiveLocation.id);
+  v14Locations.push(location);
+}
+if (!v14ActiveLocation.connections.includes(v14ArchivedChunk.locations[0]!.id)) v14ActiveLocation.connections.push(v14ArchivedChunk.locations[0]!.id);
+(v14Fixture.creatures as GameState['creatures']).push(...v14ArchivedChunk.creatures);
+(v14Fixture.npcs as GameState['npcs']).push(...v14ArchivedChunk.npcs);
+(v14Fixture.settlements as GameState['settlements']).push(...v14ArchivedChunk.settlements);
+(v14Fixture.scars as GameState['scars']).push(...v14ArchivedChunk.scars);
+const migratedV14 = migrateGameState(v14Fixture);
+assert(migratedV14.schemaVersion === GAME_SCHEMA_VERSION && migratedV14.locations.length === 1 && migratedV14.locations[0]?.id === v14ActiveLocation.id && migratedV14.loadedChunkIds?.length === 1 && migratedV14.loadedChunkIds[0] === v14ActiveLocation.chunkId, 'v14 multi-chunk saves must materialize only the current chunk on v15 migration');
+assert(migratedV14.chunkStates?.length === 1 && migratedV14.chunkStates[0]?.id === v14ArchivedChunk.id && migratedV14.chunkStates[0]?.locations[0]?.id === v14ArchivedChunk.locations[0]?.id && migratedV14.chunkStates[0]?.creatures.length === v14ArchivedChunk.creatures.length && migratedV14.chunkStates[0]?.summary.population === v14ArchivedChunk.summary.population, 'v14 distant chunk entities must move intact into chunkStates with a matching summary');
+assert(migratedV14.locations[0]?.connections.includes(v14ArchivedChunk.locations[0]!.id), 'v14 cross-chunk location connections must remain valid after archiving');
+const tamperedArchiveSummary = structuredClone(migratedV14);
+tamperedArchiveSummary.chunkStates![0]!.summary.population += 1;
+let tamperedArchiveSummaryRejected = false;
+try { migrateGameState(tamperedArchiveSummary); } catch { tamperedArchiveSummaryRejected = true; }
+assert(tamperedArchiveSummaryRejected, 'archived chunk summaries must match their archived entities');
+const foreignArchivedEntity = structuredClone(migratedV14);
+foreignArchivedEntity.chunkStates![0]!.creatures[0]!.locationId = foreignArchivedEntity.locations[0]!.id;
+let foreignArchivedEntityRejected = false;
+try { migrateGameState(foreignArchivedEntity); } catch { foreignArchivedEntityRejected = true; }
+assert(foreignArchivedEntityRejected, 'archived entities must stay within their archived chunk');
+const leakedActiveEntity = structuredClone(migratedV14);
+const archivedLeakSource = leakedActiveEntity.chunkStates![0]!.creatures[0]!;
+leakedActiveEntity.creatures.push({ ...structuredClone(archivedLeakSource), id: `${archivedLeakSource.id}-leak` });
+let leakedActiveEntityRejected = false;
+try { migrateGameState(leakedActiveEntity); } catch { leakedActiveEntityRejected = true; }
+assert(leakedActiveEntityRejected, 'top-level entities referencing archived chunks must be rejected');
+let unboundedScoutWorld = structuredClone(state);
+const scoutedChunkIds = new Set<string>([originChunkId]);
+for (let index = 0; index < 10; index += 1) {
+  unboundedScoutWorld = scoutFrontier(unboundedScoutWorld);
+  const newestChunk = unboundedScoutWorld.chunkStates?.[unboundedScoutWorld.chunkStates.length - 1];
+  assert(Boolean(newestChunk && !scoutedChunkIds.has(newestChunk.id)), 'each scouting action must discover a fresh chunk');
+  scoutedChunkIds.add(newestChunk!.id);
+}
+assertArchivedActiveInvariant(unboundedScoutWorld, 'unbounded scouting');
+assert(unboundedScoutWorld.chunkStates?.length === 10 && unboundedScoutWorld.chunkStates.every((chunk) => chunk.id !== originChunkId && chunk.summary && chunk.locations.length === 1), 'scouting must keep all distant chunks archived with summaries instead of a capped neighborhood');
+assert(unboundedScoutWorld.chunkStates.some((chunk) => Math.max(Math.abs(chunk.x), Math.abs(chunk.y)) >= 2), 'scouting must expand beyond the first ring of chunks without an arbitrary visual cap');
+const unboundedEntries = getChunkMapEntries(unboundedScoutWorld);
+const unboundedBounds = getChunkCoordinateBounds(unboundedEntries, 0);
+assert(unboundedEntries.length === 11 && unboundedBounds.width * unboundedBounds.height >= 11 && unboundedEntries.every((entry) => {
+  const position = chunkMapPosition(entry, unboundedBounds);
+  return position.left >= 0 && position.left <= 100 && position.top >= 0 && position.top <= 100;
+}), 'chunk map must place every scouted chunk within computed bounds regardless of distance');
 const chunkId = state.locations[0]!.chunkId!;
 const testChunk = createWorldChunkState({
   id: chunkId,
@@ -481,12 +606,12 @@ const combinedSupportState = structuredClone(supportFixture);
 combinedSupportState.player.beastPowers = [{ id: 'test-combined-power', name: 'lectura de entorno', sourceCreatureId: supportCreature.id, sourceSpecies: supportCreature.species, lineage: supportCreature.lineage, lineageTier: 'intermedio', attribute: 'ingenio', bonus: 2, acquiredTick: 0 }];
 const combinedSupport = performAction(combinedSupportState, { type: 'forage' });
 assert((combinedSupport.roll?.total ?? 0) - (unpoweredCheck.roll?.total ?? 0) === 6, 'companion assistance and absorbed powers must share the +3 attribute cap');
-const travelState = structuredClone(tamedState);
-const travelFrom = travelState.locations.find((location) => location.id === travelState.currentLocationId)!;
-const travelDestination = travelState.locations.find((location) => location.id === travelFrom.connections[0])!;
-assert(travelDestination, 'the companion travel test needs a connected destination');
+const travelState = scoutFrontier(structuredClone(tamedState));
+const travelDestination = travelState.chunkStates?.[0]?.locations[0];
+assert(travelDestination, 'the companion travel test needs a scouted destination');
 const traveledWithBond = performAction(travelState, { type: 'travel', locationId: travelDestination.id }).state;
-assert(traveledWithBond.creatures.find((creature) => creature.id === bondTarget.id)?.locationId === travelDestination.id, 'bonded creatures must follow their owner between sectors');
+assertArchivedActiveInvariant(traveledWithBond, 'bonded travel');
+assert(traveledWithBond.creatures.find((creature) => creature.id === bondTarget.id)?.locationId === travelDestination.id, 'bonded creatures must follow their owner into restored chunks');
 const enslaveState = structuredClone(state);
 const enslaveTarget = enslaveState.creatures.find((creature) => creature.locationId === enslaveState.currentLocationId && creature.health > 0)!;
 enslaveTarget.health = 1;
@@ -571,22 +696,23 @@ let scoutedFaunaContextVerified = false;
 for (let attempt = 0; attempt < 24 && !scoutedFaunaContextVerified; attempt += 1) {
   const scoutFixture = createInitialWorld(`scout-biome-seed-${attempt}`, createCharacter('Nara Voss', 'Cazador de Cicatrices', `scout-biome-seed-${attempt}`));
   scoutFixture.creatures.forEach((creature) => { creature.migrationTendency = 0; });
-  const oldLocationIds = new Set(scoutFixture.locations.map((entry) => entry.id));
-  const oldCreatureIds = new Set(scoutFixture.creatures.map((entry) => entry.id));
+  const oldChunkIds = new Set([...(scoutFixture.loadedChunkIds ?? []), ...(scoutFixture.chunkStates ?? []).map((chunk) => chunk.id)]);
   const scouted = performGameAction(scoutFixture, { type: 'scout' }).state;
   const scoutedTickLogs = scouted.journal.filter((entry) => entry.tick === scouted.worldTick);
   assert(scoutedTickLogs.length > 1, 'scouting must create multiple journal events for this unique-ID fixture');
   assert(new Set(scoutedTickLogs.map((entry) => entry.id)).size === scoutedTickLogs.length, 'multiple journal events in one tick must have unique IDs');
-  const newLocation = scouted.locations.find((entry) => !oldLocationIds.has(entry.id));
-  const resident = newLocation && scouted.creatures.find((creature) => !oldCreatureIds.has(creature.id) && creature.locationId === newLocation.id);
-  scoutedFaunaContextVerified = Boolean(newLocation && resident && resident.biomeId === newLocation.biomeId);
+  const scoutedChunk = scouted.chunkStates?.find((chunk) => !oldChunkIds.has(chunk.id));
+  const newLocation = scoutedChunk?.locations[0];
+  const resident = newLocation && scoutedChunk?.creatures.find((creature) => creature.locationId === newLocation.id);
+  scoutedFaunaContextVerified = Boolean(newLocation && newLocation.chunkId === scoutedChunk?.id && resident && resident.biomeId === newLocation.biomeId);
 }
-assert(scoutedFaunaContextVerified, 'frontier scouting must generate its resident fauna with the newly generated location biome');
+assert(scoutedFaunaContextVerified, 'frontier scouting must generate its resident fauna with the newly generated location biome inside the archived chunk');
 
-const fieldPortCalls = { location: 0, scar: 0, encounter: 0, localFauna: 0, advance: 0 };
+const fieldPortCalls = { location: 0, worldChunk: 0, scar: 0, encounter: 0, localFauna: 0, advance: 0 };
 const observedFieldPorts: FieldActionPorts = {
   ...productionFieldActionPorts,
   generateLocation: (...args) => { fieldPortCalls.location += 1; return productionFieldActionPorts.generateLocation(...args); },
+  generateWorldChunk: (...args) => { fieldPortCalls.worldChunk += 1; return productionFieldActionPorts.generateWorldChunk(...args); },
   generateScar: (...args) => { fieldPortCalls.scar += 1; return productionFieldActionPorts.generateScar(...args); },
   generateEncounter: (...args) => { fieldPortCalls.encounter += 1; return productionFieldActionPorts.generateEncounter(...args); },
   generateLocalFauna: (...args) => { fieldPortCalls.localFauna += 1; return productionFieldActionPorts.generateLocalFauna(...args); },
@@ -596,12 +722,14 @@ const reproducibleScoutA = performGameAction(structuredClone(state), { type: 'sc
 const reproducibleScoutB = performGameAction(structuredClone(state), { type: 'scout' });
 assert(JSON.stringify(reproducibleScoutA.state) === JSON.stringify(reproducibleScoutB.state), 'scouting with the same world seed and tick must reproduce the same state');
 fieldPortCalls.location = 0;
+fieldPortCalls.worldChunk = 0;
 fieldPortCalls.advance = 0;
 const observedScout = performGameAction(structuredClone(state), { type: 'scout' }, observedFieldPorts);
-assert(observedScout.state.tick === state.tick + 1 && observedScout.state.worldTick === state.worldTick && fieldPortCalls.location === 1 && fieldPortCalls.advance === 0, 'a valid scout resolves immediately without advancing shared world time');
+assert(observedScout.state.tick === state.tick + 1 && observedScout.state.worldTick === state.worldTick && fieldPortCalls.worldChunk === 1 && fieldPortCalls.location === 0 && fieldPortCalls.advance === 0, 'a valid scout resolves immediately through the chunk generator without advancing shared world time');
 const blockedFieldState = structuredClone(state);
 blockedFieldState.expedition = { scarId: blockedFieldState.scars[0]!.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
 fieldPortCalls.location = 0;
+fieldPortCalls.worldChunk = 0;
 fieldPortCalls.scar = 0;
 fieldPortCalls.encounter = 0;
 fieldPortCalls.localFauna = 0;
@@ -609,7 +737,7 @@ fieldPortCalls.advance = 0;
 const blockedScout = performGameAction(blockedFieldState, { type: 'scout' }, observedFieldPorts);
 const blockedScan = performGameAction(blockedFieldState, { type: 'scan' }, observedFieldPorts);
 assert(blockedScout.state.tick === blockedFieldState.tick && blockedScan.state.tick === blockedFieldState.tick, 'blocked field actions must not consume a tick');
-assert(fieldPortCalls.location === 0 && fieldPortCalls.scar === 0 && fieldPortCalls.encounter === 0 && fieldPortCalls.localFauna === 0 && fieldPortCalls.advance === 0, 'blocked field actions must not call generation or world-advance ports');
+assert(fieldPortCalls.location === 0 && fieldPortCalls.worldChunk === 0 && fieldPortCalls.scar === 0 && fieldPortCalls.encounter === 0 && fieldPortCalls.localFauna === 0 && fieldPortCalls.advance === 0, 'blocked field actions must not call generation or world-advance ports');
 
 const makeInjectedMarketFactory = (requests: MarketItemRequest[]): MarketItemFactory => (request) => {
   requests.push({ ...request });
@@ -643,7 +771,9 @@ const productionAdvanceB = advanceProductionWorld(structuredClone(state));
 assert(JSON.stringify(productionAdvanceA.state) === JSON.stringify(productionAdvanceB.state), 'the production world adapter must remain reproducible with the generated merchandise factory');
 
 const sourceLocation = structuredClone(state.locations[0]!);
-const destinationLocation = structuredClone(state.locations[1]!);
+const destinationLocation = structuredClone(state.locations[0]!);
+destinationLocation.id = `${sourceLocation.id}-destination`;
+destinationLocation.name = `${sourceLocation.name} · destino`;
 destinationLocation.environment = sourceLocation.environment;
 destinationLocation.biomeId = sourceLocation.biomeId;
 destinationLocation.biomeName = sourceLocation.biomeName;
@@ -762,14 +892,14 @@ for (const [text, expected] of semanticCommands) {
   assert(resolveCommand(state, text).type === expected, `a natural paraphrase must resolve by intent: ${text} -> ${expected}`);
   assert(parsePanelNavigation(text) === undefined, `an action paraphrase must not become panel navigation: ${text}`);
 }
-const contractionState = structuredClone(state);
-const contractionSource = contractionState.locations.find((entry) => entry.id === contractionState.currentLocationId)!;
-const contractionTarget = contractionState.locations.find((entry) => entry.id === contractionSource.connections[0])!;
+const contractionState = scoutFrontier(structuredClone(state));
+const contractionTarget = contractionState.chunkStates?.[0]?.locations[0];
+assert(contractionTarget, 'contracted travel phrasing needs a scouted archived destination');
 contractionTarget.name = 'Puesto-X90';
 const contractionResolved = resolveCommand(contractionState, `ir al ${contractionTarget.name}`);
-assert(contractionResolved.type === 'travel' && contractionResolved.locationId === contractionTarget.id, 'contracted travel phrasing must resolve its destination');
+assert(contractionResolved.type === 'travel' && contractionResolved.locationId === contractionTarget.id, 'contracted travel phrasing must resolve an archived destination');
 const contractionRepeat = performAction(structuredClone(contractionState), { type: 'command', text: `ir al ${contractionTarget.name} x2` });
-assert(contractionRepeat.state.currentLocationId === contractionTarget.id, 'a generated name containing X90 must not be consumed as a repeat marker');
+assert(contractionRepeat.state.currentLocationId === contractionTarget.id && contractionRepeat.state.loadedChunkIds?.[0] === contractionTarget.chunkId, 'a generated name containing X90 must not be consumed as a repeat marker and travel must hydrate its chunk');
 const faunaState = structuredClone(state);
 const localFauna = faunaState.creatures.find((creature) => creature.locationId === faunaState.currentLocationId && creature.health > 0 && !creature.bond?.ownerId);
 assert(localFauna, 'fauna tracking test needs local wildlife');
@@ -834,9 +964,10 @@ const scan = performGameAction(state, { type: 'scan' }, observedFieldPorts);
 assert(scan.state.tick === state.tick + 1 && scan.state.worldTick === state.worldTick && fieldPortCalls.scar === 1 && fieldPortCalls.localFauna === 1 && fieldPortCalls.advance === 0, 'a valid scan must resolve immediately without advancing shared world time');
 assert(scan.state.scars.length === state.scars.length + 1, 'scanning must discover a generated Scar');
 fieldPortCalls.location = 0;
+fieldPortCalls.worldChunk = 0;
 fieldPortCalls.advance = 0;
 const commandedScout = performGameAction(state, { type: 'command', text: 'explorar ruta' }, observedFieldPorts);
-assert(commandedScout.state.tick === state.tick + 1 && fieldPortCalls.location === 1 && fieldPortCalls.advance === 0, 'text commands resolving to scout must preserve generation ports without advancing shared time');
+assert(commandedScout.state.tick === state.tick + 1 && fieldPortCalls.worldChunk === 1 && fieldPortCalls.location === 0 && fieldPortCalls.advance === 0, 'text commands resolving to scout must preserve chunk generation ports without advancing shared time');
 fieldPortCalls.scar = 0;
 fieldPortCalls.localFauna = 0;
 fieldPortCalls.advance = 0;
@@ -984,23 +1115,23 @@ assert(!failedExtraction.roll?.success && sealedScar?.instability === 100 && sea
 assert(failedExtraction.state.events.some((event) => event.title === 'Cicatriz sellada tras extracción fallida'), 'the failed-extraction collapse must persist as a world event');
 const sealedReentry = performAction(failedExtraction.state, { type: 'enterScar', scarId: collapseScar.id });
 assert(sealedReentry.state.tick === failedExtraction.state.tick && !sealedReentry.state.expedition, 'a sealed Scar cannot be re-entered after saving or extraction');
-const organizationFixture = createInitialWorld('organization-settlement-gate-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'organization-settlement-gate-seed'));
-const emptyOutpost = organizationFixture.locations[0];
-assert(emptyOutpost, 'organization fixture needs an outpost');
-organizationFixture.settlements = organizationFixture.settlements.filter((settlement) => settlement.locationId !== emptyOutpost.id);
+const organizationBase = createInitialWorld('organization-settlement-gate-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'organization-settlement-gate-seed'));
+const organizationSettlementLocation = organizationBase.locations.find((entry) => entry.id === organizationBase.currentLocationId)!;
+const registeredSettlement = organizationBase.settlements.find((settlement) => settlement.locationId === organizationSettlementLocation.id);
+assert(registeredSettlement, 'organization fixture needs a registered settlement at the origin');
+const organizationScouted = scoutFrontier(structuredClone(organizationBase));
+const emptyOutpostChunk = organizationScouted.chunkStates![0]!;
+const emptyOutpost = emptyOutpostChunk.locations[0]!;
+emptyOutpostChunk.settlements = emptyOutpostChunk.settlements.filter((settlement) => settlement.locationId !== emptyOutpost.id);
+emptyOutpostChunk.summary = createWorldChunkState(emptyOutpostChunk).summary;
 delete emptyOutpost.settlementId;
-const registeredSettlement = organizationFixture.settlements[0];
-assert(registeredSettlement, 'organization fixture needs a separate registered settlement');
-organizationFixture.currentLocationId = emptyOutpost.id;
+const organizationFixture = performAction(organizationScouted, { type: 'travel', locationId: emptyOutpost.id }).state;
 const creditsBeforeRejectedFounding = organizationFixture.player.credits;
 const rejectedFounding = performAction(organizationFixture, { type: 'foundOrganization', name: 'Red de Prueba' });
 assert(rejectedFounding.state.tick === organizationFixture.tick && rejectedFounding.state.player.credits === creditsBeforeRejectedFounding && !rejectedFounding.state.factions.some((faction) => faction.name === 'Red de Prueba'), 'founding outside an actual settlement must be rejected without charging credits');
-const settlementLocation = organizationFixture.locations.find((entry) => entry.settlementId === registeredSettlement.id);
-assert(settlementLocation, 'the registered settlement must have a map location');
-const validFoundingState = structuredClone(organizationFixture);
-validFoundingState.currentLocationId = settlementLocation.id;
-const validFounding = performAction(validFoundingState, { type: 'foundOrganization', name: 'Red de Prueba' });
-assert(validFounding.state.player.credits === validFoundingState.player.credits - 80 && validFounding.state.factions.some((faction) => faction.name === 'Red de Prueba'), 'founding at a settlement must create the organization and charge its declared cost');
+const returnedOrganizationState = performAction(organizationFixture, { type: 'travel', locationId: organizationSettlementLocation.id }).state;
+const validFounding = performAction(returnedOrganizationState, { type: 'foundOrganization', name: 'Red de Prueba' });
+assert(validFounding.state.player.credits === returnedOrganizationState.player.credits - 80 && validFounding.state.factions.some((faction) => faction.name === 'Red de Prueba') && validFounding.state.loadedChunkIds?.[0] === organizationSettlementLocation.chunkId, 'founding at a restored settlement chunk must create the organization and charge its declared cost');
 const stealthState = createInitialWorld('stealth-window-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'stealth-window-seed'));
 const stealthScar = stealthState.scars[0];
 assert(stealthScar, 'the stealth fixture needs a generated Scar');
@@ -1405,11 +1536,11 @@ waitFilterState.player.equipped.herramienta = filterItem.id;
 const waitWithFilter = performAction(waitFilterState, { type: 'wait' });
 assert(waitWithoutFilter.state.player.radiation === 50 && waitWithFilter.state.player.radiation === 47, 'field filter must reduce radiation by 3 when resting');
 
-const travelBase = structuredClone(toolState);
+const travelBase = scoutFrontier(structuredClone(toolState));
 travelBase.player.radiation = 0;
 const filterTravelOrigin = travelBase.locations.find((entry) => entry.id === travelBase.currentLocationId);
-const filterTravelDestination = travelBase.locations.find((entry) => entry.id !== travelBase.currentLocationId);
-assert(filterTravelOrigin && filterTravelDestination, 'travel fixture needs two locations');
+const filterTravelDestination = travelBase.chunkStates?.[0]?.locations[0];
+assert(filterTravelOrigin && filterTravelDestination, 'travel fixture needs a scouted archived destination');
 filterTravelDestination.environment = 'paramo';
 filterTravelDestination.danger = 10;
 if (!filterTravelOrigin.connections.includes(filterTravelDestination.id)) filterTravelOrigin.connections.push(filterTravelDestination.id);
@@ -1708,7 +1839,7 @@ for (const [index, world] of themedWorlds.entries()) {
   const migrated = migrateGameState(JSON.parse(JSON.stringify(world)));
   assert(migrated.themeId === theme.id && migrated.worldName === world.worldName && migrated.schemaVersion === GAME_SCHEMA_VERSION, 'themed saves must survive migration and validation');
   const split = splitGameState(migrated, migrated.currentLocationId);
-  const composed = composeGameState(split.world, split.character, split.chunks, migrated.currentLocationId);
+  const composed = composeGameState(split.world, split.character, split.chunks);
   assert(composed.themeId === theme.id && composed.worldName === migrated.worldName, 'shared-world state splitting must preserve themeId and worldName');
 }
 const legacyThemeSave = structuredClone(canonWorld) as unknown as Record<string, unknown>;
@@ -1743,14 +1874,19 @@ assert(baseSetBase.state.outposts?.includes(baseLocation.id), 'setting a home ba
 const baseTravel = performAction(baseSetBase.state, { type: 'travelToHomeBase' });
 assert(baseTravel.state.currentLocationId === baseLocation.id, 'travelToHomeBase must move the player to the home base');
 
-// claimOutpost reclama una ubicación como puesto avanzado
-const outpostLocation = baseWorld.locations.find((entry) => entry.id !== baseWorld.currentLocationId && entry.discovered)!;
-if (outpostLocation) {
-  const travelToOutpost = performAction(baseWorld, { type: 'travel', locationId: outpostLocation.id });
-  const baseClaimOutpost = performAction(travelToOutpost.state, { type: 'claimOutpost', locationId: outpostLocation.id });
-  assert(baseClaimOutpost.state.outposts?.includes(outpostLocation.id), 'claimOutpost must register the location as an outpost');
-  assert(!baseClaimOutpost.state.outposts?.includes(baseLocation.id) || baseClaimOutpost.state.homeBaseId === baseLocation.id, 'claimOutpost must not overwrite the home base');
-}
+// claimOutpost reclama una ubicación archivada como puesto avanzado y la restaura al viajar
+const baseOutpostFixture = scoutFrontier(structuredClone(baseSetBase.state));
+const outpostLocation = baseOutpostFixture.chunkStates?.[0]?.locations[0];
+assert(outpostLocation, 'base fixture needs a scouted archived destination');
+const travelToOutpost = performAction(baseOutpostFixture, { type: 'travel', locationId: outpostLocation.id });
+assert(travelToOutpost.state.currentLocationId === outpostLocation.id && travelToOutpost.state.chunkStates?.some((chunk) => chunk.locations.some((location) => location.id === baseLocation.id)), 'traveling to a scouted outpost must restore its chunk and archive the home chunk');
+const baseClaimOutpost = performAction(travelToOutpost.state, { type: 'claimOutpost', locationId: outpostLocation.id });
+assert(baseClaimOutpost.state.outposts?.includes(outpostLocation.id), 'claimOutpost must register the location as an outpost');
+assert(!baseClaimOutpost.state.outposts?.includes(baseLocation.id) || baseClaimOutpost.state.homeBaseId === baseLocation.id, 'claimOutpost must not overwrite the home base');
+const managedArchivedOutpost = performAction(baseClaimOutpost.state, { type: 'manageOutpost', locationId: outpostLocation.id });
+assert(managedArchivedOutpost.heading !== 'Acción bloqueada' && managedArchivedOutpost.heading !== 'Orden inválida', 'manageOutpost must resolve outposts in the active restored chunk');
+const returnedHome = performAction(baseClaimOutpost.state, { type: 'travelToHomeBase' });
+assert(returnedHome.state.currentLocationId === baseLocation.id && returnedHome.state.loadedChunkIds?.[0] === baseLocation.chunkId && returnedHome.state.chunkStates?.some((chunk) => chunk.id === outpostLocation.chunkId), 'travelToHomeBase must archive the outpost chunk and restore the archived home chunk');
 
 // travelToHomeBase sin base establecida falla
 const noBaseWorld = createInitialWorld('no-base-seed', canonCharacter());
@@ -1842,12 +1978,11 @@ const vhUseOk = performAction(vhWorld, { type: 'useVehicle', targetId: vhTarget.
 assert(vhUseOk.heading !== 'Acción bloqueada' && vhUseOk.heading !== 'Orden inválida', 'useVehicle debe funcionar sobre un edificio del sector actual');
 const vhUseBad = performAction(vhWorld, { type: 'useVehicle', targetId: 'edificio-inexistente' });
 assert(vhUseBad.heading === 'Acción bloqueada' || vhUseBad.heading === 'Orden inválida', 'useVehicle con id inexistente debe bloquearse');
-const vhOtherLocation = vhWorld.locations.find((entry) => entry.id !== vhWorld.currentLocationId);
-const vhOtherBuilding = vhOtherLocation?.buildings[0];
-if (vhOtherBuilding) {
-  const vhUseOther = performAction(vhWorld, { type: 'useVehicle', targetId: vhOtherBuilding.id });
-  assert(vhUseOther.heading === 'Acción bloqueada' || vhUseOther.heading === 'Orden inválida', 'useVehicle no debe alcanzar edificios de otra localización');
-}
+const vhScoutedWorld = scoutFrontier(structuredClone(vhWorld));
+const vhOtherBuilding = vhScoutedWorld.chunkStates?.[0]?.locations[0]?.buildings[0];
+assert(vhOtherBuilding, 'el fixture de vehículos necesita un edificio en un chunk archivado');
+const vhUseOther = performAction(vhScoutedWorld, { type: 'useVehicle', targetId: vhOtherBuilding.id });
+assert(vhUseOther.heading === 'Acción bloqueada' || vhUseOther.heading === 'Orden inválida', 'useVehicle no debe alcanzar edificios de un chunk archivado ni de otra localización');
 
 // repairVehicle consume 2 de metal y mejora la condición, acotada a 100.
 const vhRepairWorld = createInitialWorld('vehicle-repair-seed', canonCharacter());

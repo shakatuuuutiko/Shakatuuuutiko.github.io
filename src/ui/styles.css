@@ -1087,6 +1087,21 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .multiplayer-screen .portal-card { justify-self: center; }
 .nexo-create-panel { align-self: start; }
 
+/* Coordinate chunk map, local context and archived sector details */
+.local-context { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; }
+.regional-map-scroll { overflow: auto; max-height: min(68vh, 720px); border: 1px solid rgba(71, 232, 193, .17); background: rgba(8, 13, 19, .6); }
+.regional-map-scroll .sector-map { width: 100%; border: 0; }
+.coordinate-map .map-node { width: 144px; }
+.coordinate-map .node-label { max-width: 144px; }
+.map-node.archived-chunk.discovered .node-point { border-color: var(--amber); background: rgba(234, 180, 91, .32); box-shadow: 0 0 10px rgba(234, 180, 91, .3); }
+.map-node.frontier { cursor: default; opacity: .5; }
+.map-node.frontier .node-point { border-style: dashed; background: transparent; box-shadow: none; }
+.map-node.frontier .node-label { color: #4d5f63; font-size: 10px; letter-spacing: .08em; }
+.node-coords { color: #789095; font-size: 10px; letter-spacing: .04em; white-space: nowrap; }
+.map-node.current .node-label { color: var(--teal); font-weight: 600; }
+.regional-status { display: grid; justify-items: end; gap: 5px; }
+.regional-status .action-button { min-height: 28px; }
+
 @media (max-width: 760px) {
   .local-map { height: 330px; }
   .place-label { top: 8px; max-width: 86px; font-size: 10px; line-height: 1.25; }
@@ -1100,4 +1115,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .outpost-row { flex-wrap: wrap; }
   .outpost-actions { width: 100%; }
   .outpost-actions button { flex: 1 1 0; }
+  .coordinate-map .map-node { width: 118px; }
+  .coordinate-map .node-label { max-width: 118px; }
+  .regional-status { justify-items: start; }
 }

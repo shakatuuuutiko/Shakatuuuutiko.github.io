@@ -3,7 +3,7 @@ import { createWorldChunkState } from '../../../src/world/chunkState.ts';
 import { LEGACY_CHUNK_ID, parseChunkId } from '../../../src/world/chunkCoordinates.ts';
 
 type ChunkEntityArrays = Pick<GameState, 'locations' | 'creatures' | 'npcs' | 'settlements' | 'scars'>;
-type WorldOnlyFields = 'tick' | 'actionCount' | 'player' | 'currentLocationId' | 'loadedChunkIds' | 'expedition'
+type WorldOnlyFields = 'tick' | 'actionCount' | 'player' | 'currentLocationId' | 'loadedChunkIds' | 'chunkStates' | 'expedition'
   | 'journal' | 'discoveries' | 'knownCreatureIds' | 'researchProjects' | 'unlockedRecipeIds' | keyof ChunkEntityArrays;
 
 export type WorldState = Omit<GameState, WorldOnlyFields> & {
@@ -35,10 +35,15 @@ function legacyChunk(world: WorldState): WorldChunkState | undefined {
   });
 }
 
+function sortChunks(chunks: WorldChunkState[]): WorldChunkState[] {
+  return chunks.sort((left, right) => left.y - right.y || left.x - right.x || left.id.localeCompare(right.id));
+}
+
 export function splitGameState(
   state: GameState,
   startLocationId: string,
   sourceChunks?: readonly WorldChunkState[],
+  _activeLocationId?: string,
 ): { world: WorldState; character: CharacterState; chunks: WorldChunkState[] } {
   const {
     tick: _tick,
@@ -46,6 +51,7 @@ export function splitGameState(
     player,
     currentLocationId,
     loadedChunkIds: _loadedChunkIds,
+    chunkStates: _chunkStates,
     expedition,
     journal,
     discoveries,
@@ -60,33 +66,32 @@ export function splitGameState(
     ...shared
   } = state;
   const locationById = new Map(locations.map((location) => [location.id, location]));
-  const chunkForLocation = new Map(locations.map((location) => [location.id, location.chunkId ?? LEGACY_CHUNK_ID]));
-  for (const scar of scars) {
-    chunkForLocation.set(scar.id, scar.originLocationId ? chunkForLocation.get(scar.originLocationId) ?? LEGACY_CHUNK_ID : LEGACY_CHUNK_ID);
+  const currentChunkId = locationById.get(currentLocationId)?.chunkId
+    ?? state.loadedChunkIds?.[0]
+    ?? LEGACY_CHUNK_ID;
+  const sourceById = new Map((sourceChunks ?? []).map((chunk) => [chunk.id, chunk]));
+
+  const archivedById = new Map<string, WorldChunkState>();
+  for (const chunk of state.chunkStates ?? []) {
+    if (chunk.id === currentChunkId) continue;
+    archivedById.set(chunk.id, createWorldChunkState(chunk));
   }
-  const currentChunkId = locationById.get(currentLocationId)?.chunkId ?? LEGACY_CHUNK_ID;
-  const chunkIds = new Set([...(state.loadedChunkIds ?? []), ...locations.map((location) => location.chunkId ?? LEGACY_CHUNK_ID)]);
-  const byChunk = new Map<string, WorldChunkState>();
-  for (const id of chunkIds) {
-    const coordinates = chunkCoordinates(id);
-    byChunk.set(id, createWorldChunkState({
-      id,
-      ...coordinates,
-      lastSimulatedWorldTick: sourceChunks?.find((chunk) => chunk.id === id)?.lastSimulatedWorldTick ?? state.worldTick,
-      locations: [],
-      creatures: [],
-      npcs: [],
-      settlements: [],
-      scars: [],
-    }));
+  for (const source of sourceChunks ?? []) {
+    if (source.id === currentChunkId || archivedById.has(source.id)) continue;
+    archivedById.set(source.id, createWorldChunkState(source));
   }
-  const chunkForEntity = (locationId: string) => chunkForLocation.get(locationId) ?? currentChunkId;
-  for (const location of locations) byChunk.get(chunkForEntity(location.id))?.locations.push(location);
-  for (const creature of creatures) byChunk.get(chunkForEntity(creature.locationId))?.creatures.push(creature);
-  for (const npc of npcs) byChunk.get(chunkForEntity(npc.locationId))?.npcs.push(npc);
-  for (const settlement of settlements) byChunk.get(chunkForEntity(settlement.locationId))?.settlements.push(settlement);
-  for (const scar of scars) byChunk.get(chunkForEntity(scar.id))?.scars.push(scar);
-  const chunks = [...byChunk.values()].map((chunk) => createWorldChunkState(chunk));
+
+  const activeChunk = createWorldChunkState({
+    id: currentChunkId,
+    ...chunkCoordinates(currentChunkId),
+    lastSimulatedWorldTick: sourceById.get(currentChunkId)?.lastSimulatedWorldTick ?? state.worldTick,
+    locations,
+    creatures,
+    npcs,
+    settlements,
+    scars,
+  });
+  const chunks = sortChunks([activeChunk, ...archivedById.values()]);
   const startChunkId = locationById.get(startLocationId)?.chunkId ?? LEGACY_CHUNK_ID;
   const world = { ...shared, startLocationId, startChunkId } as WorldState;
   const character: CharacterState = {
@@ -109,18 +114,30 @@ export function composeGameState(
   character: CharacterState,
   sourceChunks?: readonly WorldChunkState[],
 ): GameState {
-  const chunks = sourceChunks ?? [legacyChunk(world)].filter((chunk): chunk is WorldChunkState => Boolean(chunk));
-  const { startLocationId: _startLocationId, startChunkId: _startChunkId, ...shared } = world;
+  const legacy = sourceChunks === undefined ? legacyChunk(world) : undefined;
+  const chunks = sourceChunks ?? (legacy ? [legacy] : []);
+  const {
+    startLocationId: _startLocationId,
+    startChunkId: _startChunkId,
+    ...shared
+  } = world as WorldState & { chunkStates?: WorldChunkState[] };
+  const locationChunk = chunks.find((chunk) => chunk.locations.some((location) => location.id === character.currentLocationId));
+  const activeChunkId = locationChunk?.id ?? character.currentChunkId ?? chunks[0]?.id ?? LEGACY_CHUNK_ID;
+  const activeChunk = chunks.find((chunk) => chunk.id === activeChunkId);
+  const archived = sortChunks(chunks
+    .filter((chunk) => chunk.id !== activeChunkId)
+    .map((chunk) => createWorldChunkState(chunk)));
   return {
     ...shared,
     tick: shared.worldTick + character.actionCount,
     ...character,
-    loadedChunkIds: chunks.map((chunk) => chunk.id),
-    locations: chunks.flatMap((chunk) => chunk.locations),
-    creatures: chunks.flatMap((chunk) => chunk.creatures),
-    npcs: chunks.flatMap((chunk) => chunk.npcs),
-    settlements: chunks.flatMap((chunk) => chunk.settlements),
-    scars: chunks.flatMap((chunk) => chunk.scars),
+    loadedChunkIds: [activeChunkId],
+    chunkStates: archived,
+    locations: activeChunk?.locations ?? [],
+    creatures: activeChunk?.creatures ?? [],
+    npcs: activeChunk?.npcs ?? [],
+    settlements: activeChunk?.settlements ?? [],
+    scars: activeChunk?.scars ?? [],
   };
 }
 

@@ -6,7 +6,7 @@ import { createInitialWorld } from '../../../src/generation/generators.ts';
 import { isWorldThemeId } from '../../../src/engine/multiverse.ts';
 import { migrateGameState } from '../../../src/persistence/gameStateMigration.ts';
 import { advanceInactiveWorldChunk } from '../../../src/world/chunkState.ts';
-import { getChunkNeighborhoodIds, LEGACY_CHUNK_ID } from '../../../src/world/chunkCoordinates.ts';
+import { LEGACY_CHUNK_ID } from '../../../src/world/chunkCoordinates.ts';
 import { composeGameState, newCharacterState, splitGameState, type CharacterState, type WorldState } from '../shared/state.ts';
 import { ActionRequestError, parseAction } from '../shared/actionValidation.ts';
 
@@ -94,14 +94,12 @@ async function getActiveChunkIds(client: SupabaseClient, worldId: string, startC
   }));
 }
 
-async function loadNeighborhoodChunks(
+async function loadWorldChunks(
   client: SupabaseClient,
   worldId: string,
-  centerChunkId: string,
 ): Promise<WorldChunkState[]> {
-  const chunkIds = getChunkNeighborhoodIds(centerChunkId);
   const { data, error } = await client.from('world_chunks').select('state')
-    .eq('world_id', worldId).in('chunk_id', chunkIds);
+    .eq('world_id', worldId);
   if (error) throw error;
   return (data ?? []).map((entry) => entry.state as WorldChunkState);
 }
@@ -301,7 +299,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
         researchProjects: storedCharacterState.researchProjects ?? [],
         unlockedRecipeIds: storedCharacterState.unlockedRecipeIds ?? [],
       };
-      const chunks = await loadNeighborhoodChunks(client, worldId, centerChunkId);
+      const chunks = await loadWorldChunks(client, worldId);
       const activeChunkIds = await getActiveChunkIds(client, worldId, worldState.startChunkId ?? LEGACY_CHUNK_ID);
       const protectedScarIds = new Set(characterState.expedition ? [characterState.expedition.scarId] : []);
       const updatedChunks = chunks.map((chunk) => activeChunkIds.has(chunk.id)
@@ -349,7 +347,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
         researchProjects: storedCharacterState.researchProjects ?? [],
         unlockedRecipeIds: storedCharacterState.unlockedRecipeIds ?? [],
       };
-      const chunks = await loadNeighborhoodChunks(client, worldId, centerChunkId);
+      const chunks = await loadWorldChunks(client, worldId);
       const activeChunkIds = await getActiveChunkIds(client, worldId, worldState.startChunkId ?? LEGACY_CHUNK_ID);
       const protectedScarIds = new Set(characterState.expedition ? [characterState.expedition.scarId] : []);
       const updatedChunks = chunks.map((chunk) => activeChunkIds.has(chunk.id)
@@ -389,7 +387,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
       if (error) throw error;
       if (version !== null) {
         try {
-          const resultingChunks = await loadNeighborhoodChunks(client, worldId, split.character.currentChunkId);
+          const resultingChunks = await loadWorldChunks(client, worldId);
           return {
             ...outcome,
             state: composeGameState(split.world, split.character, resultingChunks),

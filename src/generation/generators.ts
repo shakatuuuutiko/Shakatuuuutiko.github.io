@@ -1,14 +1,15 @@
 import { GAME_SCHEMA_VERSION, MAX_LIVE_CREATURES_PER_ZONE, MIN_LIVE_CREATURES_PER_ZONE } from '../engine/types';
 import { DEFAULT_WORLD_THEME_ID, getWorldTheme, type WorldTheme, type WorldThemeId } from '../engine/multiverse';
-import type { Building, Character, Creature, Environment, Faction, FactionKind, GameState, Item, ItemCategory, Location, Mission, MissionObjectiveType, Npc, Rarity, RiskBand, Scar, ScarState, Settlement, WorldEvent } from '../engine/types';
+import type { Building, Character, Creature, Environment, Faction, FactionKind, GameState, Item, ItemCategory, Location, Mission, MissionObjectiveType, Npc, Rarity, RiskBand, Scar, ScarState, Settlement, WorldChunkState, WorldEvent } from '../engine/types';
 import { createRng, forkSeed, hashSeed, intBetween, pick, weighted, shuffle } from '../engine/random';
+import { isScarAccessible } from '../engine/scars';
 import { CANON_FACTIONS, ENVIRONMENT_DETAILS, EXTRA_FACTION_SEEDS, ITEM_CATEGORY_BASE_PRICE, ITEM_MODIFIERS, ITEM_PREFIXES, ITEM_PROPERTIES, NAME_FAMILY, NAME_GIVEN, QUALITY_MULTIPLIERS, RARITY_MULTIPLIERS, REGION_SEEDS } from './datasets';
 import { CANON_AUTHOR_SEEDS } from './canon';
 import { ALL_CREATURE_ARCHETYPES, ALL_LOCATION_ARCHETYPES, ALL_SCAR_TEMPLATES, getBiomeById, getCreatureArchetypes, getFactionProfiles, getItemComponentRecords, getItemComponents, getMaterials, getNpcBehaviors, getNpcRoles, getNpcTraits, getScarBiome, getWorldEventTemplates, selectBiome } from './catalogs';
 import { generateAnatomy } from './catalog-fragments/anatomy';
 import { ANOMALY_CATALOG } from './catalog-fragments/scarsAndFactions';
 import { BUILDING_CATALOG, MISSION_CONTRACTS } from './catalog-fragments/worldContent';
-import { getAdjacentChunkCoordinates, getChunkId } from '../world/chunkCoordinates';
+import { getChunkId, type ChunkCoordinate } from '../world/chunkCoordinates';
 
 const idFor = (kind: string, seed: string | number): string => `${kind}-${hashSeed(seed).toString(16).padStart(8, '0')}`;
 const asSeed = (seed: string | number): string => String(seed);
@@ -24,7 +25,13 @@ export interface CreateWorldOptions {
   worldName?: string;
 }
 
-function localizeThemeText(value: unknown, theme: WorldTheme): unknown {
+export interface GenerateWorldChunkOptions {
+  themeId?: WorldThemeId | string;
+  factions?: readonly Faction[];
+  tick?: number;
+}
+
+export function localizeThemeText(value: unknown, theme: WorldTheme): unknown {
   if (theme.id === DEFAULT_WORLD_THEME_ID) return value;
   if (typeof value === 'string') {
     return value
@@ -460,81 +467,33 @@ export function createInitialWorld(seed: string | number, player: Character, opt
   const worldSeed = isCanonTheme ? rootSeed : forkSeed(rootSeed, `theme:${theme.id}`);
   const localize = <T,>(value: T): T => localizeThemeText(value, theme) as T;
   const layoutRng = createRng(forkSeed(worldSeed, 'world-layout'));
-  const targetChunkCount = intBetween(layoutRng, 5, 8);
-  const coordinates = [{ x: 0, y: 0 }];
-  const coordinateKeys = new Set([getChunkId(0, 0)]);
-  while (coordinates.length < targetChunkCount) {
-    const frontier = new Map<string, { x: number; y: number }>();
-    for (const coordinate of coordinates) {
-      for (const neighbor of getAdjacentChunkCoordinates(coordinate)) {
-        const key = getChunkId(neighbor.x, neighbor.y);
-        if (!coordinateKeys.has(key)) frontier.set(key, neighbor);
-      }
-    }
-    const next = pick(layoutRng, [...frontier.values()]);
-    coordinates.push(next);
-    coordinateKeys.add(getChunkId(next.x, next.y));
-  }
-
-  const locations: Location[] = coordinates.map((coordinate) => {
-    const environment = isCanonTheme ? undefined : pick(layoutRng, theme.environments);
-    const location = generateLocation(forkSeed(worldSeed, `site:${coordinate.x}:${coordinate.y}`), undefined, environment);
-    return localize({
-      ...location,
-      ...(isCanonTheme ? {} : {
-        region: pick(layoutRng, theme.regionNames),
-        description: `${location.description} ${pick(layoutRng, theme.traits)} de ${theme.name}.`,
-      }),
-      chunkId: getChunkId(coordinate.x, coordinate.y),
-      chunkX: coordinate.x,
-      chunkY: coordinate.y,
-      discovered: false,
-    });
+  const origin = { x: 0, y: 0 };
+  const originChunkId = getChunkId(origin.x, origin.y);
+  const environment = isCanonTheme ? undefined : pick(layoutRng, theme.environments);
+  const generatedLocation = generateLocation(forkSeed(worldSeed, 'site:0:0'), undefined, environment);
+  const startingLocation: Location = localize({
+    ...generatedLocation,
+    ...(isCanonTheme ? {} : {
+      region: pick(layoutRng, theme.regionNames),
+      description: `${generatedLocation.description} ${pick(layoutRng, theme.traits)} de ${theme.name}.`,
+    }),
+    chunkId: originChunkId,
+    chunkX: origin.x,
+    chunkY: origin.y,
+    discovered: true,
+    connections: [],
   });
-  const locationByChunk = new Map(locations.map((location) => [location.chunkId!, location]));
-  const connectionsById = new Map(locations.map((location) => [location.id, new Set<string>()]));
-  const connect = (first: Location, second: Location) => {
-    connectionsById.get(first.id)!.add(second.id);
-    connectionsById.get(second.id)!.add(first.id);
-  };
-  for (let index = 1; index < locations.length; index += 1) {
-    const location = locations[index]!;
-    const earlierNeighbors = getAdjacentChunkCoordinates({ x: location.chunkX!, y: location.chunkY! })
-      .map(({ x, y }) => locationByChunk.get(getChunkId(x, y)))
-      .filter((candidate): candidate is Location => candidate !== undefined && locations.indexOf(candidate) < index);
-    if (earlierNeighbors.length > 0) connect(location, pick(layoutRng, earlierNeighbors)!);
-  }
-  for (let first = 0; first < locations.length; first += 1) {
-    for (let second = first + 1; second < locations.length; second += 1) {
-      const a = locations[first]!;
-      const b = locations[second]!;
-      const adjacent = getAdjacentChunkCoordinates({ x: a.chunkX!, y: a.chunkY! })
-        .some((coordinate) => coordinate.x === b.chunkX && coordinate.y === b.chunkY);
-      if (adjacent && !connectionsById.get(a.id)!.has(b.id) && layoutRng() < 0.3) connect(a, b);
-    }
-  }
-  const locationsWithLinks = locations.map((location) => ({
-    ...location,
-    connections: [...connectionsById.get(location.id)!],
-  }));
+  const startId = startingLocation.id;
 
-  const startRng = createRng(forkSeed(worldSeed, `story-start:${player.profession}`));
-  const startIndex = intBetween(startRng, 0, locationsWithLinks.length - 1);
-  const startId = locationsWithLinks[startIndex]!.id;
-  const factionCount = intBetween(layoutRng, 3, Math.min(5, locationsWithLinks.length));
-  const factions = Array.from({ length: factionCount }, (_, index) => {
+  const factionCount = intBetween(layoutRng, 3, 5);
+  const factions: Faction[] = Array.from({ length: factionCount }, (_, index) => {
     const faction = generateFaction(forkSeed(worldSeed, `faction:${index}`), isCanonTheme ? undefined : pick(layoutRng, theme.factionKinds));
     return localize(isCanonTheme ? faction : { ...faction, name: theme.factionNames[index % theme.factionNames.length]! });
   });
-  for (let index = 0; index < locationsWithLinks.length; index += 1) {
-    const location = locationsWithLinks[index]!;
-    const controllingFaction = factions[index % factions.length]!;
-    if (!controllingFaction.territoryIds.includes(location.id)) controllingFaction.territoryIds.push(location.id);
-    if (index === startIndex || layoutRng() < 0.56) {
-      location.factionControl = controllingFaction.name;
-      for (const building of location.buildings) building.factionControl = controllingFaction.name;
-    }
-  }
+  const controllingFaction = factions[0]!;
+  if (!controllingFaction.territoryIds.includes(startingLocation.id)) controllingFaction.territoryIds.push(startingLocation.id);
+  startingLocation.factionControl = controllingFaction.name;
+  for (const building of startingLocation.buildings) building.factionControl = controllingFaction.name;
   for (let first = 0; first < factions.length; first += 1) {
     for (let second = first + 1; second < factions.length; second += 1) {
       const relation = intBetween(layoutRng, -55, 45);
@@ -543,48 +502,31 @@ export function createInitialWorld(seed: string | number, player: Character, opt
     }
   }
 
-  const readyLocations = locationsWithLinks.map((location) => ({
-    ...location,
-    discovered: location.id === startId,
-  }));
-  const settlements = readyLocations.flatMap((location) => {
-    if (location.id !== startId && layoutRng() >= 0.68) return [];
-    const settlement = localize(generateSettlement(forkSeed(worldSeed, `settlement:${location.chunkId}`), location.id, factions, location.biomeId));
-    location.population = settlement.population;
-    location.settlementId = settlement.id;
-    return [settlement];
-  });
-  const settlementByLocation = new Map(settlements.map((settlement) => [settlement.locationId, settlement.id]));
-  for (const location of readyLocations) {
-    if (!settlementByLocation.has(location.id)) location.settlementId = undefined;
-  }
-  const startingLocation = readyLocations.find((location) => location.id === startId)!;
+  const settlement = localize(generateSettlement(forkSeed(worldSeed, `settlement:${originChunkId}`), startingLocation.id, factions, startingLocation.biomeId));
+  startingLocation.population = settlement.population;
+  startingLocation.settlementId = settlement.id;
+  const settlements = [settlement];
   const origins = isCanonTheme ? undefined : theme.creatureOrigins;
-  const creatures: Creature[] = readyLocations.flatMap((location) =>
-    generateLocalFauna(forkSeed(worldSeed, `fauna:${location.chunkId}`), location.environment, location.id, 0, location.biomeId, origins)
-      .map((creature) => ({ ...localize(creature), discovered: location.id === startId })));
-  const scarOrigin = pick(layoutRng, readyLocations);
-  const scar = localize(generateScar(forkSeed(worldSeed, 'scar-initial'), scarOrigin.environment, scarOrigin.biomeId));
+  const creatures: Creature[] = generateLocalFauna(forkSeed(worldSeed, `fauna:${originChunkId}`), startingLocation.environment, startingLocation.id, 0, startingLocation.biomeId, origins)
+    .map((creature) => ({ ...localize(creature), discovered: true }));
+  const scar = localize(generateScar(forkSeed(worldSeed, 'scar-initial'), startingLocation.environment, startingLocation.biomeId));
   if (!isCanonTheme) {
     scar.name = pick(layoutRng, theme.scarNames);
     scar.dimension = pick(layoutRng, theme.dimensionNames);
   }
-  scar.originLocationId = scarOrigin.id;
+  scar.originLocationId = startingLocation.id;
   const scarResidents = generateEncounter(forkSeed(worldSeed, `scar-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId, origins)
     .map((creature) => ({ ...localize(creature), discovered: false }));
   scar.residentCreatureIds = scarResidents.map((creature) => creature.id);
   scar.creatures = Array.from(new Set(scarResidents.map((creature) => creature.species)));
-  const proceduralNpcs = readyLocations.flatMap((location, index) => [
-    location.id === startId
-      ? localize(generateSpecialNpc(forkSeed(worldSeed, `npc-special-${index}`), location.id, factions, location.environment, location.biomeId))
-      : localize(generateNpc(forkSeed(worldSeed, `npc-${index}-a`), location.id, factions, location.environment, location.biomeId)),
-    ...(location.settlementId && layoutRng() < 0.72 ? [localize(generateNpc(forkSeed(worldSeed, `npc-${index}-b`), location.id, factions, location.environment, location.biomeId))] : []),
-  ]);
-  const npcs = proceduralNpcs;
+  const npcs = [
+    localize(generateSpecialNpc(forkSeed(worldSeed, 'npc-special-0'), startingLocation.id, factions, startingLocation.environment, startingLocation.biomeId)),
+    ...(startingLocation.settlementId && layoutRng() < 0.72 ? [localize(generateNpc(forkSeed(worldSeed, 'npc-0-b'), startingLocation.id, factions, startingLocation.environment, startingLocation.biomeId))] : []),
+  ];
   const missions = [
-    localize(generateMission(forkSeed(worldSeed, 'mission-signal'), readyLocations, factions)),
-    localize(generateMission(forkSeed(worldSeed, 'mission-filter'), readyLocations, factions)),
-    localize(generateMission(forkSeed(worldSeed, 'mission-manifest'), readyLocations, factions)),
+    localize(generateMission(forkSeed(worldSeed, 'mission-signal'), [startingLocation], factions)),
+    localize(generateMission(forkSeed(worldSeed, 'mission-filter'), [startingLocation], factions)),
+    localize(generateMission(forkSeed(worldSeed, 'mission-manifest'), [startingLocation], factions)),
   ];
   const initialInventory = localize(player.inventory.length ? player.inventory.map((item) => ({ ...item, stats: { ...item.stats }, properties: [...item.properties] })) : starterInventory(rootSeed, startingLocation.environment, startingLocation.biomeId));
   const initialWeapon = initialInventory.find((item) => item.slot === 'arma');
@@ -619,12 +561,12 @@ export function createInitialWorld(seed: string | number, player: Character, opt
     themeId: theme.id,
     ...(options.worldName?.trim() ? { worldName: options.worldName.trim().slice(0, 64) } : {}),
     tick: 0, worldTick: 0, actionCount: 0, day: 1, hour: openingHour, player: safePlayer,
-    currentLocationId: startId, loadedChunkIds: readyLocations.map((location) => location.chunkId!).filter(Boolean), locations: readyLocations,
+    currentLocationId: startId, loadedChunkIds: [originChunkId], chunkStates: [], locations: [startingLocation],
     creatures: [...creatures, ...scarResidents], npcs, factions, settlements, scars: [scar], missions,
     researchProjects: [], unlockedRecipeIds: [],
     events: [
       localize(generateWorldEvent(forkSeed(worldSeed, 'event-start'), 0, startingLocation, 'asentamiento')),
-      localize(generateWorldEvent(forkSeed(worldSeed, 'event-scar'), 0, scarOrigin, 'cicatriz')),
+      localize(generateWorldEvent(forkSeed(worldSeed, 'event-scar'), 0, startingLocation, 'cicatriz')),
     ],
     journal: [{ id: idFor('journal', forkSeed(worldSeed, 'journal-opening')), tick: 0, timeLabel: `Día 1 · ${String(openingHour).padStart(2, '0')}:00`, kind: 'sistema', text: openingText, tags: ['inicio', startingLocation.region] }],
     discoveries: [startId], knownCreatureIds: startingCreatures.map((creature) => creature.id),
@@ -632,6 +574,109 @@ export function createInitialWorld(seed: string | number, player: Character, opt
   };
 }
 
+
+/**
+ * Deterministically generates the complete content of one coordinate chunk.
+ * The chunk is returned archived; scouting stores it without materializing it
+ * in the active top-level state until the player travels there.
+ */
+export function generateWorldChunk(
+  seed: string | number,
+  coordinate: ChunkCoordinate,
+  options: GenerateWorldChunkOptions = {},
+): WorldChunkState {
+  const theme = getWorldTheme(options.themeId);
+  const isCanonTheme = theme.id === DEFAULT_WORLD_THEME_ID;
+  const rootSeed = asSeed(seed);
+  const worldSeed = isCanonTheme ? rootSeed : forkSeed(rootSeed, `theme:${theme.id}`);
+  const localize = <T,>(value: T): T => localizeThemeText(value, theme) as T;
+  const chunkId = getChunkId(coordinate.x, coordinate.y);
+  const chunkSeed = forkSeed(worldSeed, `chunk:${chunkId}`);
+  const rng = createRng(forkSeed(chunkSeed, 'layout'));
+  const environment = isCanonTheme ? undefined : pick(rng, theme.environments);
+  const generatedLocation = generateLocation(forkSeed(chunkSeed, 'location'), undefined, environment);
+  const location: Location = localize({
+    ...generatedLocation,
+    ...(isCanonTheme ? {} : {
+      region: pick(rng, theme.regionNames),
+      description: `${generatedLocation.description} ${pick(rng, theme.traits)} de ${theme.name}.`,
+    }),
+    chunkId,
+    chunkX: coordinate.x,
+    chunkY: coordinate.y,
+    discovered: true,
+    connections: [],
+  });
+  const factions = options.factions ?? [];
+  const settlements: Settlement[] = [];
+  const npcs: Npc[] = [];
+  if (location.population > 55 && rng() < 0.58) {
+    const settlement = localize(generateSettlement(forkSeed(chunkSeed, 'settlement'), location.id, factions, location.biomeId));
+    location.population = settlement.population;
+    location.settlementId = settlement.id;
+    settlements.push(settlement);
+  }
+  const origins = isCanonTheme ? undefined : theme.creatureOrigins;
+  const creatures: Creature[] = generateLocalFauna(
+    forkSeed(chunkSeed, 'fauna'),
+    location.environment,
+    location.id,
+    0,
+    location.biomeId,
+    origins,
+  ).map((creature) => localize(creature));
+  npcs.push(localize(generateNpc(forkSeed(chunkSeed, 'contact-a'), location.id, factions, location.environment, location.biomeId)));
+  if (location.settlementId && rng() < 0.75) {
+    npcs.push(localize(generateNpc(forkSeed(chunkSeed, 'contact-b'), location.id, factions, location.environment, location.biomeId)));
+  }
+  const scars: Scar[] = [];
+  if (rng() < 0.22) {
+    const scar = localize(generateScar(
+      forkSeed(chunkSeed, 'scar'),
+      location.environment,
+      location.biomeId,
+      Math.max(0, Math.floor(options.tick ?? 0)),
+    ));
+    if (!isCanonTheme) {
+      scar.name = pick(rng, theme.scarNames);
+      scar.dimension = pick(rng, theme.dimensionNames);
+    }
+    scar.originLocationId = location.id;
+    const residents = generateEncounter(
+      forkSeed(chunkSeed, `scar-ecosystem:${scar.id}`),
+      scar.environment,
+      scar.id,
+      scar.instability,
+      scar.biomeId,
+      origins,
+    ).map((creature) => ({ ...localize(creature), discovered: false }));
+    scar.residentCreatureIds = residents.map((creature) => creature.id);
+    scar.creatures = Array.from(new Set(residents.map((creature) => creature.species)));
+    scars.push(scar);
+    creatures.push(...residents);
+  }
+  const population = creatures.reduce((total, creature) => total + Math.max(0, creature.population), 0);
+  const averageStability = settlements.length
+    ? settlements.reduce((total, settlement) => total + settlement.stability, 0) / settlements.length
+    : 0;
+  return {
+    id: chunkId,
+    x: coordinate.x,
+    y: coordinate.y,
+    lastSimulatedWorldTick: Math.max(0, Math.floor(options.tick ?? 0)),
+    summary: {
+      population,
+      settlementCount: settlements.length,
+      averageStability,
+      activeScarCount: scars.filter(isScarAccessible).length,
+    },
+    locations: [location],
+    creatures,
+    npcs,
+    settlements,
+    scars,
+  };
+}
 
 const BUILDING_TYPES: Record<Environment, readonly string[]> = {
   neon: ['clínica de implantes', 'torre de microviviendas', 'bolsa de contratos', 'terminal de tránsito', 'mercado de pasarela'],

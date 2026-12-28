@@ -21,6 +21,7 @@ import { missionIsReady, missionProgress, missionRequired } from '../engine/miss
 import { isScarAccessible } from '../engine/scars';
 import { corpsesInSector } from '../engine/fieldObjects';
 import { getLocalPlaces, type LocalPlace } from '../engine/localMap';
+import { chunkMapPosition, getChunkCoordinateBounds, getChunkMapEntries, getFrontierMapCoordinates, getKnownLocations } from '../world/chunkMap';
 import { CRAFTING_RECIPES, getCraftingAvailability, getCraftingMaterialCount, isRecipeUnlocked, type CraftingRecipe } from '../engine/crafting';
 import { filterAndSortInventory, INVENTORY_CATEGORIES, RESOURCE_SUBCATEGORIES, resourceSubcategoryOf, type InventoryCategory, type InventorySort, type ResourceSubcategory } from './inventoryFilters';
 import { RESEARCH_DOMAINS, RESEARCH_METHODS, getBlueprintRecipeIds, getResearchOpportunities, getResearchPreview, isBlueprintCompleted } from '../engine/research';
@@ -932,39 +933,67 @@ function LocalPlaceMarker({ place, onAction }: { place: LocalPlace; onAction: (a
 }
 
 function BaseMenu({ state, act, onClose }: { state: GameState; act: (action: GameAction) => void; onClose: () => void }) {
+  const knownLocations = getKnownLocations(state);
+  const activeLocationIds = new Set(state.locations.map((entry) => entry.id));
   const isHome = Boolean(state.homeBaseId);
-  const home = state.homeBaseId ? state.locations.find((entry) => entry.id === state.homeBaseId) : undefined;
-  const outposts = (state.outposts ?? []).map((id) => state.locations.find((entry) => entry.id === id)).filter((post): post is Location => Boolean(post));
+  const home = state.homeBaseId ? knownLocations.find((entry) => entry.id === state.homeBaseId) : undefined;
+  const outposts = (state.outposts ?? []).map((id) => knownLocations.find((entry) => entry.id === id)).filter((post): post is Location => Boolean(post));
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="settings-modal base-modal" role="dialog" aria-modal="true" aria-labelledby="base-title"><header><div><div className="eyebrow">BASE // PUESTOS AVANZADOS</div><h2 id="base-title">Sistema de Base y Puestos</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar menú de base"><X size={18} /></button></header>
     <div className="base-section">
       <div className="base-card">
         <div className="base-header">{isHome ? <><span style={{ color: 'var(--teal)' }}>●</span> BASE PRINCIPAL</> : <><span style={{ color: 'var(--muted)' }}>○</span> SIN BASE PRINCIPAL</>}</div>
-        {home ? <div><b>{home.name}</b><span>{home.region} · riesgo {home.danger}/10</span><p>{home.description}</p></div> : <p>No hay una base principal establecida. Ve al mapa local y selecciona «Establecer como base» en tu ubicación actual.</p>}
+        {home ? <div><b>{home.name}</b><span>{home.region} · riesgo {home.danger}/10 · {activeLocationIds.has(home.id) ? 'sector activo' : 'sector archivado (se restaura al viajar)'}</span><p>{home.description}</p></div> : <p>No hay una base principal establecida. Ve al mapa local y selecciona «Establecer como base» en tu ubicación actual.</p>}
         {isHome && <div className="base-actions"><button type="button" onClick={() => { act({ type: 'travelToHomeBase' }); onClose(); }}><MapPin size={14} /> Viajar rápido a la base</button></div>}
       </div>
       <div className="base-card">
         <div className="base-header">PUESTOS AVANZADOS ({outposts.length})</div>
-        {outposts.length === 0 ? <p>No hay puestos avanzados reclamados. En el mapa local, selecciona «Reclamar como puesto» en una ubicación.</p> : <div className="outpost-list">{outposts.map((post) => <div key={post.id} className="outpost-row"><div><b>{post.name}</b><span>{post.region} · riesgo {post.danger}/10</span></div><div className="outpost-actions"><button type="button" onClick={() => { act({ type: 'manageOutpost', locationId: post.id }); onClose(); }}>Gestionar</button><button type="button" onClick={() => { act({ type: 'travel', locationId: post.id }); onClose(); }}>Viajar</button></div></div>)}</div>}
+        {outposts.length === 0 ? <p>No hay puestos avanzados reclamados. En el mapa local, selecciona «Reclamar como puesto» en una ubicación.</p> : <div className="outpost-list">{outposts.map((post) => <div key={post.id} className="outpost-row"><div><b>{post.name}</b><span>{post.region} · riesgo {post.danger}/10 · {activeLocationIds.has(post.id) ? 'sector activo' : 'sector archivado'}</span></div><div className="outpost-actions"><button type="button" onClick={() => { act({ type: 'manageOutpost', locationId: post.id }); onClose(); }}>Gestionar</button><button type="button" onClick={() => { act({ type: 'travel', locationId: post.id }); onClose(); }}>Viajar</button></div></div>)}</div>}
       </div>
     </div></section></div>;
 }
 
 function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
-  const locations = state.locations;
-  const current = locations.find((entry) => entry.id === state.currentLocationId);
+  const locations = getKnownLocations(state);
+  const current = state.locations.find((entry) => entry.id === state.currentLocationId);
   const [scope, setScope] = useState<'local' | 'regional'>('local');
   const [baseOpen, setBaseOpen] = useState(false);
   const localPlaces = getLocalPlaces(state);
   const localCorpses = corpsesInSector(state, state.currentLocationId);
-  const positions = locations.map((entry, index) => ({ entry, x: 9 + ((index * 29 + 12) % 78), y: 18 + ((index * 47 + 19) % 65) }));
-  const coords = new Map(positions.map(({ entry, x, y }) => [entry.id, { x, y }]));
-  const links = locations.flatMap((entry) => entry.connections.filter((target) => entry.id < target).map((target) => [entry.id, target] as const));
+  const activeLocationIds = new Set(state.locations.map((entry) => entry.id));
+  const entries = getChunkMapEntries(state);
+  const entryById = new Map(entries.map((entry) => [entry.id, entry]));
+  const activeEntry = entries.find((entry) => entry.active);
+  const frontierCells = getFrontierMapCoordinates(entries, activeEntry ? { x: activeEntry.x, y: activeEntry.y } : undefined);
+  const bounds = getChunkCoordinateBounds([...entries, ...frontierCells], 0);
+  const positionedEntries = entries.map((entry) => ({ entry, ...chunkMapPosition(entry, bounds) }));
+  const positionedFrontier = frontierCells.map((coordinate) => ({ coordinate, ...chunkMapPosition(coordinate, bounds) }));
+  const coordinatesByLocation = new Map<string, { x: number; y: number }>();
+  for (const location of locations) {
+    const entry = location.chunkId ? entryById.get(location.chunkId) : undefined;
+    coordinatesByLocation.set(location.id, entry ? { x: entry.x, y: entry.y } : { x: location.chunkX ?? 0, y: location.chunkY ?? 0 });
+  }
+  const seenLinks = new Set<string>();
+  const links: Array<{ from: { x: number; y: number }; to: { x: number; y: number } }> = [];
+  for (const location of locations) {
+    const from = coordinatesByLocation.get(location.id);
+    if (!from) continue;
+    for (const targetId of location.connections) {
+      const to = coordinatesByLocation.get(targetId);
+      if (!to || (from.x === to.x && from.y === to.y)) continue;
+      const key = [`${from.x},${from.y}`, `${to.x},${to.y}`].sort().join('|');
+      if (seenLinks.has(key)) continue;
+      seenLinks.add(key);
+      links.push({ from, to });
+    }
+  }
   const canReach = (locationId: string) => Boolean(current && !state.expedition && locationId !== current.id && (current.connections.length === 0 || current.connections.includes(locationId)));
+  const localContacts = state.npcs.filter((npc) => npc.alive && npc.locationId === state.currentLocationId).length;
+  const localCreatures = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0).length;
   const handlePlaceAction = (actionId: string, targetId?: string) => {
     if (actionId === 'setHomeBase') act({ type: 'setHomeBase', locationId: targetId ?? '' });
     else if (actionId === 'claimOutpost') act({ type: 'claimOutpost', locationId: targetId ?? '' });
     else if (actionId === 'travel') {
-      const targetLocation = state.locations.find((entry) => entry.id === targetId);
+      const targetLocation = locations.find((entry) => entry.id === targetId);
       if (targetLocation) act({ type: 'travel', locationId: targetLocation.id });
     }
     else if (actionId === 'use') act({ type: 'useVehicle', targetId: targetId ?? '' });
@@ -979,8 +1008,17 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
   };
   if (baseOpen) return <BaseMenu state={state} act={act} onClose={() => setBaseOpen(false)} />;
   return <div className="content-panel">
-    <div className="section-intro"><div><div className="eyebrow">{scope === 'local' ? 'PLANO LOCAL // CIUDAD ACTUAL' : 'SECTOR / RED DE RUTAS'}</div><h2>{scope === 'local' ? current?.name ?? 'Ciudad sin cartografiar' : current?.region ?? 'Territorio sin cartografiar'}</h2><p>{scope === 'local' ? `${current?.region} · ${localPlaces.length} lugares registrados dentro de la zona; los nichos y restos reflejan la fauna y los cuerpos presentes ahora.` : 'Una ruta solo queda disponible si existe una conexión registrada.'}</p></div><div className="map-controls"><div className="map-scope-switch" role="group" aria-label="Alcance del mapa"><button type="button" className={scope === 'local' ? 'active' : ''} aria-pressed={scope === 'local'} onClick={() => setScope('local')}>Ciudad</button><button type="button" className={scope === 'regional' ? 'active' : ''} aria-pressed={scope === 'regional'} onClick={() => setScope('regional')}>Rutas</button></div><Badge tone="teal">{locations.filter((entry) => entry.discovered).length} / {locations.length} sectores</Badge><ActionButton icon={Plus} tone="primary" onClick={() => act({ type: 'scout' })}>Explorar frontera</ActionButton><ActionButton icon={state.homeBaseId ? Home : UserRound} tone="primary" disabled={Boolean(state.expedition)} onClick={() => setBaseOpen(true)}>Base</ActionButton></div></div>
+    <div className="section-intro"><div><div className="eyebrow">{scope === 'local' ? 'PLANO LOCAL // CIUDAD ACTUAL' : 'SECTOR / RED DE RUTAS'}</div><h2>{scope === 'local' ? current?.name ?? 'Ciudad sin cartografiar' : current?.region ?? 'Territorio sin cartografiar'}</h2><p>{scope === 'local' ? `${current?.region} · ${localPlaces.length} lugares locales · ${current?.buildings.length ?? 0} instalaciones · ${localContacts} contactos · ${localCreatures} criaturas presentes en el sector.` : `Mapa por coordenadas reales de chunk: solo el chunk activo está materializado (${entries.filter((entry) => entry.active).length}); ${entries.filter((entry) => !entry.active).length} chunks inactivos conservan su resumen y se restauran al viajar.`}</p></div><div className="map-controls"><div className="map-scope-switch" role="group" aria-label="Alcance del mapa"><button type="button" className={scope === 'local' ? 'active' : ''} aria-pressed={scope === 'local'} onClick={() => setScope('local')}>Ciudad</button><button type="button" className={scope === 'regional' ? 'active' : ''} aria-pressed={scope === 'regional'} onClick={() => setScope('regional')}>Rutas</button></div><Badge tone="teal">{locations.filter((entry) => entry.discovered).length} / {locations.length} sectores</Badge><ActionButton icon={Plus} tone="primary" onClick={() => act({ type: 'scout' })}>Explorar frontera</ActionButton><ActionButton icon={state.homeBaseId ? Home : UserRound} tone="primary" disabled={Boolean(state.expedition)} onClick={() => setBaseOpen(true)}>Base</ActionButton></div></div>
     {scope === 'local' ? <>
+      <div className="local-context" aria-label="Entorno del sector actual">
+        <Badge tone="teal">{current?.environment ?? 'entorno desconocido'}</Badge>
+        {current?.biomeName && <Badge>{current.biomeName}</Badge>}
+        <Badge tone={(current?.danger ?? 0) >= 7 ? 'danger' : 'amber'}>RIESGO {current?.danger ?? 0}/10</Badge>
+        <Badge>{current?.population ?? 0} habitantes</Badge>
+        {current?.factionControl && <Badge>{current.factionControl}</Badge>}
+        {current?.chunkId && <Badge>CHUNK [{current.chunkX ?? 0}, {current.chunkY ?? 0}]</Badge>}
+        {current?.resources.slice(0, 4).map((resource) => <Badge key={`local-resource-${resource}`}>{resource}</Badge>)}
+      </div>
       <div className="sector-map local-map">
         <div className="map-grid" />
         <div className="map-scanline" />
@@ -991,29 +1029,57 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
       <div className="location-list scroll-region" role="region" aria-label="Lugares de la ciudad actual" tabIndex={0}>{localPlaces.map((place) => <div className={`location-row ${place.kind === 'nucleo' ? 'current' : ''}`} key={place.id}><div className="location-symbol">{place.kind === 'restos' ? <Skull size={15} /> : place.kind === 'nicho' ? <PawPrint size={15} /> : place.kind === 'nave' ? <Rocket size={15} /> : place.kind === 'taller' ? <Wrench size={15} /> : place.kind === 'laboratorio' ? <Cpu size={15} /> : place.kind === 'reciclaje' ? <Recycle size={15} /> : place.kind === 'vivienda' ? <Home size={15} /> : place.kind === 'puesto' ? <MapPin size={15} /> : <MapPin size={15} />}</div><div className="location-data"><b>{place.name}</b><span>{place.description}{place.services.length ? ` · ${place.services.join(', ')}` : ''}</span></div><div className="location-status">{place.status}</div><div className="place-actions">{place.actions.map((action) => <button key={action.id} type="button" className="place-list-action" onClick={() => handlePlaceAction(action.id, action.targetId ?? place.sourceId ?? place.id)} disabled={action.disabled} title={action.disabledReason || action.label}>{action.label}</button>)}</div></div>)}</div>
       {localCorpses.length > 0 && <div className="local-corpses"><span><Skull size={14} /> {localCorpses.length} cuerpo(s) de bestia sin recoger en {current?.name}</span><ActionButton icon={Backpack} tone="primary" disabled={Boolean(state.expedition)} onClick={() => act({ type: 'collectCorpses' })}>Recoger cuerpos</ActionButton></div>}
     </> : <>
-      <div className="sector-map">
-        <div className="map-grid" />
-        <div className="map-scanline" />
-        <svg className="map-connections" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">{links.map(([from, to], index) => { const a = coords.get(from); const b = coords.get(to); return a && b ? <line key={`${from}-${to}-${index}`} x1={a.x} y1={a.y} x2={b.x} y2={b.y} /> : null; })}</svg>
-        {positions.map(({ entry, x, y }) => {
-          const isCurrent = entry.id === current?.id;
-          const reachable = canReach(entry.id);
-          const routeLabel = state.expedition ? 'extracción necesaria' : reachable ? 'ruta disponible' : isCurrent ? 'posición actual' : 'fuera de ruta';
-          return <button key={entry.id} className={`map-node ${isCurrent ? 'current' : ''} ${entry.discovered ? 'discovered' : 'unknown'} ${reachable ? 'reachable' : 'unavailable'}`} style={{ left: `${x}%`, top: `${y}%` }} onClick={() => act({ type: 'travel', locationId: entry.id })} title={`${entry.name} · peligro ${entry.danger}/10 · ${routeLabel}`} aria-label={`${entry.discovered ? entry.name : 'Sector sin lectura'} · ${routeLabel}`} disabled={!reachable}>
-            <span className="node-point" /><span className="node-label">{entry.discovered ? entry.name : 'SECTOR SIN LECTURA'}</span><span className="node-risk">R-{entry.danger}</span>
-          </button>;
-        })}
-        <div className="map-axis axis-x">CORREDOR // {state.seed.slice(0, 4)}</div><div className="map-axis axis-y">2184 · {String(state.day).padStart(2, '0')}</div>
+      <div className="regional-map-scroll" role="region" aria-label="Mapa de chunks por coordenadas" tabIndex={0}>
+        <div className="sector-map coordinate-map" style={{ minWidth: `${Math.max(320, bounds.width * 96)}px`, height: `${Math.max(345, bounds.height * 88)}px` }}>
+          <div className="map-grid" />
+          <div className="map-scanline" />
+          <svg className="map-connections" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">{links.map(({ from, to }, index) => { const a = chunkMapPosition(from, bounds); const b = chunkMapPosition(to, bounds); return <line key={`chunk-link-${index}`} x1={a.left} y1={a.top} x2={b.left} y2={b.top} />; })}</svg>
+          {positionedFrontier.map(({ coordinate, left, top }) => <div className="map-node frontier unknown" key={`frontier-${coordinate.x}:${coordinate.y}`} style={{ left: `${left}%`, top: `${top}%` }} title={`Frontera sin explorar · chunk [${coordinate.x}, ${coordinate.y}]`} aria-hidden="true">
+            <span className="node-point" /><span className="node-label">FRONTERA SIN CARTOGRAFIAR</span><span className="node-coords">[{coordinate.x}, {coordinate.y}]</span>
+          </div>)}
+          {positionedEntries.map(({ entry, left, top }) => {
+            const isCurrent = entry.current && entry.active;
+            const locationId = entry.locationId;
+            const reachable = Boolean(locationId && canReach(locationId));
+            const routeLabel = state.expedition ? 'extracción necesaria' : isCurrent ? 'posición actual' : reachable ? 'ruta disponible' : 'fuera de ruta';
+            const chunkLabel = entry.active ? 'chunk activo' : 'chunk archivado';
+            return <button key={entry.id} className={`map-node ${isCurrent ? 'current' : ''} ${entry.discovered ? 'discovered' : 'unknown'} ${reachable ? 'reachable' : 'unavailable'} ${entry.active ? 'active-chunk' : 'archived-chunk'}`} style={{ left: `${left}%`, top: `${top}%` }} onClick={() => { if (locationId) act({ type: 'travel', locationId }); }} title={`${entry.name} · ${entry.region} · ${entry.environment ?? 'entorno desconocido'}${entry.biomeName ? ` (${entry.biomeName})` : ''} · peligro ${entry.danger}/10 · ${chunkLabel} [${entry.x}, ${entry.y}] · ${routeLabel}`} aria-label={`${entry.discovered ? entry.name : 'Sector sin lectura'} · chunk [${entry.x}, ${entry.y}] · ${chunkLabel} · ${routeLabel}`} disabled={!reachable}>
+              <span className="node-point" /><span className="node-label">{entry.discovered ? entry.name : 'SECTOR SIN LECTURA'}</span><span className="node-coords">[{entry.x}, {entry.y}] · {entry.active ? 'ACTIVO' : 'ARCHIVO'}</span><span className="node-risk">R-{entry.danger}{entry.environment ? ` · ${entry.environment}` : ''}</span>
+            </button>;
+          })}
+          <div className="map-axis axis-x">CHUNKS // X {bounds.minX} a {bounds.maxX}</div><div className="map-axis axis-y">Y {bounds.minY} a {bounds.maxY} · DÍA {String(state.day).padStart(2, '0')}</div>
+        </div>
       </div>
-      <div className="location-list scroll-region" role="region" aria-label="Sectores registrados" tabIndex={0}>{locations.map((entry) => <div className={`location-row ${entry.id === current?.id ? 'current' : ''}`} key={entry.id}><div className="location-symbol"><MapPin size={15} /></div><div className="location-data"><b>{entry.discovered ? entry.name : 'Sector no inspeccionado'}</b><span>{entry.region} · {entry.environment}{entry.discovered && entry.biomeName ? ` · ${entry.biomeName}` : ''} · riesgo {entry.danger}/10</span></div><div className="location-status">{entry.id === current?.id ? <Badge tone="teal">POSICIÓN</Badge> : canReach(entry.id) ? <ActionButton icon={ChevronRight} onClick={() => act({ type: 'travel', locationId: entry.id })}>Cruzar</ActionButton> : <span>{state.expedition ? 'EXTRAE PRIMERO' : 'FUERA DE RUTA'}</span>}</div></div>)}</div>
+      <div className="location-list scroll-region" role="region" aria-label="Sectores registrados" tabIndex={0}>{locations.map((entry) => {
+        const chunkEntry = entry.chunkId ? entryById.get(entry.chunkId) : undefined;
+        const isCurrent = entry.id === current?.id;
+        const archived = !activeLocationIds.has(entry.id);
+        const reachable = canReach(entry.id);
+        const summary = chunkEntry?.summary;
+        const connectionNames = entry.connections.map((id) => locations.find((candidate) => candidate.id === id)?.name ?? id);
+        return <div className={`location-row ${isCurrent ? 'current' : ''}`} key={entry.id}>
+          <div className="location-symbol"><MapPin size={15} /></div>
+          <div className="location-data">
+            <b>{entry.discovered ? entry.name : 'Sector no inspeccionado'}</b>
+            <span>{entry.region} · {entry.environment}{entry.discovered && entry.biomeName ? ` · ${entry.biomeName}` : ''} · riesgo {entry.danger}/10 · chunk [{entry.chunkX ?? 0}, {entry.chunkY ?? 0}]</span>
+            <span>{archived ? 'ARCHIVADO · resumen persistente, se restaura al viajar' : 'ACTIVO · materializado'} · población {summary?.population ?? 0} · asentamientos {summary?.settlementCount ?? 0} · cicatrices {summary?.activeScarCount ?? 0} · conexiones {entry.connections.length}{connectionNames.length ? `: ${connectionNames.join(', ')}` : ''}</span>
+          </div>
+          <div className="location-status regional-status">{isCurrent ? <Badge tone="teal">POSICIÓN</Badge> : archived ? <><Badge tone="amber">ARCHIVO</Badge>{reachable && <ActionButton icon={ChevronRight} onClick={() => act({ type: 'travel', locationId: entry.id })}>Restaurar y viajar</ActionButton>}</> : reachable ? <ActionButton icon={ChevronRight} onClick={() => act({ type: 'travel', locationId: entry.id })}>Cruzar</ActionButton> : <span>{state.expedition ? 'EXTRAE PRIMERO' : 'FUERA DE RUTA'}</span>}</div>
+        </div>;
+      })}</div>
     </>}
     {Boolean(current?.buildings?.length) && <section className="structure-section"><div className="subhead"><div><div className="eyebrow">PLANO DEL SECTOR</div><h3>Instalaciones registradas</h3></div><Badge>{current?.buildings.length} estructuras</Badge></div><div className="structure-list">{current?.buildings.map((building) => <article className="structure-card" key={building.id}><div><b>{building.name}</b><span>{building.type} · {building.era.replace('precolapso', 'precolapso').replace('reconstruccion', 'reconstrucción')}</span><p>{building.description}</p><small>{building.services.join(' · ')}{building.factionControl ? ` · control: ${building.factionControl}` : ''}</small></div><strong>{building.condition}%</strong></article>)}</div></section>}
   </div>;
 }
 
 function BestiaryPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
-  const creatures = state.creatures.filter((creature) => creature.discovered || state.knownCreatureIds.includes(creature.id) || creature.locationId === state.currentLocationId);
-  const bondedCount = state.creatures.filter((creature) => creature.bond?.ownerId === state.player.id).length;
+  const activeCreatureIds = new Set(state.creatures.map((creature) => creature.id));
+  const allCreatures = [
+    ...state.creatures,
+    ...(state.chunkStates ?? []).flatMap((chunk) => chunk.creatures).filter((creature) => !activeCreatureIds.has(creature.id)),
+  ];
+  const creatures = allCreatures.filter((creature) => creature.discovered || state.knownCreatureIds.includes(creature.id) || creature.locationId === state.currentLocationId);
+  const bondedCount = allCreatures.filter((creature) => creature.bond?.ownerId === state.player.id).length;
   return <div className="content-panel">
     <div className="section-intro"><div><div className="eyebrow">BIOREGISTRO // ESPECÍMENES</div><h2>Índice de fauna</h2><p>Fauna, linajes y vínculos · {bondedCount}/{MAX_BONDED_CREATURES} criaturas vinculadas · {state.player.beastPowers.length}/{MAX_BEAST_POWERS} poderes</p></div><Badge tone="amber">{creatures.length} firmas</Badge></div>
     <div className="creature-list scroll-region" role="region" aria-label="Criaturas registradas" tabIndex={0}>{creatures.map((creature) => {
@@ -1105,7 +1171,7 @@ function FactionsPanel({ state, act }: { state: GameState; act: (action: GameAct
     <div className="faction-list scroll-region" role="region" aria-label="Facciones conocidas" tabIndex={0}>{state.factions.map((faction) => {
       const member = state.player.memberFactionIds.includes(faction.id);
       const rep = state.player.factionStanding[faction.id] ?? 0;
-      const location = state.locations.find((entry) => faction.territoryIds.includes(entry.id));
+      const location = getKnownLocations(state).find((entry) => faction.territoryIds.includes(entry.id));
       return <article key={faction.id} className={`faction-card ${member ? 'member' : ''}`}><div className="faction-mark"><Users size={19} /></div><div className="faction-content"><div className="item-title"><h3>{faction.name}</h3><Badge tone={member ? 'teal' : ''}>{member ? 'AFILIADA' : faction.kind}</Badge></div><p>{faction.objective}</p><div className="faction-stats"><span><b>{faction.members}</b> miembros</span><span><b>{faction.influence}</b> influencia</span><span><b>{faction.resources}</b> reserva</span><span><b>{rep}</b> reputación</span>{location && <span><MapPin size={12} /> {location.name}</span>}</div><div className="faction-activity"><i /> {faction.activity}</div></div>{!member && <ActionButton icon={Plus} onClick={() => act({ type: 'joinFaction', factionId: faction.id })}>Afiliarse</ActionButton>}</article>;
     })}</div>
   </div>;
@@ -1157,13 +1223,21 @@ function MissionCard({ mission, actionLabel, act, disabled = false }: { mission:
 
 function ScarsPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
   const activeScar = state.scars.find((scar) => scar.id === state.expedition?.scarId);
-  const scars = state.scars;
+  const activeScarIds = new Set(state.scars.map((scar) => scar.id));
+  const knownLocations = getKnownLocations(state);
+  const archivedScars = (state.chunkStates ?? []).flatMap((chunk) => chunk.scars).filter((scar) => !activeScarIds.has(scar.id));
+  const scars = [...state.scars, ...archivedScars];
+  const allCreatures = [
+    ...state.creatures,
+    ...(state.chunkStates ?? []).flatMap((chunk) => chunk.creatures),
+  ];
   return <div className="content-panel scars-panel">
     <div className="section-intro"><div><div className="eyebrow">LECTURAS UMBRAL // EXTRACCIÓN NO GARANTIZADA</div><h2>Cicatrices conocidas</h2><p>Los umbrales no son permanentes: el tiempo puede disiparlos, pero su lectura queda archivada.</p></div><ActionButton icon={ScanLine} tone="primary" onClick={() => act({ type: 'scan' })}>Rastrear umbral</ActionButton></div>
     {state.expedition && activeScar && <section className="expedition-console"><div className="expedition-head"><div><div className="eyebrow"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</div><h3>{activeScar.name}</h3><span className="scar-biome">{activeScar.biomeName ?? activeScar.environment} · {activeScar.dimension}</span></div><Badge tone={activeScar.instability >= 70 ? 'danger' : 'amber'}>{activeScar.instability}% INESTABILIDAD</Badge></div><div className="instability-meter"><span role="progressbar" aria-label="Inestabilidad de la Cicatriz" aria-valuemin={0} aria-valuemax={100} aria-valuenow={activeScar.instability} style={{ transform: `scaleX(${percent(activeScar.instability, 100) / 100})` }} /></div><div className="expedition-data"><div><small>VENTANA</small><b>{state.expedition.extractionWindow} acciones</b></div><div><small>HALLAZGOS EN CAMPO</small><b>{state.expedition.collected.length} objetos</b></div><div><small>EVENTOS REGISTRADOS</small><b>{state.expedition.discovered.length}</b></div></div><div className="button-row"><ActionButton icon={Eye} onClick={() => act({ type: 'exploreScar', mode: 'survey' })}>Analizar entorno</ActionButton><ActionButton icon={Backpack} onClick={() => act({ type: 'exploreScar', mode: 'salvage' })}>Recuperar botín</ActionButton><ActionButton icon={Crosshair} onClick={() => act({ type: 'exploreScar', mode: 'hunt' })}>Caza · automático</ActionButton><ActionButton icon={Zap} onClick={() => act({ type: 'exploreScar', mode: 'hunt', combatStyle: 'melee' })}>Caza cuerpo a cuerpo</ActionButton><ActionButton icon={Zap} tone="danger" onClick={() => act({ type: 'extract' })}>Extraer ahora</ActionButton></div></section>}
     <div className="scar-list scroll-region" role="region" aria-label="Cicatrices conocidas" tabIndex={0}>{scars.map((scar) => {
-      const origin = state.locations.find((location) => location.id === scar.originLocationId);
-      const species = scar.discovered ? Array.from(new Set(state.creatures.filter((creature) => creature.locationId === scar.id && (creature.discovered || state.knownCreatureIds.includes(creature.id))).map((creature) => creature.species))) : [];
+      const origin = knownLocations.find((location) => location.id === scar.originLocationId);
+      const scarIsActive = activeScarIds.has(scar.id);
+      const species = scar.discovered ? Array.from(new Set(allCreatures.filter((creature) => creature.locationId === scar.id && (creature.discovered || state.knownCreatureIds.includes(creature.id))).map((creature) => creature.species))) : [];
       return <article className={`scar-card ${!isScarAccessible(scar) ? 'collapsed' : ''}`} key={scar.id}>
         <div className="scar-glyph"><span /><i /></div>
         <div className="scar-main">
@@ -1172,7 +1246,7 @@ function ScarsPanel({ state, act }: { state: GameState; act: (action: GameAction
           <div className="scar-details"><span>Inestabilidad <b>{scar.instability}%</b></span>{scar.discovered ? <><span>Extracción: <b>{scar.extraction}</b></span><span>Ecosistema: {scar.ecosystem}</span><span>Origen: <b>{origin?.discovered ? origin.name : 'sin registro'}</b>{scar.originBiomeName ? ` · ${scar.originBiomeName}` : ''}</span><span>Fauna identificada: <b>{species.length}</b></span></> : <span>Datos del umbral: <b>sin lectura</b></span>}</div>
           <div className="scar-tags">{scar.discovered && <>{scar.resources.slice(0, 3).map((value) => <Badge key={`r-${value}`}>{value}</Badge>)}{scar.technology.slice(0, 2).map((value) => <Badge key={`t-${value}`} tone="amber">{value}</Badge>)}{species.slice(0, 2).map((value) => <Badge key={`c-${value}`}>Fauna: {value}</Badge>)}{scar.hazards.slice(0, 2).map((value) => <Badge key={`h-${value}`} tone="danger">Riesgo: {value}</Badge>)}{scar.apexId && <Badge tone="danger">FIRMA APEX</Badge>}{scar.apexDefeated && <Badge tone="teal">APEX ABATIDA</Badge>}</>}</div>
         </div>
-        <div className="scar-actions">{isScarAccessible(scar) && !state.expedition && <ActionButton icon={ChevronRight} tone="primary" onClick={() => act({ type: 'enterScar', scarId: scar.id })}>Cruzar</ActionButton>}<small>{scar.state === 'disipada' ? 'DISIPADA · ARCHIVO' : scar.collapsed ? 'COLAPSADA · ARCHIVO' : scar.discovered ? 'LECTURA DISPONIBLE' : 'SIN LECTURA'}</small></div>
+        <div className="scar-actions">{isScarAccessible(scar) && scarIsActive && !state.expedition && <ActionButton icon={ChevronRight} tone="primary" onClick={() => act({ type: 'enterScar', scarId: scar.id })}>Cruzar</ActionButton>}<small>{scar.state === 'disipada' ? 'DISIPADA · ARCHIVO' : scar.collapsed ? 'COLAPSADA · ARCHIVO' : !scarIsActive ? 'ARCHIVADA · VIAJA AL CHUNK' : scar.discovered ? 'LECTURA DISPONIBLE' : 'SIN LECTURA'}</small></div>
       </article>;
     })}{scars.length === 0 && <div className="empty-state"><Hexagon size={26} /><b>Sin umbrales registrados</b><span>Escanea el horizonte desde el territorio actual. La lectura puede ser falsa.</span></div>}</div>
   </div>;

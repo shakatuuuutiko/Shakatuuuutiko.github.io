@@ -122,6 +122,158 @@ function validateItems(value: unknown, path: string): void {
   }
 }
 
+function validateChunkCoordinate(chunkId: string, x: number, y: number, path: string): void {
+  if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
+    throw new Error(`${path} debe tener coordenadas enteras de chunk.`);
+  }
+  if (!validChunkId(chunkId)) throw new Error(`${path} contiene un identificador de chunk inválido.`);
+  if (chunkId === LEGACY_CHUNK_ID) {
+    if (x !== 0 || y !== 0) throw new Error(`${path} no coincide con su chunk legado.`);
+    return;
+  }
+  const parsed = parseChunkId(chunkId);
+  if (!parsed || parsed.x !== x || parsed.y !== y || getChunkId(parsed.x, parsed.y) !== chunkId) {
+    throw new Error(`${path} no coincide con las coordenadas de su chunk.`);
+  }
+}
+
+function validateLocationRecord(location: Record<string, unknown>, path: string, locationIds: ReadonlySet<string>): void {
+  stringField(location, 'chunkId', path);
+  numberField(location, 'chunkX', path);
+  numberField(location, 'chunkY', path);
+  validateChunkCoordinate(location.chunkId as string, location.chunkX as number, location.chunkY as number, path);
+  optionalBiomeField(location, 'biomeId', path, location.environment);
+  optionalStringField(location, 'biomeName', path);
+  for (const key of ['danger', 'population'] as const) numberField(location, key, path, 0);
+  booleanField(location, 'discovered', path);
+  stringArray(location.tags, `${path}.tags`);
+  stringArray(location.connections, `${path}.connections`);
+  stringArray(location.resources, `${path}.resources`);
+  const buildings = recordArray(location.buildings, `${path}.buildings`, ['id', 'name', 'type', 'description', 'era']);
+  for (const [buildingIndex, building] of buildings.entries()) {
+    numberField(building, 'condition', `${path}.buildings[${buildingIndex}]`, 0);
+    stringArray(building.services, `${path}.buildings[${buildingIndex}].services`);
+    optionalStringField(building, 'ownerId', `${path}.buildings[${buildingIndex}]`);
+  }
+  for (const connection of location.connections as string[]) {
+    if (!locationIds.has(connection)) throw new Error(`La ruta ${connection} no existe en el mapa.`);
+  }
+}
+
+function validateCreatureRecord(
+  creature: Record<string, unknown>,
+  path: string,
+  playerId: string,
+  locationIds: ReadonlySet<string>,
+  scarIds: ReadonlySet<string>,
+): void {
+  optionalBiomeField(creature, 'biomeId', path, creature.environment);
+  for (const key of ['biomeName', 'archetypeId', 'bodyPlan', 'origin', 'subvariant', 'tertiaryVariant'] as const) optionalStringField(creature, key, path);
+  stringField(creature, 'lineage', path);
+  if (!['inferior', 'intermedio', 'superior'].includes(String(creature.lineageTier))) throw new Error(`El rango del linaje de ${String(creature.name)} no es válido.`);
+  booleanField(creature, 'lineageEvolvable', path);
+  boundedNumberField(creature, 'lineageXp', path, 0, 100_000);
+  booleanField(creature, 'lineageBondRewarded', path);
+  booleanField(creature, 'powerExtracted', path);
+  if (creature.bond !== undefined) {
+    const bond = record(creature.bond, `${path}.bond`);
+    stringField(bond, 'kind', `${path}.bond`);
+    if (bond.kind !== 'domada' && bond.kind !== 'esclavizada') throw new Error(`El vínculo de ${String(creature.name)} no es válido.`);
+    stringField(bond, 'ownerId', `${path}.bond`);
+    if (bond.ownerId !== playerId) throw new Error(`El vínculo de ${String(creature.name)} pertenece a otro personaje.`);
+    boundedNumberField(bond, 'loyalty', `${path}.bond`, 0, 100);
+    numberField(bond, 'bondedAtTick', `${path}.bond`, 0);
+  }
+  if (creature.anatomy !== undefined) validateAnatomy(creature.anatomy, `${path}.anatomy`);
+  for (const key of ['threat', 'intelligence', 'aggression', 'population', 'health', 'maxHealth', 'migrationTendency'] as const) numberField(creature, key, path, 0);
+  boundedNumberField(creature, 'threat', path, 0, 10);
+  boundedNumberField(creature, 'intelligence', path, 0, 100);
+  boundedNumberField(creature, 'aggression', path, 0, 100);
+  boundedNumberField(creature, 'maxHealth', path, 1, 1_000_000);
+  boundedNumberField(creature, 'health', path, 0, creature.maxHealth as number);
+  boundedNumberField(creature, 'migrationTendency', path, 0, 100);
+  for (const key of ['behavior', 'ecology', 'foodChain', 'territory', 'size', 'variant'] as const) stringField(creature, key, path);
+  for (const key of ['preySpecies', 'abilities', 'resistances', 'weaknesses', 'resources', 'traits'] as const) stringArray(creature[key], `${path}.${key}`);
+  if (creature.tertiaryVariant !== undefined && creature.subvariant === undefined) {
+    throw new Error(`La variante terciaria de ${String(creature.name)} requiere una subvariante.`);
+  }
+  booleanField(creature, 'discovered', path);
+  if (!locationIds.has(creature.locationId as string) && !scarIds.has(creature.locationId as string)) throw new Error(`La criatura ${String(creature.name)} apunta a una ubicación inexistente.`);
+}
+
+function validateNpcRecord(npc: Record<string, unknown>, path: string, locationIds: ReadonlySet<string>): void {
+  numberField(npc, 'disposition', path);
+  numberField(npc, 'credits', path, 0);
+  booleanField(npc, 'alive', path);
+  validateItems(npc.inventory, `${path}.inventory`);
+  if (!locationIds.has(npc.locationId as string)) throw new Error(`El contacto ${String(npc.name)} apunta a una ubicación inexistente.`);
+}
+
+function validateSettlementRecord(
+  settlement: Record<string, unknown>,
+  path: string,
+  locationsById: ReadonlyMap<string, Record<string, unknown>>,
+  locationIds: ReadonlySet<string>,
+): void {
+  optionalBiomeField(settlement, 'biomeId', path, locationsById.get(settlement.locationId as string)?.environment);
+  optionalStringField(settlement, 'biomeName', path);
+  for (const key of ['population', 'stability'] as const) numberField(settlement, key, path, 0);
+  numericRecord(settlement.demographics, `${path}.demographics`);
+  numericRecord(settlement.resources, `${path}.resources`);
+  stringArray(settlement.production, `${path}.production`);
+  stringArray(settlement.consumption, `${path}.consumption`);
+  stringArray(settlement.factionIds, `${path}.factionIds`);
+  const market = recordArray(settlement.market, `${path}.market`, ['itemKey', 'label', 'category']);
+  for (const [listingIndex, listing] of market.entries()) {
+    for (const key of ['basePrice', 'supply', 'demand', 'stock'] as const) numberField(listing, key, `${path}.market[${listingIndex}]`, 0);
+    if (listing.eventModifier !== undefined) numberField(listing, 'eventModifier', `${path}.market[${listingIndex}]`, 0);
+  }
+  if (!locationIds.has(settlement.locationId as string)) throw new Error(`El asentamiento ${String(settlement.name)} no está situado en el mapa.`);
+}
+
+function validateScarRecord(scar: Record<string, unknown>, path: string, locationIds: ReadonlySet<string>): void {
+  optionalBiomeField(scar, 'biomeId', path, scar.environment);
+  optionalStringField(scar, 'biomeName', path);
+  optionalStringField(scar, 'originEnvironment', path);
+  optionalBiomeField(scar, 'originBiomeId', path, scar.originEnvironment);
+  optionalStringField(scar, 'originBiomeName', path);
+  boundedNumberField(scar, 'instability', path, 0, 100);
+  numberField(scar, 'createdAtTick', path, 0);
+  if (!Number.isInteger(scar.createdAtTick)) throw new Error(`${path}.createdAtTick debe ser un tick entero.`);
+  if (scar.dissipatedAtTick !== undefined) {
+    numberField(scar, 'dissipatedAtTick', path, 0);
+    if (!Number.isInteger(scar.dissipatedAtTick)) throw new Error(`${path}.dissipatedAtTick debe ser un tick entero.`);
+  }
+  if (!['latente', 'estable', 'volatil', 'colapsando', 'sellada', 'disipada'].includes(String(scar.state))) throw new Error(`${path}.state no es compatible.`);
+  if (scar.state === 'disipada' && scar.dissipatedAtTick === undefined) scar.dissipatedAtTick = scar.createdAtTick;
+  if (scar.state !== 'disipada' && scar.dissipatedAtTick !== undefined) throw new Error(`${path} conserva una fecha de disipación sin estar disipada.`);
+  if (scar.dissipatedAtTick !== undefined && (scar.dissipatedAtTick as number) < (scar.createdAtTick as number)) throw new Error(`${path} se disipó antes de ser creada.`);
+  booleanField(scar, 'discovered', path);
+  booleanField(scar, 'collapsed', path);
+  stringArray(scar.creatures, `${path}.creatures`);
+  stringArray(scar.residentCreatureIds, `${path}.residentCreatureIds`);
+  stringArray(scar.resources, `${path}.resources`);
+  stringArray(scar.technology, `${path}.technology`);
+  stringArray(scar.hazards, `${path}.hazards`);
+  stringArray(scar.events, `${path}.events`);
+  if (scar.originLocationId !== undefined && !locationIds.has(scar.originLocationId as string)) throw new Error(`La procedencia de ${String(scar.name)} apunta a una ubicación inexistente.`);
+  if (scar.apexDefeated === undefined) scar.apexDefeated = false;
+  else booleanField(scar, 'apexDefeated', path);
+}
+
+function chunkSummary(
+  creatures: readonly Record<string, unknown>[],
+  settlements: readonly Record<string, unknown>[],
+  scars: readonly Record<string, unknown>[],
+): { population: number; settlementCount: number; averageStability: number; activeScarCount: number } {
+  const population = creatures.reduce((total, creature) => total + Math.max(0, Number(creature.population) || 0), 0);
+  const averageStability = settlements.length
+    ? settlements.reduce((total, settlement) => total + (Number(settlement.stability) || 0), 0) / settlements.length
+    : 0;
+  const activeScarCount = scars.filter((scar) => scar.collapsed !== true && scar.state !== 'sellada' && scar.state !== 'disipada').length;
+  return { population, settlementCount: settlements.length, averageStability, activeScarCount };
+}
+
 /** Validates the imported/stored object and migrates supported old schemas. */
 export function migrateGameState(value: unknown): GameState {
   if (!isRecord(value)) throw new Error('El archivo no contiene una partida válida.');
@@ -133,12 +285,12 @@ export function migrateGameState(value: unknown): GameState {
   }
 
   const player = record(state.player, 'player');
-  const locations = recordArray(state.locations, 'locations', ['id', 'name', 'region', 'environment', 'description']);
-  const creatures = recordArray(state.creatures, 'creatures', ['id', 'name', 'species', 'locationId', 'environment']);
-  const npcs = recordArray(state.npcs, 'npcs', ['id', 'name', 'role', 'locationId']);
+  let locations = recordArray(state.locations, 'locations', ['id', 'name', 'region', 'environment', 'description']);
+  let creatures = recordArray(state.creatures, 'creatures', ['id', 'name', 'species', 'locationId', 'environment']);
+  let npcs = recordArray(state.npcs, 'npcs', ['id', 'name', 'role', 'locationId']);
   const factions = recordArray(state.factions, 'factions', ['id', 'name', 'kind', 'objective']);
-  const settlements = recordArray(state.settlements, 'settlements', ['id', 'name', 'locationId']);
-  const scars = recordArray(state.scars, 'scars', ['id', 'name', 'dimension', 'environment', 'anomaly', 'ecosystem', 'extraction']);
+  let settlements = recordArray(state.settlements, 'settlements', ['id', 'name', 'locationId']);
+  let scars = recordArray(state.scars, 'scars', ['id', 'name', 'dimension', 'environment', 'anomaly', 'ecosystem', 'extraction']);
   const missions = recordArray(state.missions, 'missions', ['id', 'title', 'source', 'objective', 'targetLocationId', 'status']);
   if (typeof state.seed !== 'string' || !state.seed.trim() || state.seed.length > 256) throw new Error('La semilla de mundo está vacía o no es válida.');
   if (typeof state.currentLocationId !== 'string' || !state.currentLocationId) throw new Error('Falta la posición actual del personaje.');
@@ -469,6 +621,93 @@ export function migrateGameState(value: unknown): GameState {
     }
   }
 
+  // v14 → v15: only the current chunk stays materialized; every other discovered chunk is archived with a summary.
+  if (version < 15) {
+    const current = locations.find((location) => location.id === state.currentLocationId);
+    const legacyLoadedChunks = Array.isArray(state.loadedChunkIds) ? state.loadedChunkIds as unknown[] : [];
+    const activeChunkId = typeof current?.chunkId === 'string'
+      ? current.chunkId
+      : (typeof legacyLoadedChunks[0] === 'string' && validChunkId(legacyLoadedChunks[0])
+        ? legacyLoadedChunks[0]
+        : LEGACY_CHUNK_ID);
+    const locationChunk = new Map<string, string>();
+    for (const location of locations) {
+      const chunkId = typeof location.chunkId === 'string' ? location.chunkId : LEGACY_CHUNK_ID;
+      locationChunk.set(String(location.id), chunkId);
+    }
+    const scarChunk = new Map<string, string>();
+    for (const scar of scars) {
+      const originChunk = typeof scar.originLocationId === 'string' ? locationChunk.get(scar.originLocationId) : undefined;
+      scarChunk.set(String(scar.id), originChunk ?? activeChunkId);
+    }
+    const chunkOf = (entityLocationId: unknown): string => {
+      const id = String(entityLocationId);
+      return locationChunk.get(id) ?? scarChunk.get(id) ?? activeChunkId;
+    };
+    type EntityGroup = { locations: Record<string, unknown>[]; creatures: Record<string, unknown>[]; npcs: Record<string, unknown>[]; settlements: Record<string, unknown>[]; scars: Record<string, unknown>[] };
+    const emptyGroup = (): EntityGroup => ({ locations: [], creatures: [], npcs: [], settlements: [], scars: [] });
+    const activeGroup = emptyGroup();
+    const archivedGroups = new Map<string, EntityGroup>();
+    const groupFor = (chunkId: string): EntityGroup => {
+      if (chunkId === activeChunkId) return activeGroup;
+      let group = archivedGroups.get(chunkId);
+      if (!group) {
+        group = emptyGroup();
+        archivedGroups.set(chunkId, group);
+      }
+      return group;
+    };
+    for (const location of locations) groupFor(locationChunk.get(String(location.id)) ?? activeChunkId).locations.push(location);
+    for (const scar of scars) groupFor(scarChunk.get(String(scar.id)) ?? activeChunkId).scars.push(scar);
+    for (const creature of creatures) groupFor(chunkOf(creature.locationId)).creatures.push(creature);
+    for (const npc of npcs) groupFor(chunkOf(npc.locationId)).npcs.push(npc);
+    for (const settlement of settlements) groupFor(chunkOf(settlement.locationId)).settlements.push(settlement);
+
+    const archivedChunks = [...archivedGroups.entries()].map(([chunkId, group]) => {
+      const archivedLocation = group.locations[0];
+      let x = 0;
+      let y = 0;
+      if (chunkId === LEGACY_CHUNK_ID) {
+        x = 0;
+        y = 0;
+      } else {
+        const parsed = parseChunkId(chunkId);
+        x = parsed?.x ?? (typeof archivedLocation?.chunkX === 'number' ? archivedLocation.chunkX : 0);
+        y = parsed?.y ?? (typeof archivedLocation?.chunkY === 'number' ? archivedLocation.chunkY : 0);
+      }
+      const lastTick = typeof state.worldTick === 'number' && Number.isFinite(state.worldTick)
+        ? Math.max(0, Math.floor(state.worldTick))
+        : 0;
+      return {
+        id: chunkId,
+        x,
+        y,
+        lastSimulatedWorldTick: lastTick,
+        summary: chunkSummary(group.creatures, group.settlements, group.scars),
+        locations: group.locations,
+        creatures: group.creatures,
+        npcs: group.npcs,
+        settlements: group.settlements,
+        scars: group.scars,
+      };
+    }).sort((left, right) => left.y - right.y || left.x - right.x || left.id.localeCompare(right.id));
+
+    locations = activeGroup.locations;
+    creatures = activeGroup.creatures;
+    npcs = activeGroup.npcs;
+    settlements = activeGroup.settlements;
+    scars = activeGroup.scars;
+    state.locations = locations;
+    state.creatures = creatures;
+    state.npcs = npcs;
+    state.settlements = settlements;
+    state.scars = scars;
+    state.chunkStates = archivedChunks;
+    state.loadedChunkIds = [activeChunkId];
+  } else if (!Array.isArray(state.chunkStates)) {
+    throw new Error('La lista de chunks archivados debe existir en la versión actual.');
+  }
+
   if (!Array.isArray(player.installedCyberware)) player.installedCyberware = [];
   if (!Array.isArray(player.memberFactionIds)) player.memberFactionIds = [];
   if (!Array.isArray(player.injuries)) player.injuries = [];
@@ -481,13 +720,50 @@ export function migrateGameState(value: unknown): GameState {
   if (!Array.isArray(state.discoveries)) state.discoveries = [];
   if (!Array.isArray(state.knownCreatureIds)) state.knownCreatureIds = [];
 
-  if (!Array.isArray(state.loadedChunkIds)) {
-    state.loadedChunkIds = [...new Set(locations.map((location) => String(location.chunkId ?? LEGACY_CHUNK_ID)))];
-  } else {
-    if (state.loadedChunkIds.some((chunkId) => typeof chunkId !== 'string' || !validChunkId(chunkId))) {
-      throw new Error('La lista de chunks cargados contiene identificadores no válidos.');
+  const activeLocation = locations.find((location) => location.id === state.currentLocationId);
+  if (!activeLocation) throw new Error('La posición guardada no existe en el mapa.');
+  if (typeof activeLocation.chunkId !== 'string' || !validChunkId(activeLocation.chunkId)) throw new Error('La posición guardada no tiene un chunk válido.');
+  const activeChunkId = activeLocation.chunkId;
+  validateChunkCoordinate(activeChunkId, activeLocation.chunkX as number, activeLocation.chunkY as number, 'currentLocation');
+  if (!Array.isArray(state.loadedChunkIds) || state.loadedChunkIds.length !== 1 || state.loadedChunkIds[0] !== activeChunkId) {
+    throw new Error('La lista de chunks cargados debe contener únicamente el chunk activo.');
+  }
+  if (!Array.isArray(state.chunkStates)) throw new Error('La lista de chunks archivados debe existir.');
+  if (state.chunkStates.length > 0) {
+    const occupiedCoordinates = new Set([`${activeLocation.chunkX}:${activeLocation.chunkY}`]);
+    const occupiedChunkIds = new Set([activeChunkId]);
+    for (const [index, rawChunk] of state.chunkStates.entries()) {
+      const path = `chunkStates[${index}]`;
+      const chunk = record(rawChunk, path);
+      stringField(chunk, 'id', path);
+      numberField(chunk, 'x', path);
+      numberField(chunk, 'y', path);
+      if (!validChunkId(chunk.id as string)) throw new Error(`${path}.id no es un identificador de chunk válido.`);
+      validateChunkCoordinate(chunk.id as string, chunk.x as number, chunk.y as number, path);
+      if (occupiedChunkIds.has(chunk.id as string)) throw new Error(`${path}.id está duplicado entre chunks.`);
+      const coordinateKey = `${chunk.x}:${chunk.y}`;
+      if (occupiedCoordinates.has(coordinateKey)) throw new Error(`${path} duplica las coordenadas de otro chunk.`);
+      occupiedChunkIds.add(chunk.id as string);
+      occupiedCoordinates.add(coordinateKey);
+      numberField(chunk, 'lastSimulatedWorldTick', path, 0);
+      if (!Number.isInteger(chunk.lastSimulatedWorldTick)) throw new Error(`${path}.lastSimulatedWorldTick debe ser un entero.`);
+      recordArray(chunk.locations, `${path}.locations`, ['id', 'name', 'region', 'environment', 'description']);
+      const archiveCreatures = recordArray(chunk.creatures, `${path}.creatures`, ['id', 'name', 'species', 'locationId', 'environment']);
+      recordArray(chunk.npcs, `${path}.npcs`, ['id', 'name', 'role', 'locationId']);
+      const archiveSettlements = recordArray(chunk.settlements, `${path}.settlements`, ['id', 'name', 'locationId']);
+      const archiveScars = recordArray(chunk.scars, `${path}.scars`, ['id', 'name', 'dimension', 'environment', 'anomaly', 'ecosystem', 'extraction']);
+      const summary = record(chunk.summary, `${path}.summary`);
+      for (const key of ['population', 'settlementCount', 'averageStability', 'activeScarCount'] as const) numberField(summary, key, `${path}.summary`, 0);
+      const expectedSummary = chunkSummary(archiveCreatures, archiveSettlements, archiveScars);
+      if (
+        (summary.population as number) !== expectedSummary.population
+        || (summary.settlementCount as number) !== expectedSummary.settlementCount
+        || Math.abs((summary.averageStability as number) - expectedSummary.averageStability) > 1e-9
+        || (summary.activeScarCount as number) !== expectedSummary.activeScarCount
+      ) {
+        throw new Error(`${path}.summary no coincide con las entidades archivadas.`);
+      }
     }
-    state.loadedChunkIds = [...new Set(state.loadedChunkIds)];
   }
   state.themeId ??= DEFAULT_WORLD_THEME_ID;
   if (!isWorldThemeId(state.themeId)) throw new Error('La temática del mundo no existe en el catálogo multiversal.');
@@ -536,68 +812,93 @@ export function migrateGameState(value: unknown): GameState {
     if (!item || item.slot !== slot || !storedInCorrectCollection) throw new Error(`La ranura ${slot} no coincide con un objeto equipable del inventario.`);
   }
 
-  const locationIds = new Set(locations.map((location) => location.id as string));
-  const locationsById = new Map(locations.map((location) => [location.id as string, location]));
-  const scarIds = new Set(scars.map((scar) => scar.id as string));
-  if (!locationIds.has(state.currentLocationId)) throw new Error('La posición guardada no existe en el mapa.');
+  const archivedGroups = ((state.chunkStates ?? []) as unknown[]).map((raw, index) => {
+    const path = `chunkStates[${index}]`;
+    const chunk = record(raw, path);
+    return {
+      chunk,
+      path,
+      locations: recordArray(chunk.locations, `${path}.locations`, ['id', 'name', 'region', 'environment', 'description']),
+      creatures: recordArray(chunk.creatures, `${path}.creatures`, ['id', 'name', 'species', 'locationId', 'environment']),
+      npcs: recordArray(chunk.npcs, `${path}.npcs`, ['id', 'name', 'role', 'locationId']),
+      settlements: recordArray(chunk.settlements, `${path}.settlements`, ['id', 'name', 'locationId']),
+      scars: recordArray(chunk.scars, `${path}.scars`, ['id', 'name', 'dimension', 'environment', 'anomaly', 'ecosystem', 'extraction']),
+    };
+  });
+  const activeLocationIds = new Set(locations.map((location) => location.id as string));
+  const activeScarIds = new Set(scars.map((scar) => scar.id as string));
+  const allLocations = [...locations, ...archivedGroups.flatMap((group) => group.locations)];
+  const allLocationIds = new Set(allLocations.map((location) => location.id as string));
+  const locationsById = new Map(allLocations.map((location) => [location.id as string, location]));
+  const allScars = [...scars, ...archivedGroups.flatMap((group) => group.scars)];
+  const allScarIds = new Set(allScars.map((scar) => scar.id as string));
+  const allCreatures = [...creatures, ...archivedGroups.flatMap((group) => group.creatures)];
+  const allNpcs = [...npcs, ...archivedGroups.flatMap((group) => group.npcs)];
+  const allSettlements = [...settlements, ...archivedGroups.flatMap((group) => group.settlements)];
+  const ensureUniqueIds = (entries: readonly Record<string, unknown>[], label: string): void => {
+    const ids = new Set<string>();
+    for (const entry of entries) {
+      const id = entry.id as string;
+      if (ids.has(id)) throw new Error(`El identificador de ${label} ${id} está duplicado.`);
+      ids.add(id);
+    }
+  };
+  ensureUniqueIds(allLocations, 'ubicación');
+  ensureUniqueIds(allScars, 'Cicatriz');
+  ensureUniqueIds(allCreatures, 'criatura');
+  ensureUniqueIds(allNpcs, 'contacto');
+  ensureUniqueIds(allSettlements, 'asentamiento');
+  if (!allLocationIds.has(state.currentLocationId)) throw new Error('La posición guardada no existe en el mapa.');
   for (const [index, location] of locations.entries()) {
-    stringField(location, 'chunkId', `locations[${index}]`);
-    numberField(location, 'chunkX', `locations[${index}]`);
-    numberField(location, 'chunkY', `locations[${index}]`);
-    if (!Number.isInteger(location.chunkX) || !Number.isInteger(location.chunkY)) {
-      throw new Error(`locations[${index}] debe tener coordenadas enteras de chunk.`);
+    const path = `locations[${index}]`;
+    validateLocationRecord(location, path, allLocationIds);
+    if (location.chunkId !== activeChunkId) throw new Error(`${path} pertenece a un chunk inactivo y debe residir en chunkStates.`);
+  }
+  for (const group of archivedGroups) {
+    const archiveLocationIds = new Set(group.locations.map((location) => location.id as string));
+    const archiveScarIds = new Set(group.scars.map((scar) => scar.id as string));
+    const archiveId = group.chunk.id as string;
+    for (const [index, location] of group.locations.entries()) {
+      const path = `${group.path}.locations[${index}]`;
+      validateLocationRecord(location, path, allLocationIds);
+      if (location.chunkId !== archiveId || location.chunkX !== group.chunk.x || location.chunkY !== group.chunk.y) {
+        throw new Error(`${path} no pertenece al chunk archivado que lo contiene.`);
+      }
     }
-    optionalBiomeField(location, 'biomeId', `locations[${index}]`, location.environment);
-    optionalStringField(location, 'biomeName', `locations[${index}]`);
-    for (const key of ['danger', 'population'] as const) numberField(location, key, `locations[${index}]`, 0);
-    booleanField(location, 'discovered', `locations[${index}]`);
-    stringArray(location.tags, `locations[${index}].tags`);
-    stringArray(location.connections, `locations[${index}].connections`);
-    stringArray(location.resources, `locations[${index}].resources`);
-    const buildings = recordArray(location.buildings, `locations[${index}].buildings`, ['id', 'name', 'type', 'description', 'era']);
-    for (const [buildingIndex, building] of buildings.entries()) {
-      numberField(building, 'condition', `locations[${index}].buildings[${buildingIndex}]`, 0);
-      stringArray(building.services, `locations[${index}].buildings[${buildingIndex}].services`);
-      optionalStringField(building, 'ownerId', `locations[${index}].buildings[${buildingIndex}]`);
+    for (const [index, scar] of group.scars.entries()) {
+      const path = `${group.path}.scars[${index}]`;
+      validateScarRecord(scar, path, allLocationIds);
+      if (scar.originLocationId !== undefined && !archiveLocationIds.has(scar.originLocationId as string)) {
+        throw new Error(`${path}.originLocationId debe pertenecer al mismo chunk archivado.`);
+      }
     }
-    for (const connection of location.connections as string[]) if (!locationIds.has(connection)) throw new Error(`La ruta ${connection} no existe en el mapa.`);
+    for (const [index, creature] of group.creatures.entries()) {
+      const path = `${group.path}.creatures[${index}]`;
+      validateCreatureRecord(creature, path, player.id as string, allLocationIds, allScarIds);
+      if (!archiveLocationIds.has(creature.locationId as string) && !archiveScarIds.has(creature.locationId as string)) {
+        throw new Error(`${path} apunta a una ubicación fuera de su chunk archivado.`);
+      }
+    }
+    for (const [index, npc] of group.npcs.entries()) {
+      const path = `${group.path}.npcs[${index}]`;
+      validateNpcRecord(npc, path, allLocationIds);
+      if (!archiveLocationIds.has(npc.locationId as string)) throw new Error(`${path} apunta a una ubicación fuera de su chunk archivado.`);
+    }
+    for (const [index, settlement] of group.settlements.entries()) {
+      const path = `${group.path}.settlements[${index}]`;
+      validateSettlementRecord(settlement, path, locationsById, allLocationIds);
+      if (!archiveLocationIds.has(settlement.locationId as string)) throw new Error(`${path} apunta a una ubicación fuera de su chunk archivado.`);
+    }
   }
   for (const [index, creature] of creatures.entries()) {
-    optionalBiomeField(creature, 'biomeId', `creatures[${index}]`, creature.environment);
-    for (const key of ['biomeName', 'archetypeId', 'bodyPlan', 'origin', 'subvariant', 'tertiaryVariant'] as const) optionalStringField(creature, key, `creatures[${index}]`);
-    stringField(creature, 'lineage', `creatures[${index}]`);
-    if (!['inferior', 'intermedio', 'superior'].includes(String(creature.lineageTier))) throw new Error(`El rango del linaje de ${String(creature.name)} no es válido.`);
-    booleanField(creature, 'lineageEvolvable', `creatures[${index}]`);
-    boundedNumberField(creature, 'lineageXp', `creatures[${index}]`, 0, 100_000);
-    booleanField(creature, 'lineageBondRewarded', `creatures[${index}]`);
-    booleanField(creature, 'powerExtracted', `creatures[${index}]`);
-    if (creature.bond !== undefined) {
-      const bond = record(creature.bond, `creatures[${index}].bond`);
-      stringField(bond, 'kind', `creatures[${index}].bond`);
-      if (bond.kind !== 'domada' && bond.kind !== 'esclavizada') throw new Error(`El vínculo de ${String(creature.name)} no es válido.`);
-      stringField(bond, 'ownerId', `creatures[${index}].bond`);
-      if (bond.ownerId !== player.id) throw new Error(`El vínculo de ${String(creature.name)} pertenece a otro personaje.`);
-      boundedNumberField(bond, 'loyalty', `creatures[${index}].bond`, 0, 100);
-      numberField(bond, 'bondedAtTick', `creatures[${index}].bond`, 0);
+    const path = `creatures[${index}]`;
+    validateCreatureRecord(creature, path, player.id as string, allLocationIds, allScarIds);
+    if (!activeLocationIds.has(creature.locationId as string) && !activeScarIds.has(creature.locationId as string)) {
+      throw new Error(`${path} apunta a una ubicación de un chunk inactivo y debe residir en chunkStates.`);
     }
-    if (creature.anatomy !== undefined) validateAnatomy(creature.anatomy, `creatures[${index}].anatomy`);
-    for (const key of ['threat', 'intelligence', 'aggression', 'population', 'health', 'maxHealth', 'migrationTendency'] as const) numberField(creature, key, `creatures[${index}]`, 0);
-    boundedNumberField(creature, 'threat', `creatures[${index}]`, 0, 10);
-    boundedNumberField(creature, 'intelligence', `creatures[${index}]`, 0, 100);
-    boundedNumberField(creature, 'aggression', `creatures[${index}]`, 0, 100);
-    boundedNumberField(creature, 'maxHealth', `creatures[${index}]`, 1, 1_000_000);
-    boundedNumberField(creature, 'health', `creatures[${index}]`, 0, creature.maxHealth as number);
-    boundedNumberField(creature, 'migrationTendency', `creatures[${index}]`, 0, 100);
-    for (const key of ['behavior', 'ecology', 'foodChain', 'territory', 'size', 'variant'] as const) stringField(creature, key, `creatures[${index}]`);
-    for (const key of ['preySpecies', 'abilities', 'resistances', 'weaknesses', 'resources', 'traits'] as const) stringArray(creature[key], `creatures[${index}].${key}`);
-    if (creature.tertiaryVariant !== undefined && creature.subvariant === undefined) {
-      throw new Error(`La variante terciaria de ${String(creature.name)} requiere una subvariante.`);
-    }
-    booleanField(creature, 'discovered', `creatures[${index}]`);
-    if (!locationIds.has(creature.locationId as string) && !scarIds.has(creature.locationId as string)) throw new Error(`La criatura ${String(creature.name)} apunta a una ubicación inexistente.`);
   }
   const lineageStates = new Map<string, { tier: unknown; evolvable: unknown; xp: unknown }>();
-  for (const creature of creatures) {
+  for (const creature of allCreatures) {
     const previous = lineageStates.get(creature.lineage as string);
     if (previous && (previous.tier !== creature.lineageTier || previous.evolvable !== creature.lineageEvolvable || previous.xp !== creature.lineageXp)) {
       throw new Error(`El estado compartido del linaje ${String(creature.lineage)} no es coherente.`);
@@ -606,8 +907,8 @@ export function migrateGameState(value: unknown): GameState {
   }
   const beastPowers = recordArray(player.beastPowers, 'player.beastPowers', ['id', 'name', 'sourceCreatureId', 'sourceSpecies', 'lineage', 'lineageTier', 'attribute']);
   if (beastPowers.length > MAX_BEAST_POWERS) throw new Error(`El personaje excede el límite de ${MAX_BEAST_POWERS} poderes de criaturas.`);
-  const creatureIds = new Set(creatures.map((creature) => creature.id as string));
-  const creaturesById = new Map(creatures.map((creature) => [creature.id as string, creature]));
+  const creatureIds = new Set(allCreatures.map((creature) => creature.id as string));
+  const creaturesById = new Map(allCreatures.map((creature) => [creature.id as string, creature]));
   const powerSourceIds = new Set<string>();
   const powerIds = new Set<string>();
   const attributesSet = new Set(['fuerza', 'reflejos', 'temple', 'ingenio', 'sintonia']);
@@ -629,18 +930,16 @@ export function migrateGameState(value: unknown): GameState {
     if (power.bonus !== expectedBonus) throw new Error(`La intensidad de ${path} no coincide con el rango de su linaje.`);
     numberField(power, 'acquiredTick', path, 0);
   }
-  if (creatures.filter((creature) => creature.bond !== undefined).length > MAX_BONDED_CREATURES) throw new Error(`La partida excede el límite de ${MAX_BONDED_CREATURES} criaturas vinculadas.`);
-  for (const creature of creatures) {
+  if (allCreatures.filter((creature) => creature.bond !== undefined).length > MAX_BONDED_CREATURES) throw new Error(`La partida excede el límite de ${MAX_BONDED_CREATURES} criaturas vinculadas.`);
+  for (const creature of allCreatures) {
     if (creature.powerExtracted === true && !powerSourceIds.has(creature.id as string)) {
       throw new Error(`La criatura ${String(creature.name)} figura agotada sin un poder registrado.`);
     }
   }
   for (const [index, npc] of npcs.entries()) {
-    numberField(npc, 'disposition', `npcs[${index}]`);
-    numberField(npc, 'credits', `npcs[${index}]`, 0);
-    booleanField(npc, 'alive', `npcs[${index}]`);
-    validateItems(npc.inventory, `npcs[${index}].inventory`);
-    if (!locationIds.has(npc.locationId as string)) throw new Error(`El contacto ${String(npc.name)} apunta a una ubicación inexistente.`);
+    const path = `npcs[${index}]`;
+    validateNpcRecord(npc, path, allLocationIds);
+    if (!activeLocationIds.has(npc.locationId as string)) throw new Error(`${path} apunta a una ubicación de un chunk inactivo y debe residir en chunkStates.`);
   }
   for (const [index, faction] of factions.entries()) {
     for (const key of ['resources', 'members', 'influence'] as const) numberField(faction, key, `factions[${index}]`, 0);
@@ -649,54 +948,21 @@ export function migrateGameState(value: unknown): GameState {
     numericRecord(faction.relations, `factions[${index}].relations`);
   }
   for (const [index, settlement] of settlements.entries()) {
-    optionalBiomeField(settlement, 'biomeId', `settlements[${index}]`, locationsById.get(settlement.locationId as string)?.environment);
-    optionalStringField(settlement, 'biomeName', `settlements[${index}]`);
-    for (const key of ['population', 'stability'] as const) numberField(settlement, key, `settlements[${index}]`, 0);
-    numericRecord(settlement.demographics, `settlements[${index}].demographics`);
-    numericRecord(settlement.resources, `settlements[${index}].resources`);
-    stringArray(settlement.production, `settlements[${index}].production`);
-    stringArray(settlement.consumption, `settlements[${index}].consumption`);
-    stringArray(settlement.factionIds, `settlements[${index}].factionIds`);
-    const market = recordArray(settlement.market, `settlements[${index}].market`, ['itemKey', 'label', 'category']);
-    for (const [listingIndex, listing] of market.entries()) {
-      for (const key of ['basePrice', 'supply', 'demand', 'stock'] as const) numberField(listing, key, `settlements[${index}].market[${listingIndex}]`, 0);
-      if (listing.eventModifier !== undefined) numberField(listing, 'eventModifier', `settlements[${index}].market[${listingIndex}]`, 0);
-    }
-    if (!locationIds.has(settlement.locationId as string)) throw new Error(`El asentamiento ${String(settlement.name)} no está situado en el mapa.`);
+    const path = `settlements[${index}]`;
+    validateSettlementRecord(settlement, path, locationsById, allLocationIds);
+    if (!activeLocationIds.has(settlement.locationId as string)) throw new Error(`${path} apunta a una ubicación de un chunk inactivo y debe residir en chunkStates.`);
   }
   for (const [index, scar] of scars.entries()) {
-    optionalBiomeField(scar, 'biomeId', `scars[${index}]`, scar.environment);
-    optionalStringField(scar, 'biomeName', `scars[${index}]`);
-    optionalStringField(scar, 'originEnvironment', `scars[${index}]`);
-    optionalBiomeField(scar, 'originBiomeId', `scars[${index}]`, scar.originEnvironment);
-    optionalStringField(scar, 'originBiomeName', `scars[${index}]`);
-    boundedNumberField(scar, 'instability', `scars[${index}]`, 0, 100);
-    numberField(scar, 'createdAtTick', `scars[${index}]`, 0);
-    if (!Number.isInteger(scar.createdAtTick)) throw new Error(`scars[${index}].createdAtTick debe ser un tick entero.`);
-    if (scar.dissipatedAtTick !== undefined) {
-      numberField(scar, 'dissipatedAtTick', `scars[${index}]`, 0);
-      if (!Number.isInteger(scar.dissipatedAtTick)) throw new Error(`scars[${index}].dissipatedAtTick debe ser un tick entero.`);
+    const path = `scars[${index}]`;
+    validateScarRecord(scar, path, allLocationIds);
+    if (scar.originLocationId !== undefined && !activeLocationIds.has(scar.originLocationId as string)) {
+      throw new Error(`${path}.originLocationId pertenece a un chunk inactivo y debe residir en chunkStates.`);
     }
-    if (!['latente', 'estable', 'volatil', 'colapsando', 'sellada', 'disipada'].includes(String(scar.state))) throw new Error(`scars[${index}].state no es compatible.`);
-    if (scar.state === 'disipada' && scar.dissipatedAtTick === undefined) scar.dissipatedAtTick = scar.createdAtTick;
-    if (scar.state !== 'disipada' && scar.dissipatedAtTick !== undefined) throw new Error(`scars[${index}] conserva una fecha de disipación sin estar disipada.`);
-    if (scar.dissipatedAtTick !== undefined && (scar.dissipatedAtTick as number) < (scar.createdAtTick as number)) throw new Error(`scars[${index}] se disipó antes de ser creada.`);
-    booleanField(scar, 'discovered', `scars[${index}]`);
-    booleanField(scar, 'collapsed', `scars[${index}]`);
-    stringArray(scar.creatures, `scars[${index}].creatures`);
-    stringArray(scar.residentCreatureIds, `scars[${index}].residentCreatureIds`);
-    stringArray(scar.resources, `scars[${index}].resources`);
-    stringArray(scar.technology, `scars[${index}].technology`);
-    stringArray(scar.hazards, `scars[${index}].hazards`);
-    stringArray(scar.events, `scars[${index}].events`);
-    if (scar.originLocationId !== undefined && !locationIds.has(scar.originLocationId as string)) throw new Error(`La procedencia de ${String(scar.name)} apunta a una ubicación inexistente.`);
-    if (scar.apexDefeated === undefined) scar.apexDefeated = false;
-    else booleanField(scar, 'apexDefeated', `scars[${index}]`);
   }
   for (const [index, mission] of missions.entries()) {
     numberField(mission, 'rewardCredits', `missions[${index}]`, 0);
     numberField(mission, 'rewardRep', `missions[${index}]`, 0);
-    if (!locationIds.has(mission.targetLocationId as string)) throw new Error(`El contrato ${String(mission.title)} apunta a un objetivo inexistente.`);
+    if (!allLocationIds.has(mission.targetLocationId as string)) throw new Error(`El contrato ${String(mission.title)} apunta a un objetivo inexistente.`);
     if (mission.objectiveType === undefined) mission.objectiveType = 'visit';
     if (!['visit', 'scan', 'survey', 'recover', 'hunt'].includes(String(mission.objectiveType))) throw new Error(`El contrato ${String(mission.title)} usa un objetivo desconocido.`);
     if (mission.progress === undefined) mission.progress = 0;
@@ -736,7 +1002,7 @@ export function migrateGameState(value: unknown): GameState {
     booleanField(expedition, 'apexAwakened', 'expedition');
     stringArray(expedition.discovered, 'expedition.discovered');
     validateItems(expedition.collected, 'expedition.collected');
-    if (!scarIds.has(expedition.scarId as string)) throw new Error('La expedición apunta a una Cicatriz inexistente.');
+    if (!allScarIds.has(expedition.scarId as string)) throw new Error('La expedición apunta a una Cicatriz inexistente.');
   }
   return state as unknown as GameState;
 }

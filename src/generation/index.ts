@@ -1,5 +1,6 @@
 export {
   createInitialWorld,
+  generateWorldChunk,
   generateCreature,
   generateCreatureVariant,
   generateEncounter,

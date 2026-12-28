@@ -12,6 +12,7 @@ import {
   generateNpc,
   generateScar,
   generateSettlement,
+  generateWorldChunk,
 } from '../generation/generators';
 import { advanceProductionWorld } from './world';
 
@@ -25,6 +26,7 @@ export const productionFieldActionPorts: FieldActionPorts = {
   generateNpc,
   generateScar,
   generateSettlement,
+  generateWorldChunk,
   advanceWorld: advanceProductionWorld,
 };
 

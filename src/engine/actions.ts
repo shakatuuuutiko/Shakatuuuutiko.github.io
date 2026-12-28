@@ -9,7 +9,7 @@ import { getMarketPrice, getPlayerMarketRelationship } from '../world/simulation
 import { missionIsReady, recordMissionProgress, recordRecoveredMissionProgress } from './missions';
 import { learnableSkills, SKILL_UNLOCK_COST } from './character';
 import { isScarAccessible } from './scars';
-import { getAdjacentChunkCoordinates, getChunkId } from '../world/chunkCoordinates';
+import { activateKnownChunk, chunkIdForLocation, findFrontierCoordinate, findKnownLocation, getActiveChunkId, getChunkCoordinates, getKnownLocations, getOccupiedChunkIds, setArchivedChunk } from '../world/chunkLifecycle';
 import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from './creatureSupport';
 import { normalizeCommandText, parseCommandIntent } from './commandIntents';
 import { addFieldCorpse, corpsesInSector, createBeastCorpse, dismantleCorpseItem } from './fieldObjects';
@@ -555,7 +555,7 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     const location = locationsHere[0];
     const buildingsHere = location?.buildings ?? [];
     const namedBuilding = findNamed(buildingsHere, (entry) => entry.name);
-    const namedLocation = findNamed(state.locations, (entry) => entry.name);
+    const namedLocation = findNamed(getKnownLocations(state), (entry) => entry.name);
     const shipBuildings = buildingsHere.filter(isShipBuilding);
     const shipTarget = namedBuilding.entry && isShipBuilding(namedBuilding.entry)
       ? namedBuilding.entry
@@ -597,7 +597,7 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     }
   }
   if (/\b(viajar|ir a|ir al|desplazarme|moverme)\b/.test(command)) {
-    const destination = findNamed(state.locations, (entry) => entry.name);
+    const destination = findNamed(getKnownLocations(state), (entry) => entry.name);
     return destination.entry ? { type: 'travel', locationId: destination.entry.id } : { type: 'invalidCommand', text };
   }
   if (command.includes('entrar') || command.includes('cruzar') || command.includes('atravesar')) {
@@ -940,48 +940,53 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
     }
     case 'travel': {
       if (state.expedition) return fail(state, 'No puedes salir de una Cicatriz cambiando de sector. Usa la acción de extracción; mientras sigas dentro, el umbral conserva su presión.');
-      const destination = state.locations.find((candidate) => candidate.id === action.locationId);
+      const destination = findKnownLocation(state, action.locationId);
       if (!destination) return fail(state, 'No hay coordenadas válidas para ese destino.');
       if (destination.id === state.currentLocationId) return fail(state, 'Ya estás en ese sector.');
       if (location && location.connections.length && !location.connections.includes(destination.id)) return fail(state, 'No existe una ruta conocida hasta ese sector. Explora un enlace o elige una conexión del mapa.');
-      state.currentLocationId = destination.id;
-      for (const creature of state.creatures) {
-        if (creature.bond?.ownerId === state.player.id) {
-          creature.locationId = destination.id;
-          creature.territory = destination.id;
+      const changesChunk = chunkIdForLocation(destination) !== getActiveChunkId(state);
+      if (changesChunk) {
+        if (!activateKnownChunk(state, destination.id)) return fail(state, 'No hay coordenadas válidas para ese destino.');
+      } else {
+        state.currentLocationId = destination.id;
+        for (const creature of state.creatures) {
+          if (creature.bond?.ownerId === state.player.id) {
+            creature.locationId = destination.id;
+            creature.territory = destination.id;
+          }
         }
       }
-      destination.discovered = true;
-      state.discoveries = Array.from(new Set([...state.discoveries, destination.id]));
-      const cost = Math.max(1, Math.ceil(destination.danger / 2));
+      const arrived = state.locations.find((candidate) => candidate.id === destination.id) ?? destination;
+      arrived.discovered = true;
+      state.discoveries = Array.from(new Set([...state.discoveries, arrived.id]));
+      const cost = Math.max(1, Math.ceil(arrived.danger / 2));
       state.player.stamina = Math.max(0, state.player.stamina - cost);
-      if (destination.environment === 'paramo' || destination.environment === 'marisma') {
-        const contamination = Math.max(0, intBetween(rng, 0, destination.danger) - (toolHas(state, 'filtrado') ? 1 : 0));
+      if (arrived.environment === 'paramo' || arrived.environment === 'marisma') {
+        const contamination = Math.max(0, intBetween(rng, 0, arrived.danger) - (toolHas(state, 'filtrado') ? 1 : 0));
         state.player.radiation = Math.min(100, state.player.radiation + contamination);
       }
-      const completed = recordMissionProgress(state, 'visit', destination.id);
+      const completed = recordMissionProgress(state, 'visit', arrived.id);
       const evidence = completed.length ? ` Evidencia de visita registrada para: ${completed.map((mission) => mission.title).join(', ')}.` : '';
-      return advance(state, `Tránsito · ${destination.name}`, `Cruzas hasta ${destination.name}, en ${destination.region}. El riesgo local figura en ${destination.danger}/10.${evidence}`, undefined, 'accion');
+      return advance(state, `Tránsito · ${arrived.name}`, `Cruzas hasta ${arrived.name}, en ${arrived.region}. El riesgo local figura en ${arrived.danger}/10.${evidence}`, undefined, 'accion');
     }
     case 'scout': {
       if (!fieldPorts) return fail(state, 'La exploración requiere los servicios de generación de frontera.');
       if (state.expedition) return fail(state, 'La expedición bloquea la exploración de frontera; extrae primero.');
       if (!location) return fail(state, 'No hay una posición registrada desde la que abrir una ruta.');
       const seed = actionSeed(state, `scout:${location.id}`);
-      const newLocation = fieldPorts.generateLocation(seed, undefined, env);
-      if (state.locations.some((candidate) => candidate.id === newLocation.id)) return fail(state, 'Esta semilla ya produjo una coordenada idéntica; avanza el tiempo y vuelve a explorar.');
-      if (state.locations.some((candidate) => candidate.name === newLocation.name)) newLocation.name = `${newLocation.name} · ${state.locations.length + 1}`;
-      const originChunk = { x: location.chunkX ?? 0, y: location.chunkY ?? 0 };
-      const occupiedChunkIds = new Set(state.locations.map((candidate) => candidate.chunkId).filter((id): id is string => Boolean(id)));
-      const frontier = getAdjacentChunkCoordinates(originChunk)
-        .filter((coordinate) => !occupiedChunkIds.has(getChunkId(coordinate.x, coordinate.y)));
-      if (frontier.length === 0) return fail(state, 'No hay espacio en la frontera de este sector. Cruza a una ruta exterior antes de seguir explorando.');
-      const coordinate = frontier[intBetween(rng, 0, frontier.length - 1)]!;
-      newLocation.chunkId = getChunkId(coordinate.x, coordinate.y);
-      newLocation.chunkX = coordinate.x;
-      newLocation.chunkY = coordinate.y;
+      const originCoordinate = getChunkCoordinates(chunkIdForLocation(location));
+      const coordinate = findFrontierCoordinate(originCoordinate, getOccupiedChunkIds(state), rng);
+      if (!coordinate) return fail(state, 'No hay espacio en la frontera de este sector. Cruza a una ruta exterior antes de seguir explorando.');
+      const chunk = fieldPorts.generateWorldChunk(state.seed, coordinate, { themeId: state.themeId, factions: state.factions, tick: state.worldTick });
+      const newLocation = chunk.locations[0];
+      if (!newLocation) return fail(state, 'La coordenada explorada no contiene un sector válido.');
+      if (getKnownLocations(state).some((candidate) => candidate.id === newLocation.id)) return fail(state, 'Esta semilla ya produjo una coordenada idéntica; avanza el tiempo y vuelve a explorar.');
+      if (getKnownLocations(state).some((candidate) => candidate.name === newLocation.name)) newLocation.name = `${newLocation.name} · ${coordinate.x},${coordinate.y}`;
+      newLocation.chunkId = chunk.id;
+      newLocation.chunkX = chunk.x;
+      newLocation.chunkY = chunk.y;
       newLocation.discovered = true;
-      newLocation.connections = [location.id];
+      newLocation.connections = Array.from(new Set([...(newLocation.connections ?? []), location.id]));
       location.connections = Array.from(new Set([...location.connections, newLocation.id]));
 
       if (rng() < 0.34) {
@@ -991,22 +996,15 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         state.factions.push(faction);
         newLocation.factionControl = faction.name;
       }
-      if (newLocation.population > 55 && rng() < 0.58) {
-        const settlement = fieldPorts.generateSettlement(forkSeed(seed, 'emergent-settlement'), newLocation.id, state.factions, newLocation.biomeId);
-        newLocation.population = settlement.population;
-        newLocation.settlementId = settlement.id;
-        state.settlements.push(settlement);
-      }
-      const residents = fieldPorts.generateLocalFauna(forkSeed(seed, 'resident-fauna'), newLocation.environment, newLocation.id, 0, newLocation.biomeId);
-      const contacts = [fieldPorts.generateNpc(forkSeed(seed, 'contact-a'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId)];
-      if (newLocation.settlementId && rng() < 0.75) contacts.push(fieldPorts.generateNpc(forkSeed(seed, 'contact-b'), newLocation.id, state.factions, newLocation.environment, newLocation.biomeId));
-      state.locations.push(newLocation);
-      state.loadedChunkIds = Array.from(new Set([...(state.loadedChunkIds ?? []), newLocation.chunkId]));
-      for (const resident of residents) state.creatures.push(inheritLineageProgress(state, resident));
-      state.npcs.push(...contacts);
-      state.discoveries = Array.from(new Set([...state.discoveries, newLocation.id, ...residents.map((resident) => resident.id)]));
-      if (state.missions.length < 12) state.missions.push(fieldPorts.generateMission(forkSeed(seed, 'new-contract'), state.locations, state.factions));
-      const event: WorldEvent = { id: makeId(state, 'evt-frontier'), tick: state.worldTick, title: 'Nueva ruta cartografiada', description: `Se registra ${newLocation.name} en ${newLocation.region}. ${residents.length} individuos de fauna local y ${contacts.length} contacto(s) quedan en el registro; el sector entra a la red de rutas.`, kind: 'jugador', locationId: newLocation.id };
+      setArchivedChunk(state, chunk);
+      state.discoveries = Array.from(new Set([
+        ...state.discoveries,
+        newLocation.id,
+        ...chunk.creatures.map((creature) => creature.id),
+        ...chunk.scars.map((scar) => scar.id),
+      ]));
+      if (state.missions.length < 12) state.missions.push(fieldPorts.generateMission(forkSeed(seed, 'new-contract'), getKnownLocations(state), state.factions));
+      const event: WorldEvent = { id: makeId(state, 'evt-frontier'), tick: state.worldTick, title: 'Nueva ruta cartografiada', description: `Se registra ${newLocation.name} en ${newLocation.region}. ${chunk.creatures.length} individuos de fauna local y ${chunk.npcs.length} contacto(s) quedan en el registro; el sector entra a la red de rutas.`, kind: 'jugador', locationId: newLocation.id };
       return advance(state, `Frontera · ${newLocation.name}`, `${newLocation.description} Marcas una conexión de regreso a ${location.name}; la ruta queda abierta para exploración futura.`, undefined, 'descubrimiento', [event]);
     }
     case 'scan': {
@@ -1845,11 +1843,22 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
     }
     case 'travelToHomeBase': {
       if (!state.homeBaseId) return fail(state, 'No tienes una base principal establecida. Usa el mapa local o el menú de Base para establecer una.');
-      const location = state.locations.find((entry) => entry.id === state.homeBaseId);
+      const location = findKnownLocation(state, state.homeBaseId);
       if (!location) return fail(state, 'Tu base principal ya no existe en el mundo.');
       if (state.currentLocationId === state.homeBaseId) return fail(state, 'Ya estás en tu base principal.');
-      state.currentLocationId = state.homeBaseId;
-      return advance(state, `Viaje rápido a base · ${location.name}`, `Viajas rápidamente a tu base principal en ${location.name}.`, undefined, 'accion');
+      if (chunkIdForLocation(location) !== getActiveChunkId(state)) {
+        if (!activateKnownChunk(state, location.id)) return fail(state, 'Tu base principal ya no existe en el mundo.');
+      } else {
+        state.currentLocationId = location.id;
+        for (const creature of state.creatures) {
+          if (creature.bond?.ownerId === state.player.id) {
+            creature.locationId = location.id;
+            creature.territory = location.id;
+          }
+        }
+      }
+      const arrived = state.locations.find((entry) => entry.id === location.id) ?? location;
+      return advance(state, `Viaje rápido a base · ${arrived.name}`, `Viajas rápidamente a tu base principal en ${arrived.name}.`, undefined, 'accion');
     }
     case 'claimOutpost': {
       if (state.expedition) return fail(state, 'No puedes reclamar puestos desde dentro de una Cicatriz. Extrae primero.');
@@ -1863,7 +1872,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
     }
     case 'manageOutpost': {
       if (state.expedition) return fail(state, 'No puedes gestionar puestos desde dentro de una Cicatriz. Extrae primero.');
-      const location = state.locations.find((entry) => entry.id === action.locationId);
+      const location = findKnownLocation(state, action.locationId);
       if (!location) return fail(state, 'Esa ubicación no existe.');
       if (!state.outposts?.includes(location.id) && state.homeBaseId !== location.id) return fail(state, 'Esta ubicación no es un puesto ni tu base principal.');
       const isHome = state.homeBaseId === location.id;

@@ -9,8 +9,10 @@ import type {
   Npc,
   Scar,
   Settlement,
+  WorldChunkState,
   WorldEvent,
 } from './types';
+import type { ChunkCoordinate } from '../world/chunkCoordinates';
 
 export interface WorldAdvanceResult {
   state: GameState;
@@ -20,6 +22,11 @@ export interface WorldAdvanceResult {
 /** Runtime capabilities used by frontier scouting and Scar scans. Implementations live in the application layer. */
 export interface FieldActionPorts {
   generateLocation(seed: string | number, regionIndex?: number, environment?: Environment): Location;
+  generateWorldChunk(
+    seed: string | number,
+    coordinate: ChunkCoordinate,
+    options?: { themeId?: string; factions?: readonly Faction[]; tick?: number },
+  ): WorldChunkState;
   generateFaction(seed: string | number, kind?: FactionKind, territoryIds?: readonly string[]): Faction;
   generateSettlement(seed: string | number, locationId: string, factions: readonly Faction[], biomeId?: string): Settlement;
   generateCreature(seed: string | number, environment: Environment, locationId: string, biomeId?: string): Creature;
