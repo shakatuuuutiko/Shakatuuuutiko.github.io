@@ -36,7 +36,7 @@ import { ActionRequestError, parseAction } from '../supabase/functions/shared/ac
 import { getRepeatCommandKey, getRepeatCooldownMs } from '../src/engine/repeat';
 import { ATTRIBUTE_KEYS, getAttributeXpThreshold, getBondedCreatureCapacity } from '../src/engine/attributes';
 import { findWorldMentalSkillOffer, getMentalSkillRollBonus, getMentalSkillXpThreshold, getWorldMentalSkillOffers } from '../src/engine/mentalSkills';
-import type { GameState } from '../src/engine/types';
+import type { GameState, Item } from '../src/engine/types';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`Smoke test failed: ${message}`);
@@ -2321,5 +2321,44 @@ corruptedV16.player.attributeXp.nexo = -5;
 let corruptedV16Rejected = false;
 try { migrateGameState(corruptedV16); } catch { corruptedV16Rejected = true; }
 assert(corruptedV16Rejected, 'validation must reject negative attribute practice progress');
+
+// Tratamiento de fauna: descanso recupera a las criaturas vinculadas presentes; los consumibles médicos sirven para jugador o bestia.
+const careWorld = createInitialWorld('creature-care-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'creature-care-seed'));
+const careLocation = careWorld.locations.find((entry) => entry.id === careWorld.currentLocationId)!;
+const careCreature = generateCreature('care-creature-seed', careLocation.environment, careLocation.id, careLocation.biomeId);
+careCreature.bond = { kind: 'domada', ownerId: careWorld.player.id, loyalty: 75, bondedAtTick: careWorld.tick };
+careCreature.health = Math.max(1, Math.floor(careCreature.maxHealth / 3));
+careWorld.creatures.push(careCreature);
+const fieldMedicine: Item = {
+  id: 'test-field-medicine', seed: 'test-field-medicine', name: 'Parche de campo', category: 'consumible', subtype: 'parche_campo',
+  rarity: 'comun', quality: 'estandar', condition: 100, quantity: 2, value: 10, weight: 0.2, stats: { heal: 12 },
+  properties: ['primeros auxilios'], material: 'biofibras', description: 'Suministro médico de prueba.',
+};
+careWorld.player.inventory.push(fieldMedicine);
+const companionHealthBeforeRest = careCreature.health;
+const companionRest = performAction(careWorld, { type: 'wait' });
+const restedCareCreature = companionRest.state.creatures.find((entry) => entry.id === careCreature.id)!;
+assert(restedCareCreature.health > companionHealthBeforeRest, 'waiting outside a Scar must heal living bonded creatures in the current sector');
+
+const medicineWorld = structuredClone(careWorld);
+medicineWorld.creatures.find((entry) => entry.id === careCreature.id)!.health = Math.max(1, Math.floor(careCreature.maxHealth / 3));
+const petHealthBeforeMedicine = medicineWorld.creatures.find((entry) => entry.id === careCreature.id)!.health;
+const usedOnPet = performAction(medicineWorld, { type: 'useItem', itemId: fieldMedicine.id, targetId: careCreature.id });
+assert(usedOnPet.state.creatures.find((entry) => entry.id === careCreature.id)!.health > petHealthBeforeMedicine, 'a medical consumable must heal an owned bonded creature');
+assert(usedOnPet.state.player.inventory.find((entry) => entry.id === fieldMedicine.id)?.quantity === 1, 'treating a beast must consume exactly one medicine unit');
+const selfMedicineWorld = structuredClone(careWorld);
+selfMedicineWorld.player.health = 10;
+const selfHealthBeforeMedicine = selfMedicineWorld.player.health;
+const usedOnSelf = performAction(selfMedicineWorld, { type: 'useItem', itemId: fieldMedicine.id });
+assert(usedOnSelf.state.player.health > selfHealthBeforeMedicine, 'medical consumables must continue to heal the player');
+const wastedMedicineWorld = structuredClone(careWorld);
+const wastedMedicine = performAction(wastedMedicineWorld, { type: 'useItem', itemId: fieldMedicine.id });
+assert(wastedMedicine.state.player.inventory.find((entry) => entry.id === fieldMedicine.id)?.quantity === fieldMedicine.quantity, 'using healing medicine at full health must not waste a unit');
+const malformedMedicineWorld = structuredClone(careWorld);
+malformedMedicineWorld.player.health = 20;
+malformedMedicineWorld.player.inventory.find((entry) => entry.id === fieldMedicine.id)!.stats.heal = -50;
+const malformedMedicine = performAction(malformedMedicineWorld, { type: 'useItem', itemId: fieldMedicine.id });
+assert(malformedMedicine.state.player.health === 20 && malformedMedicine.state.player.inventory.find((entry) => entry.id === fieldMedicine.id)?.quantity === fieldMedicine.quantity, 'malformed negative medicine stats must not damage the player or consume the item');
+assert(parseAction({ type: 'useItem', itemId: fieldMedicine.id, targetId: careCreature.id }).type === 'useItem', 'multiplayer action validation must accept a medicine target creature');
 
 console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation; base and outpost system; vehicle use/repair/appropriate/investigate/recycle; local-map action wiring; v12→v13 schema migration.');

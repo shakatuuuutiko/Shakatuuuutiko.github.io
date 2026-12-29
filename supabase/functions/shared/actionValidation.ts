@@ -61,7 +61,7 @@ const ACTION_SCHEMAS: Record<string, ActionSchema> = {
   trainBatch: { required: {}, optional: {} },
   installCyberware: { required: {}, optional: { itemId: 'string' } },
   equip: { required: { itemId: 'string' }, optional: {} },
-  useItem: { required: { itemId: 'string' }, optional: {} },
+  useItem: { required: { itemId: 'string' }, optional: { targetId: 'string' } },
   joinFaction: { required: { factionId: 'string' }, optional: {} },
   foundOrganization: { required: { name: 'string' }, optional: {} },
   interactNpc: { required: { npcId: 'string', approach: 'string' }, optional: {} },

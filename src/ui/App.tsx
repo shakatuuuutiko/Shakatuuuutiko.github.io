@@ -9,7 +9,6 @@ import type { ActionOutcome, GameState, Item, ItemCategory, Location } from '../
 import { MAX_BEAST_POWERS } from '../engine/types';
 import { getWorldTheme, WORLD_THEMES, worldProfessionLabel, type WorldThemeId } from '../engine/multiverse';
 import type { GameAction } from '../engine/actions';
-import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from '../engine/creatureSupport';
 import { createCharacter, learnableSkills, professions, SKILL_UNLOCK_COST } from '../engine/character';
 import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, ATTRIBUTE_SHORT_LABELS, ATTRIBUTE_TRAINING_METHODS, getAttributeTrainingCost, getBondedCreatureCapacity } from '../engine/attributes';
 import { findWorldMentalSkillOffer, getMentalSkillXpThreshold, getWorldMentalSkillOffers } from '../engine/mentalSkills';
@@ -35,6 +34,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { CharacterSummary, WorldSummary } from '../multiplayer/api';
 
 const RegionalMapPanel = lazy(() => import('./RegionalMapPanel'));
+const BestiaryPanelWindow = lazy(() => import('./BestiaryPanel'));
 
 interface MultiplayerGameSession {
   initialGame: GameState;
@@ -1023,166 +1023,6 @@ function MapPanel({ state, act }: { state: GameState; act: (action: GameAction) 
   </div>;
 }
 
-function BestiaryPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
-  const [view, setView] = useState<'buscar' | 'glosario'>('buscar');
-  const activeCreatureIds = new Set(state.creatures.map((creature) => creature.id));
-  const allCreatures = [
-    ...state.creatures,
-    ...(state.chunkStates ?? []).flatMap((chunk) => chunk.creatures).filter((creature) => !activeCreatureIds.has(creature.id)),
-  ];
-  const knownCreatures = allCreatures.filter((creature) => creature.discovered || state.knownCreatureIds.includes(creature.id) || creature.locationId === state.currentLocationId);
-  const livingCreatures = knownCreatures.filter((creature) => creature.health > 0);
-  const deadCreatures = knownCreatures.filter((creature) => creature.health <= 0);
-  const bondedCount = allCreatures.filter((creature) => creature.bond?.ownerId === state.player.id).length;
-  const bondCapacity = getBondedCreatureCapacity(state.player.attributes);
-  return <div className="content-panel bestiary-panel">
-    <div className="section-intro">
-      <div>
-        <div className="eyebrow">BIOREGISTRO // ESPECÍMENES</div>
-        <h2>{view === 'buscar' ? 'Buscar bestias' : 'Glosario de fauna'}</h2>
-        <p>{view === 'buscar'
-          ? `Fauna viva en el sector y registros activos · ${bondedCount}/${bondCapacity} criaturas vinculadas (Nexo ${state.player.attributes.nexo}) · ${state.player.beastPowers.length}/${MAX_BEAST_POWERS} poderes`
-          : `Archivo de conocimiento · ${knownCreatures.length} bestias conocidas (${deadCreatures.length} abatidas) · linajes, habilidades, debilidades y anatomía`}</p>
-      </div>
-      <div className="bestiary-toolbar">
-        <div className="map-scope-switch bestiary-switch" role="tablist" aria-label="Secciones del bestiario">
-          <button type="button" role="tab" aria-selected={view === 'buscar'} className={view === 'buscar' ? 'active' : ''} onClick={() => setView('buscar')}>Buscar bestias</button>
-          <button type="button" role="tab" aria-selected={view === 'glosario'} className={view === 'glosario' ? 'active' : ''} onClick={() => setView('glosario')}>Glosario</button>
-        </div>
-        <Badge tone="amber">{view === 'buscar' ? `${livingCreatures.length} activas` : `${knownCreatures.length} registros`}</Badge>
-      </div>
-    </div>
-    {view === 'buscar'
-      ? <BestiarySearchWindow state={state} act={act} creatures={livingCreatures} bondedCount={bondedCount} bondCapacity={bondCapacity} />
-      : <BestiaryGlossaryWindow creatures={knownCreatures} playerId={state.player.id} />}
-  </div>;
-}
-
-function BestiarySearchWindow({ state, act, creatures, bondedCount, bondCapacity }: {
-  state: GameState;
-  act: (action: GameAction) => void;
-  creatures: GameState['creatures'];
-  bondedCount: number;
-  bondCapacity: number;
-}) {
-  return <section className="bestiary-window" role="tabpanel" aria-label="Buscar bestias">
-    <div className="creature-list scroll-region" role="region" aria-label="Bestias vivas y registros activos" tabIndex={0}>{creatures.map((creature) => {
-      const affinityAttribute = getCreatureAffinityAttribute(creature);
-      const availableSupport = getCreatureBondSupportBonus(creature);
-      const absorbedBonus = Math.min(3, state.player.beastPowers.filter((power) => power.attribute === affinityAttribute).reduce((sum, power) => sum + power.bonus, 0));
-      const supportBonus = Math.min(availableSupport, Math.max(0, 3 - absorbedBonus));
-      const supportsPlayer = creature.bond?.ownerId === state.player.id
-        && creature.locationId === state.currentLocationId
-        && creature.health > 0
-        && !state.expedition;
-      const bondBlockReason = state.expedition
-        ? 'Los vínculos de fauna se gestionan fuera de una Cicatriz.'
-        : creature.locationId !== state.currentLocationId
-          ? 'La criatura debe estar en el sector actual.'
-          : creature.health <= 0
-            ? 'La criatura está neutralizada.'
-            : bondedCount >= bondCapacity
-              ? `Límite de ${bondCapacity} vínculos alcanzado; mejora Nexo o libera uno para intentar otro.`
-              : '';
-      return <article className="creature-card" key={creature.id}>
-      <div className={`creature-glyph ${creature.environment}`}><BioGlyph /></div>
-      <div className="creature-main">
-        <div className="item-title"><h3>{creature.name}</h3><Badge tone={creature.threat > 7 ? 'danger' : creature.threat > 4 ? 'amber' : 'teal'}>PODER {creature.threat}/10</Badge></div>
-        <p>{creature.species} · {creature.variant} · {creature.size} · {creature.category}</p>
-        {(creature.subvariant || creature.tertiaryVariant) && <div className="creature-phenotype">{[creature.subvariant, creature.tertiaryVariant].filter(Boolean).join(' · ')}</div>}
-        <div className="creature-details">
-          <span><MapPin size={12} /> {creature.biomeName ?? creature.environment}</span><span><Activity size={12} /> población {creature.population}</span><span><Eye size={12} /> inteligencia {creature.intelligence}/10</span>
-          <span>rareza {creature.rarity.replace('_', ' ')}</span><span>{creature.lineageTier}{creature.lineageEvolvable ? ` · evolución ${creature.lineageXp}/3` : ' · estable'}</span>
-          {creature.origin && <span>{creature.origin.replace('_', ' ')}</span>}<span>{creature.lineage}</span>
-          {creature.bond && <Badge tone={creature.bond.kind === 'domada' ? 'teal' : 'danger'}>{creature.bond.kind} · lealtad {creature.bond.loyalty}/100</Badge>}
-        </div>
-        <div className="creature-vitality">
-          <div className="creature-vitality-label"><span>INTEGRIDAD</span><b>{creature.health}/{creature.maxHealth}</b></div>
-          <div className="creature-vitality-track" role="progressbar" aria-label={`Integridad de ${creature.name}`} aria-valuemin={0} aria-valuemax={creature.maxHealth} aria-valuenow={creature.health} aria-valuetext={`${creature.health} de ${creature.maxHealth}; domar requiere 65% o menos y esclavizar 25% o menos`}>
-            <span className={creature.health / creature.maxHealth <= 0.25 ? 'critical' : creature.health / creature.maxHealth <= 0.65 ? 'wounded' : ''} style={{ transform: `scaleX(${percent(creature.health, creature.maxHealth) / 100})` }} />
-            <i className="tame-mark" aria-hidden="true" /><i className="enslave-mark" aria-hidden="true" />
-          </div>
-          <div className="creature-thresholds"><span>Domar ≤65%</span><span>Esclavizar ≤25%</span></div>
-        </div>
-        <div className={`creature-support ${supportsPlayer && supportBonus ? 'active' : ''}`}>
-          <Zap size={13} aria-hidden="true" />
-          {creature.bond?.ownerId === state.player.id
-            ? supportsPlayer
-              ? supportBonus
-                ? <span>Apoyo {affinityAttribute} <b>+{supportBonus}</b> · tiradas compatibles; tope combinado +3{creature.bond.kind === 'esclavizada' ? ' · −1 lealtad/hora; escapa al llegar a 0' : ' · lealtad estable'}</span>
-                : <span>Su afinidad es {affinityAttribute}, pero los ecos absorbidos ya alcanzan el tope combinado +3.</span>
-              : <span>{state.expedition ? 'El apoyo de fauna no alcanza el interior de una Cicatriz.' : 'El apoyo se activa cuando la criatura está viva en este sector.'}</span>
-            : creature.bond
-              ? <span>Vínculo de otro personaje; su apoyo no está disponible para ti.</span>
-              : <span>Afinidad de apoyo: {affinityAttribute} · domada +1 con lealtad ≥40; esclavizada +2 desde 20, +1 desde 10.</span>}
-        </div>
-        <div className="creature-behavior">{creature.behavior} {creature.ecology}</div>
-        <div className="creature-tags">{creature.traits.slice(0, 4).map((trait) => <Badge key={`trait-${trait}`}>Rasgo: {trait}</Badge>)}{creature.abilities.slice(0, 3).map((ability) => <Badge key={`ability-${ability}`}>{ability}</Badge>)}{creature.weaknesses.slice(0, 2).map((weakness) => <Badge key={`weakness-${weakness}`} tone="teal">Débil: {weakness}</Badge>)}</div>
-        <div className="creature-actions">
-          {creature.bond?.ownerId === state.player.id ? <>
-            <ActionButton title={creature.powerExtracted ? 'Esta criatura ya entregó una capacidad.' : state.player.beastPowers.length >= MAX_BEAST_POWERS ? 'Límite de poderes heredados alcanzado.' : 'Extrae una capacidad permanente; reduce la lealtad.'} onClick={() => act({ type: 'extractCreaturePower', targetId: creature.id })} disabled={Boolean(state.expedition) || creature.locationId !== state.currentLocationId || creature.powerExtracted || state.player.beastPowers.length >= MAX_BEAST_POWERS}>Absorber capacidad{creature.powerExtracted ? ' · extraída' : ''}</ActionButton>
-            {creature.lineageEvolvable && creature.lineageTier !== 'superior' && <ActionButton title={`Aporta un punto de experiencia compartida al linaje ${creature.lineage}.`} onClick={() => act({ type: 'trainBloodline', targetId: creature.id })} disabled={Boolean(state.expedition) || creature.locationId !== state.currentLocationId || state.player.credits < 25}>Entrenar linaje · 25 CR</ActionButton>}
-            <ActionButton title={creature.bond.kind === 'esclavizada' ? 'Rompe el control y libera a la criatura.' : 'Permite que la criatura regrese a su territorio.'} onClick={() => act({ type: 'releaseCreature', targetId: creature.id })}>Liberar</ActionButton>
-          </> : creature.bond ? <Badge tone="amber">VÍNCULO AJENO</Badge> : <>
-            <ActionButton title={`${bondBlockReason ? `${bondBlockReason} ` : ''}Domar requiere ≤65% de integridad; actual ${Math.round(percent(creature.health, creature.maxHealth))}%. Prueba de sintonía y supervivencia.`} onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'domar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.65 || bondedCount >= bondCapacity}>Domar</ActionButton>
-            <ActionButton title={`${bondBlockReason ? `${bondBlockReason} ` : ''}Esclavizar requiere ≤25% de integridad; actual ${Math.round(percent(creature.health, creature.maxHealth))}%. Prueba de fuerza; el vínculo se deteriora cada hora.`} onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'esclavizar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.25 || bondedCount >= bondCapacity}>Esclavizar</ActionButton>
-          </>}
-        </div>
-        {!creature.bond && bondedCount >= bondCapacity && <p className="creature-action-note" role="note">Límite activo ({bondCapacity}): mejora tu Nexo o libera una criatura vinculada antes de intentar otro vínculo.</p>}
-        {creature.anatomy && <details className="anatomy-disclosure"><summary>ANATOMÍA · {creature.bodyPlan ?? 'plan corporal no clasificado'} · {creature.anatomy.length} nodos raíz</summary><AnatomyTree nodes={creature.anatomy} /></details>}
-      </div>
-      <div className="creature-target-actions">
-        <button className="target-button" aria-label={`Atacar ${creature.name} con estilo automático`} title={state.expedition ? 'La fauna exterior no es alcanzable desde una Cicatriz; usa las acciones de caza dimensional' : creature.locationId === state.currentLocationId ? 'Usa fuego disponible y recurre al combate cuerpo a cuerpo si no tienes munición.' : 'La criatura no está en este sector'} onClick={() => act({ type: 'attack', targetId: creature.id, style: 'auto' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.bond?.ownerId === state.player.id || creature.locationId !== state.currentLocationId}><Crosshair size={16} /><span>{creature.health <= 0 ? 'NEUTRALIZADA' : creature.bond?.ownerId === state.player.id ? 'VINCULADA' : state.expedition ? 'EN EXPEDICIÓN' : creature.locationId === state.currentLocationId ? `ATACAR · ${creature.health}/${creature.maxHealth}` : 'FUERA DE SECTOR'}</span></button>
-        <button className="melee-target-button" aria-label={`Atacar ${creature.name} cuerpo a cuerpo`} title="Elige combate cuerpo a cuerpo; no consume munición." onClick={() => act({ type: 'attack', targetId: creature.id, style: 'melee' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.bond?.ownerId === state.player.id || creature.locationId !== state.currentLocationId}><Zap size={14} /><span>CUERPO A CUERPO</span></button>
-      </div>
-    </article>;})}{creatures.length === 0 && <div className="empty-state"><Eye size={25} /><b>Sin bestias vivas registradas</b><span>Las bestias abatidas quedan archivadas en el glosario. Explora un territorio para encontrar fauna viva.</span></div>}</div>
-  </section>;
-}
-
-function BestiaryGlossaryWindow({ creatures, playerId }: { creatures: GameState['creatures']; playerId: string }) {
-  return <section className="bestiary-window glossary-window" role="tabpanel" aria-label="Glosario de fauna">
-    <div className="glossary-list scroll-region" role="region" aria-label="Conocimiento archivado de bestias" tabIndex={0}>{creatures.map((creature) => {
-      const dead = creature.health <= 0;
-      return <article className="creature-card glossary-card" key={creature.id}>
-        <div className={`creature-glyph ${creature.environment}`}><BioGlyph /></div>
-        <div className="creature-main">
-          <div className="item-title">
-            <h3>{creature.name}</h3>
-            <Badge tone={dead ? 'danger' : 'teal'}>{dead ? 'ABATIDA' : 'VIVA'}</Badge>
-            <Badge tone={creature.threat > 7 ? 'danger' : creature.threat > 4 ? 'amber' : 'teal'}>PODER {creature.threat}/10</Badge>
-          </div>
-          <p>{creature.species} · {creature.variant} · {creature.size} · {creature.category}</p>
-          {(creature.subvariant || creature.tertiaryVariant) && <div className="creature-phenotype">{[creature.subvariant, creature.tertiaryVariant].filter(Boolean).join(' · ')}</div>}
-          <div className="creature-details">
-            <span><MapPin size={12} /> {creature.biomeName ?? creature.environment}</span>
-            <span><Activity size={12} /> población {creature.population}</span>
-            <span><Eye size={12} /> inteligencia {creature.intelligence}/10</span>
-            <span>rareza {creature.rarity.replace('_', ' ')}</span>
-            <span>linaje {creature.lineage} · {creature.lineageTier}{creature.lineageEvolvable ? ` · evolución ${creature.lineageXp}/3` : ' · estable'}</span>
-            {creature.origin && <span>origen {creature.origin.replace('_', ' ')}</span>}
-            {creature.bond && <Badge tone={creature.bond.kind === 'domada' ? 'teal' : 'danger'}>{creature.bond.kind} · lealtad {creature.bond.loyalty}/100{creature.bond.ownerId === playerId ? ' · propio' : ''}</Badge>}
-          </div>
-          <div className="creature-behavior">{creature.behavior} {creature.ecology}</div>
-          <div className="creature-tags">
-            {creature.traits.map((trait) => <Badge key={`trait-${trait}`}>Rasgo: {trait}</Badge>)}
-            {creature.abilities.map((ability) => <Badge key={`ability-${ability}`}>{ability}</Badge>)}
-            {creature.weaknesses.map((weakness) => <Badge key={`weakness-${weakness}`} tone="teal">Débil: {weakness}</Badge>)}
-            {creature.resources.map((resource) => <Badge key={`resource-${resource}`} tone="amber">Recurso: {resource}</Badge>)}
-          </div>
-          {creature.anatomy && <details className="anatomy-disclosure"><summary>ANATOMÍA CONOCIDA · {creature.bodyPlan ?? 'plan corporal no clasificado'} · {creature.anatomy.length} nodos raíz</summary><AnatomyTree nodes={creature.anatomy} /></details>}
-        </div>
-      </article>;
-    })}{creatures.length === 0 && <div className="empty-state"><BookOpen size={25} /><b>Glosario vacío</b><span>Explora, combate o doma criaturas para archivar su información, linaje y habilidades conocidas.</span></div>}</div>
-  </section>;
-}
-
-function BioGlyph() { return <><span /><i /><b /></>; }
-
-function AnatomyTree({ nodes, depth = 0 }: { nodes: NonNullable<GameState['creatures'][number]['anatomy']>; depth?: number }) {
-  if (depth > 12 || nodes.length === 0) return null;
-  return <ul className="anatomy-tree">{nodes.map((node) => <li key={node.id}><span><b>{node.name} ×{node.quantity}</b> · {node.function}{node.exotic && <Badge tone="amber">EXÓTICA</Badge>}</span>{node.children.length > 0 && <AnatomyTree nodes={node.children} depth={depth + 1} />}</li>)}</ul>;
-}
-
 function FactionsPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
   const currentLocation = state.locations.find((entry) => entry.id === state.currentLocationId);
   const hasSettlement = Boolean(currentLocation?.settlementId && state.settlements.some((settlement) => settlement.id === currentLocation.settlementId));
@@ -1457,7 +1297,7 @@ function PanelView({ state, selectedPanel, act }: { state: GameState; selectedPa
     case 'fabricacion': return <CraftingPanel state={state} act={act} />;
     case 'investigacion': return <ResearchPanel state={state} act={act} />;
     case 'mapa': return <MapPanel state={state} act={act} />;
-    case 'bestiario': return <BestiaryPanel state={state} act={act} />;
+    case 'bestiario': return <Suspense fallback={<div className="content-panel"><p>Cargando bestiario...</p></div>}><BestiaryPanelWindow state={state} act={act} /></Suspense>;
     case 'facciones': return <FactionsPanel state={state} act={act} />;
     case 'mercado': return <MarketPanel state={state} act={act} />;
     case 'misiones': return <MissionsPanel state={state} act={act} />;

@@ -346,7 +346,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 /* Bestiary */
 .bestiary-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
+.bestiary-tools { display: grid; gap: 2px; padding: 8px; border: 1px solid var(--line); background: rgba(8,14,20,.48); }
+.bestiary-tools .inventory-toolbar { margin: 0 0 4px; }
+.bestiary-tools .inventory-filters { margin: 4px 0; }
+.bestiary-result-count { color: var(--muted); font-size: 10px; text-align: right; }
 .bestiary-window { display: grid; gap: 8px; margin-top: 10px; }
+.bestiary-window[hidden] { display: none; }
 .glossary-list { display: grid; gap: 8px; max-height: min(64vh, 640px); }
 .glossary-card { grid-template-columns: 58px 1fr; }
 .creature-list, .faction-list, .scar-list { display: grid; gap: 8px; max-height: min(64vh, 640px); }

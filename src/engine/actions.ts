@@ -50,7 +50,7 @@ export type ActionBase =
   | { type: 'trainBatch' }
   | { type: 'installCyberware'; itemId?: string }
   | { type: 'equip'; itemId: string }
-  | { type: 'useItem'; itemId: string }
+  | { type: 'useItem'; itemId: string; targetId?: string }
   | { type: 'joinFaction'; factionId: string }
   | { type: 'foundOrganization'; name: string }
   | { type: 'interactNpc'; npcId: string; approach: 'conversar' | 'negociar' | 'presionar' }
@@ -1003,12 +1003,16 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const healthGain = (location?.settlementId ? 4 : 2) + (restful ? 4 : 0);
       state.player.stamina = Math.min(state.player.maxStamina, state.player.stamina + staminaGain);
       state.player.health = Math.min(state.player.maxHealth, state.player.health + healthGain);
+      const restingCompanions = state.creatures.filter((creature) => creature.bond?.ownerId === state.player.id && creature.locationId === state.currentLocationId && creature.health > 0 && creature.health < creature.maxHealth);
+      const companionHeal = (location?.settlementId ? 3 : 2) + (restful ? 4 : 0);
+      for (const companion of restingCompanions) companion.health = Math.min(companion.maxHealth, companion.health + companionHeal);
       if (filtered) state.player.radiation = Math.max(0, state.player.radiation - 3);
       awardAttributeExperience(state, 'temple', 2);
       const serviceNotes = [
         restful ? 'El refugio acelera la recuperación' : '',
         storage ? 'El almacenamiento seguro repone suministros' : '',
         filtered ? 'El filtro portátil limpia el agua y reduce la radiación' : '',
+        restingCompanions.length ? `${restingCompanions.length} criatura(s) vinculada(s) recuperan hasta ${companionHeal} de integridad` : '',
       ].filter(Boolean);
       const serviceNote = serviceNotes.length ? ` ${serviceNotes.join('; ')}.` : '';
       return advance(state, 'Pausa táctica', `El tiempo pasa mientras recuperas fuerzas. Las rutas y los mercados no esperan.${serviceNote}`, undefined, 'accion');
@@ -1820,12 +1824,36 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);
       if (!item || item.category !== 'consumible') return fail(state, 'No hay un consumible válido con esa identificación.');
       if (item.subtype.includes('municion') || item.subtype.includes('celda')) return fail(state, 'La munición y las celdas se consumen al disparar; no son suministros médicos.');
-      const healing = (item.stats.heal ?? (item.subtype.includes('field_patch') ? 12 : 5)) + Math.floor(getSkill(state, ['primeros auxilios']) / 2);
-      state.player.health = Math.min(state.player.maxHealth, state.player.health + healing);
-      state.player.stamina = Math.min(state.player.maxStamina, state.player.stamina + (item.stats.stamina ?? 0));
-      state.player.radiation = Math.max(0, state.player.radiation - (item.stats.radiation ?? 0));
+      const medical = (item.stats.heal ?? 0) > 0 || item.properties.some((property) => /primeros auxilios|medicina|biofibras|curativ/i.test(property)) || /parche|botiqu|medic|sellador|field_patch/i.test(`${item.name} ${item.subtype}`);
+      const rawHealing = item.stats.heal ?? (item.subtype.includes('field_patch') ? 12 : medical ? 5 : action.targetId ? 0 : 5);
+      const healing = Math.max(0, Math.floor(Number.isFinite(rawHealing) ? rawHealing : 0)) + Math.floor(getSkill(state, ['primeros auxilios']) / 2);
+      const staminaGain = Math.max(0, Math.floor(Number.isFinite(item.stats.stamina ?? 0) ? item.stats.stamina ?? 0 : 0));
+      const radiationReduction = Math.max(0, Math.floor(Number.isFinite(item.stats.radiation ?? 0) ? item.stats.radiation ?? 0 : 0));
+      const target = action.targetId
+        ? state.creatures.find((creature) => creature.id === action.targetId)
+        : undefined;
+      if (action.targetId) {
+        if (state.expedition) return fail(state, 'No puedes atender criaturas durante una incursión dimensional.');
+        if (!target || target.health <= 0) return fail(state, 'La criatura objetivo no está viva o ya no existe.');
+        if (target.bond?.ownerId !== state.player.id) return fail(state, 'Solo puedes administrar medicina a una criatura vinculada contigo.');
+        if (target.locationId !== state.currentLocationId) return fail(state, 'La criatura debe estar en el sector actual para recibir atención.');
+        if (!medical || healing <= 0) return fail(state, 'Ese consumible no tiene propiedades médicas para tratar a una bestia.');
+        if (target.health >= target.maxHealth) return fail(state, `${target.name} ya tiene la integridad completa.`);
+        target.health = Math.min(target.maxHealth, target.health + healing);
+      } else {
+        const canHeal = healing > 0 && state.player.health < state.player.maxHealth;
+        const canRestoreStamina = staminaGain > 0 && state.player.stamina < state.player.maxStamina;
+        const canReduceRadiation = radiationReduction > 0 && state.player.radiation > 0;
+        if (!canHeal && !canRestoreStamina && !canReduceRadiation) return fail(state, 'No necesitas ese consumible ahora; no produciría ningún efecto.');
+        if (healing > 0) state.player.health = Math.min(state.player.maxHealth, state.player.health + healing);
+        state.player.stamina = Math.min(state.player.maxStamina, state.player.stamina + staminaGain);
+        state.player.radiation = Math.max(0, state.player.radiation - radiationReduction);
+      }
       state.player.inventory = state.player.inventory.flatMap((candidate) => candidate.id !== item.id ? [candidate] : candidate.quantity > 1 ? [{ ...candidate, quantity: candidate.quantity - 1 }] : []);
-      return advance(state, `Uso · ${item.name}`, `Consumes una unidad. Integridad ${state.player.health}/${state.player.maxHealth}; radiación ${state.player.radiation}%.`);
+      const treatment = target
+        ? `Administras una unidad a ${target.name}; integridad ${target.health}/${target.maxHealth}.`
+        : `Consumes una unidad. Integridad ${state.player.health}/${state.player.maxHealth}; energía ${state.player.stamina}/${state.player.maxStamina}; radiación ${state.player.radiation}%.`;
+      return advance(state, `${target ? 'Tratamiento' : 'Uso'} · ${item.name}`, treatment);
     }
     case 'joinFaction': {
       if (state.expedition) return fail(state, 'No puedes formalizar una afiliación durante una incursión.');
