@@ -5,7 +5,7 @@ export type Quality = 'improvisada' | 'estandar' | 'refinada' | 'experimental';
 export type Environment = 'neon' | 'paramo' | 'ruinas' | 'cicatriz' | 'marisma' | 'orbital' | 'subterraneo';
 export type FactionKind = 'corporacion' | 'militar' | 'sindicato' | 'cazadores' | 'comunidad' | 'ciencia' | 'portal';
 export type ItemCategory = 'arma' | 'armadura' | 'ciberware' | 'herramienta' | 'material' | 'dispositivo' | 'reliquia' | 'consumible' | 'carcasa';
-export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_portales';
+export type SkillBranch = 'combate' | 'infiltracion' | 'cibermejoras' | 'saber_portales' | 'mente';
 export type ScarState = 'latente' | 'estable' | 'volatil' | 'colapsando' | 'sellada' | 'disipada';
 export type RiskBand = 'bajo' | 'moderado' | 'alto' | 'extremo';
 export type MissionObjectiveType = 'visit' | 'scan' | 'survey' | 'recover' | 'hunt';
@@ -13,11 +13,12 @@ export type BloodlineTier = 'inferior' | 'intermedio' | 'superior';
 export type ResearchMethod = 'procedural' | 'reverse_engineering' | 'information_theft';
 export type ResearchDomain = 'armamento' | 'proteccion' | 'herramientas' | 'ciberware' | 'arquitectura' | 'medicina';
 export const MAX_BONDED_CREATURES = 2;
+export const MAX_BONDED_CREATURES_CAP = 100;
 export const MAX_BEAST_POWERS = 3;
 export const MIN_LIVE_CREATURES_PER_ZONE = 2;
 export const MAX_LIVE_CREATURES_PER_ZONE = 4;
 export const MAX_FIELD_CORPSES = 40;
-export const GAME_SCHEMA_VERSION = 15;
+export const GAME_SCHEMA_VERSION = 16;
 
 export interface FieldCache {
   /** Neutralized beast corpses left in the sector, tagged with `sector:<locationId>`. */
@@ -26,13 +27,21 @@ export interface FieldCache {
   respawnSalt?: string;
 }
 
+export type AttributeKey = 'fuerza' | 'reflejos' | 'temple' | 'ingenio' | 'sintonia' | 'nexo';
+
 export interface Attributes {
   fuerza: number;
   reflejos: number;
   temple: number;
   ingenio: number;
   sintonia: number;
+  /** Estadística mental neutral, igual en todos los mundos y ligada al Nexo. */
+  nexo: number;
 }
+
+export type AttributeProgress = Record<AttributeKey, number>;
+
+export type AttributeTrainingMethod = 'academia' | 'campo' | 'nexo';
 
 export interface Skill {
   id: string;
@@ -72,6 +81,8 @@ export interface Character {
   level: number;
   xp: number;
   attributes: Attributes;
+  /** Experiencia de práctica acumulada para cada atributo. */
+  attributeXp: AttributeProgress;
   skills: Skill[];
   health: number;
   maxHealth: number;

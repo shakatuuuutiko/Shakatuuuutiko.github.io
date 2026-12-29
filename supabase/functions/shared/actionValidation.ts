@@ -67,6 +67,7 @@ const ACTION_SCHEMAS: Record<string, ActionSchema> = {
   interactNpc: { required: { npcId: 'string', approach: 'string' }, optional: {} },
   learnSkill: { required: { name: 'string' }, optional: {} },
   train: { required: { skillId: 'string' }, optional: {} },
+  trainAttribute: { required: { attribute: 'string', method: 'string' }, optional: {} },
   acceptMission: { required: { missionId: 'string' }, optional: {} },
   completeMission: { required: { missionId: 'string' }, optional: {} },
   invalidCommand: { required: { text: 'string' }, optional: {} },
@@ -142,6 +143,14 @@ export function parseAction(value: unknown, depth = 0): GameAction {
   }
   if (value.type === 'interactNpc' && !['conversar', 'negociar', 'presionar'].includes(String(clean.approach))) {
     throw new ActionRequestError('El enfoque de interacción no es válido.', 400);
+  }
+  if (value.type === 'trainAttribute') {
+    if (!['fuerza', 'reflejos', 'temple', 'ingenio', 'sintonia', 'nexo'].includes(String(clean.attribute))) {
+      throw new ActionRequestError('El atributo de entrenamiento no es válido.', 400);
+    }
+    if (!['academia', 'campo', 'nexo'].includes(String(clean.method))) {
+      throw new ActionRequestError('El método de entrenamiento no es válido.', 400);
+    }
   }
   if (value.type === 'sellBatch' && clean.scope !== undefined && !['all', 'material', 'equipment'].includes(String(clean.scope))) {
     throw new ActionRequestError('El alcance de la venta no es válido.', 400);

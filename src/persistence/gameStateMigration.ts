@@ -1,4 +1,5 @@
-import { GAME_SCHEMA_VERSION, MAX_BEAST_POWERS, MAX_BONDED_CREATURES, type GameState } from '../engine/types';
+import { GAME_SCHEMA_VERSION, MAX_BEAST_POWERS, type GameState } from '../engine/types';
+import { ATTRIBUTE_KEYS, createEmptyAttributeProgress, getBondedCreatureCapacity } from '../engine/attributes';
 import { hashSeed } from '../engine/random';
 import { getChunkId, LEGACY_CHUNK_ID, parseChunkId } from '../world/chunkCoordinates';
 import { getBiomeEnvironmentById } from '../generation/biome-index';
@@ -781,6 +782,20 @@ export function migrateGameState(value: unknown): GameState {
       }
     }
   }
+  // v15 → v16: add the mental Nexo attribute, practice progress and derived bond capacity.
+  if (version < GAME_SCHEMA_VERSION) {
+    const legacyAttributes = isRecord(player.attributes) ? player.attributes : (player.attributes = {});
+    if (typeof legacyAttributes.nexo !== 'number' || !Number.isFinite(legacyAttributes.nexo)) legacyAttributes.nexo = 1;
+    if (!isRecord(player.attributeXp)) {
+      player.attributeXp = createEmptyAttributeProgress();
+    } else {
+      const progress = player.attributeXp as Record<string, unknown>;
+      for (const key of ATTRIBUTE_KEYS) {
+        const value = progress[key];
+        progress[key] = typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+      }
+    }
+  }
   state.schemaVersion = GAME_SCHEMA_VERSION;
 
   const playerPath = 'player';
@@ -796,7 +811,9 @@ export function migrateGameState(value: unknown): GameState {
   boundedNumberField(player, 'cyberwareLimit', playerPath, 0, 100);
   boundedNumberField(player, 'cyberwareLoad', playerPath, 0, player.cyberwareLimit as number);
   const attributes = record(player.attributes, 'player.attributes');
-  for (const key of ['fuerza', 'reflejos', 'temple', 'ingenio', 'sintonia']) boundedNumberField(attributes, key, 'player.attributes', 0, 10_000);
+  for (const key of ATTRIBUTE_KEYS) boundedNumberField(attributes, key, 'player.attributes', 0, 10_000);
+  const attributeXp = record(player.attributeXp, 'player.attributeXp');
+  for (const key of ATTRIBUTE_KEYS) boundedNumberField(attributeXp, key, 'player.attributeXp', 0, 1_000_000);
   numericRecord(player.factionStanding, 'player.factionStanding');
   stringArray(player.memberFactionIds, 'player.memberFactionIds');
   stringArray(player.injuries, 'player.injuries');
@@ -804,6 +821,9 @@ export function migrateGameState(value: unknown): GameState {
   for (const value of Object.values(equipped)) if (typeof value !== 'string') throw new Error('La ranura de equipo apunta a un identificador inválido.');
   const skills = recordArray(player.skills, 'player.skills', ['id', 'name', 'branch', 'description']);
   for (const [index, skill] of skills.entries()) {
+    if (!['combate', 'infiltracion', 'cibermejoras', 'saber_portales', 'mente'].includes(String(skill.branch))) {
+      throw new Error(`La rama de la habilidad ${String(skill.name)} no es válida.`);
+    }
     boundedNumberField(skill, 'rank', `player.skills[${index}]`, 0, 20);
     numberField(skill, 'xp', `player.skills[${index}]`, 0);
   }
@@ -921,7 +941,7 @@ export function migrateGameState(value: unknown): GameState {
   const creaturesById = new Map(allCreatures.map((creature) => [creature.id as string, creature]));
   const powerSourceIds = new Set<string>();
   const powerIds = new Set<string>();
-  const attributesSet = new Set(['fuerza', 'reflejos', 'temple', 'ingenio', 'sintonia']);
+  const attributesSet = new Set<string>(ATTRIBUTE_KEYS);
   for (const [index, power] of beastPowers.entries()) {
     const path = `player.beastPowers[${index}]`;
     for (const key of ['id', 'name', 'sourceCreatureId', 'sourceSpecies', 'lineage'] as const) stringField(power, key, path);
@@ -940,7 +960,10 @@ export function migrateGameState(value: unknown): GameState {
     if (power.bonus !== expectedBonus) throw new Error(`La intensidad de ${path} no coincide con el rango de su linaje.`);
     numberField(power, 'acquiredTick', path, 0);
   }
-  if (allCreatures.filter((creature) => creature.bond !== undefined).length > MAX_BONDED_CREATURES) throw new Error(`La partida excede el límite de ${MAX_BONDED_CREATURES} criaturas vinculadas.`);
+  const bondCapacity = getBondedCreatureCapacity({ nexo: Number(attributes.nexo) || 0 });
+  if (allCreatures.filter((creature) => creature.bond !== undefined).length > bondCapacity) {
+    throw new Error(`La partida excede la capacidad de ${bondCapacity} criaturas vinculadas según su estadística Nexo.`);
+  }
   for (const creature of allCreatures) {
     if (creature.powerExtracted === true && !powerSourceIds.has(creature.id as string)) {
       throw new Error(`La criatura ${String(creature.name)} figura agotada sin un poder registrado.`);

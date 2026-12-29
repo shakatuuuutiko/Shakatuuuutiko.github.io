@@ -149,4 +149,4 @@ export const LOCATION_ARCHETYPES = [
 ] as const;
 
 export const ITEM_CATEGORY_BASE_PRICE: Record<ItemCategory, number> = { arma: 110, armadura: 125, ciberware: 210, herramienta: 65, material: 30, dispositivo: 95, reliquia: 240, consumible: 22, carcasa: 18 };
-export const SKILL_BRANCHES: readonly SkillBranch[] = ['combate', 'infiltracion', 'cibermejoras', 'saber_portales'];
+export const SKILL_BRANCHES: readonly SkillBranch[] = ['combate', 'infiltracion', 'cibermejoras', 'saber_portales', 'mente'];

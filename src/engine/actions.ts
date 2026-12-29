@@ -1,5 +1,7 @@
-import type { ActionOutcome, BloodlineTier, Building, Creature, Environment, GameState, Item, JournalEntry, Location, MarketListing, ResearchDomain, ResearchMethod, ResearchProject, Settlement, WorldEvent } from './types';
-import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from './types';
+import type { ActionOutcome, AttributeKey, AttributeTrainingMethod, BloodlineTier, Building, Creature, Environment, GameState, Item, JournalEntry, Location, MarketListing, ResearchDomain, ResearchMethod, ResearchProject, Settlement, WorldEvent } from './types';
+import { MAX_BEAST_POWERS } from './types';
+import { ATTRIBUTE_LABELS, MAX_ATTRIBUTE_VALUE, awardAttributeExperience, getAttributeTrainingCost, getBondedCreatureCapacity, isAttributeKey, isAttributeTrainingMethod } from './attributes';
+import { findWorldMentalSkillOffer, getMentalSkillRollBonus, getMentalSkillXpThreshold, getWorldMentalSkillOffers } from './mentalSkills';
 import { buildCraftedBuilding, consumeCraftingMaterials, CRAFTING_RECIPES, getCraftingAvailability, getRecipeById, isRecipeUnlocked } from './crafting';
 import { buildResearchBlueprint, getBlueprintRecipeNames, getMethodName, getResearchDomainForFaction, getResearchDomainForItem, getResearchDomainForRecipe, getResearchMethodAttribute, getResearchMethodSkillTerms, getResearchRecipeIdFromBlueprint, isBlueprintCompleted, isResearchDomain, isResearchMethod, methodRequiresExterior, resolveFieldResearchSource, selectResearchRecipeForAction } from './research';
 import type { FieldActionPorts } from './fieldActionPorts';
@@ -54,6 +56,7 @@ export type ActionBase =
   | { type: 'interactNpc'; npcId: string; approach: 'conversar' | 'negociar' | 'presionar' }
   | { type: 'learnSkill'; name: string }
   | { type: 'train'; skillId: string }
+  | { type: 'trainAttribute'; attribute: AttributeKey; method: AttributeTrainingMethod }
   | { type: 'acceptMission'; missionId: string }
   | { type: 'completeMission'; missionId: string }
   | { type: 'invalidCommand'; text: string }
@@ -186,12 +189,24 @@ function awardSkillExperience(state: GameState, terms: string[], amount: number)
   const skill = bestSkillForTerms(state, terms);
   if (!skill || skill.rank >= 20) return 0;
   skill.xp += Math.max(0, amount);
+  const offer = skill.branch === 'mente' ? findWorldMentalSkillOffer(state.themeId, state.seed, skill.name) : undefined;
+  const thresholdFor = (rank: number) => skill.branch === 'mente'
+    ? getMentalSkillXpThreshold(offer, rank)
+    : Math.max(20, rank * 20);
   const initialRank = skill.rank;
-  while (skill.rank < 20 && skill.xp >= Math.max(20, skill.rank * 20)) {
-    skill.xp -= Math.max(20, skill.rank * 20);
+  while (skill.rank < 20 && skill.xp >= thresholdFor(skill.rank)) {
+    skill.xp -= thresholdFor(skill.rank);
     skill.rank += 1;
   }
   return skill.rank - initialRank;
+}
+
+function branchAttribute(branch: GameState['player']['skills'][number]['branch']): AttributeKey {
+  if (branch === 'combate') return 'fuerza';
+  if (branch === 'infiltracion') return 'reflejos';
+  if (branch === 'cibermejoras') return 'ingenio';
+  if (branch === 'saber_portales') return 'temple';
+  return 'nexo';
 }
 
 function currentEnvironment(state: GameState): Environment {
@@ -332,7 +347,7 @@ function advance(
   specificEvents: WorldEvent[] = [],
   consequence?: string,
 ): ActionOutcome {
-  const appliedModifiers = roll?.label.split(' · ').filter((part) => part.startsWith('eco de linaje') || part.startsWith('apoyo de fauna') || part.startsWith('herramienta')) ?? [];
+  const appliedModifiers = roll?.label.split(' · ').filter((part) => part.startsWith('eco de linaje') || part.startsWith('apoyo de fauna') || part.startsWith('herramienta') || part.startsWith('mente')) ?? [];
   if (appliedModifiers.length > 0) narrative += ` Modificadores: ${appliedModifiers.join(' · ')}.`;
   let prepared = state;
   const alreadyCharged = ['Lectura de campo', 'Recuperación', 'Contacto hostil'].includes(heading);
@@ -389,9 +404,10 @@ function rollCheck(state: GameState, salt: string, attribute: keyof GameState['p
     .reduce((sum, creature) => sum + getCreatureBondSupportBonus(creature), 0));
   const appliedCompanionBonus = Math.min(companionBonus, Math.max(0, 3 - beastBonus));
   const equipmentBonus = equippedToolBonus(state, attribute);
-  const total = die + (state.player.attributes[attribute] + beastBonus + appliedCompanionBonus) * 2 + skill * 3 + equipmentBonus;
+  const mentalBonus = attribute === 'nexo' ? getMentalSkillRollBonus(state) : 0;
+  const total = die + (state.player.attributes[attribute] + beastBonus + appliedCompanionBonus) * 2 + skill * 3 + equipmentBonus + mentalBonus;
   awardSkillExperience(state, skillTerms, 4);
-  return { total, target: difficulty, success: total >= difficulty, beastBonus, companionBonus: appliedCompanionBonus, equipmentBonus };
+  return { total, target: difficulty, success: total >= difficulty, beastBonus, companionBonus: appliedCompanionBonus, equipmentBonus, mentalBonus };
 }
 
 function inheritLineageProgress(state: GameState, creature: Creature): Creature {
@@ -448,6 +464,7 @@ function withRoll(label: string, roll: ReturnType<typeof rollCheck>) {
     roll.beastBonus ? `eco de linaje +${roll.beastBonus}` : '',
     roll.companionBonus ? `apoyo de fauna +${roll.companionBonus}` : '',
     roll.equipmentBonus ? `herramienta +${roll.equipmentBonus}` : '',
+    roll.mentalBonus ? `mente +${roll.mentalBonus}` : '',
   ].filter(Boolean);
   return { label: modifiers.length ? `${label} · ${modifiers.join(' · ')}` : label, total: roll.total, target: roll.target, success: roll.success };
 }
@@ -754,7 +771,8 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
   }
   if (/\b(descansar|esperar|recuperar fuerzas)\b/.test(command)) return { type: 'wait' };
   if (/\b(aprender|estudiar|desbloquear)\b/.test(command)) {
-    const offer = findNamed(learnableSkills, (skill) => skill.name);
+    const offers = [...learnableSkills, ...getWorldMentalSkillOffers(state.themeId, state.seed)];
+    const offer = findNamed(offers, (skill) => skill.name);
     return offer.entry ? { type: 'learnSkill', name: offer.entry.name } : { type: 'invalidCommand', text };
   }
   if (/\b(entrenar|adiestrar)\b/.test(command) && /\b(linaje|sangre|estirpe)\b/.test(command)) {
@@ -766,6 +784,27 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
   if (/\b(entrenar|adiestrar|mejorar)\b/.test(command) && /\b(todo|todos|todas|habilidades|aptitudes)\b/.test(command)) {
     const skill = findNamed(state.player.skills, (entry) => entry.name);
     return skill.entry ? { type: 'train', skillId: skill.entry.id } : { type: 'trainBatch' };
+  }
+  if (/\b(entrenar|practicar|ejercitar|mejorar|meditar|reforzar)\b/.test(command)) {
+    const skill = findNamed(state.player.skills, (entry) => entry.name);
+    if (skill.entry) return { type: 'train', skillId: skill.entry.id };
+    const attributeMatchers: Array<[AttributeKey, RegExp]> = [
+      ['fuerza', /\bfuerza\b/],
+      ['reflejos', /\breflejos\b/],
+      ['temple', /\btemple\b/],
+      ['ingenio', /\bingenio\b/],
+      ['sintonia', /\bsintonia\b/],
+      ['nexo', /\bnexo\b/],
+    ];
+    const matched = attributeMatchers.find(([, pattern]) => pattern.test(command));
+    if (matched) {
+      const method: AttributeTrainingMethod = /\b(academia|instruccion|curso|clase)\b/.test(command)
+        ? 'academia'
+        : /\b(nexo|resonancia|meditar)\b/.test(command)
+          ? 'nexo'
+          : 'campo';
+      return { type: 'trainAttribute', attribute: matched[0], method };
+    }
   }
   if (command.includes('entrenar')) {
     const skill = findNamed(state.player.skills, (entry) => entry.name);
@@ -859,6 +898,7 @@ function performBeastAttack(
     state.player.stamina = Math.max(0, state.player.stamina - response.staminaLoss);
     narrative += `${response.narrative} El objetivo conserva ${creature.health} de integridad.`;
   }
+  awardAttributeExperience(state, rangedWeapon ? 'reflejos' : 'fuerza', attack.success ? 6 : 3);
   const combatLabel = rangedWeapon ? 'Combate a distancia' : 'Combate cuerpo a cuerpo';
   const modifierParts = weaponPrecision > 0 ? [`precisión del equipo −${weaponPrecision} al umbral`] : [];
   if (companion) modifierParts.push(`apoyo de ${companion.name} −${companionFlankBonus} al umbral`);
@@ -964,6 +1004,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       state.player.stamina = Math.min(state.player.maxStamina, state.player.stamina + staminaGain);
       state.player.health = Math.min(state.player.maxHealth, state.player.health + healthGain);
       if (filtered) state.player.radiation = Math.max(0, state.player.radiation - 3);
+      awardAttributeExperience(state, 'temple', 2);
       const serviceNotes = [
         restful ? 'El refugio acelera la recuperación' : '',
         storage ? 'El almacenamiento seguro repone suministros' : '',
@@ -1000,6 +1041,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         state.player.radiation = Math.min(100, state.player.radiation + contamination);
       }
       const completed = recordMissionProgress(state, 'visit', arrived.id);
+      awardAttributeExperience(state, 'reflejos', 3);
       const evidence = completed.length ? ` Evidencia de visita registrada para: ${completed.map((mission) => mission.title).join(', ')}.` : '';
       return advance(state, `Tránsito · ${arrived.name}`, `Cruzas hasta ${arrived.name}, en ${arrived.region}. El riesgo local figura en ${arrived.danger}/10.${evidence}`, undefined, 'accion');
     }
@@ -1038,6 +1080,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         ...chunk.scars.map((scar) => scar.id),
       ]));
       if (state.missions.length < 12) state.missions.push(fieldPorts.generateMission(forkSeed(seed, 'new-contract'), getKnownLocations(state), state.factions));
+      awardAttributeExperience(state, 'ingenio', 4);
       const event: WorldEvent = { id: makeId(state, 'evt-frontier'), tick: state.worldTick, title: 'Nueva ruta cartografiada', description: `Se registra ${newLocation.name} en ${newLocation.region}. ${chunk.creatures.length} individuos de fauna local y ${chunk.npcs.length} contacto(s) quedan en el registro; el sector entra a la red de rutas.`, kind: 'jugador', locationId: newLocation.id };
       return advance(state, `Frontera · ${newLocation.name}`, `${newLocation.description} Marcas una conexión de regreso a ${location.name}; la ruta queda abierta para exploración futura.`, undefined, 'descubrimiento', [event]);
     }
@@ -1054,6 +1097,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       state.scars.unshift({ ...scar, discovered: true });
       state.discoveries = Array.from(new Set([...state.discoveries, scar.id]));
       const completed = recordMissionProgress(state, 'scan', state.currentLocationId);
+      awardAttributeExperience(state, 'ingenio', 4);
       const event: WorldEvent = { id: makeId(state, 'evt-scan'), tick: state.worldTick, title: 'Lectura de Cicatriz', description: `${scar.name}: ${scar.anomaly}. Inestabilidad inicial ${scar.instability}%. Extracción: ${scar.extraction}.`, kind: 'cicatriz', locationId: state.currentLocationId };
       const evidence = completed.length ? ` Evidencia de escaneo registrada para: ${completed.map((mission) => mission.title).join(', ')}.` : '';
       return advance(state, `Lectura dimensional · ${scar.name}`, `El lector encuentra una Cicatriz en ${scar.dimension}. ${scar.anomaly} Condición de extracción: ${scar.extraction}.${evidence}`, undefined, 'descubrimiento', [event]);
@@ -1089,6 +1133,8 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const actionTerms = action.mode === 'survey' ? ['cicatriz', 'dimensional', 'análisis de cicatrices', 'xenobiología', 'percepción aumentada', 'espionaje'] : action.mode === 'salvage' ? ['electrónica', 'tecnología', 'tecnología dimensional', 'intrusión informática', 'acceso a sistemas'] : huntTerms;
       const roll = rollCheck(state, `scar-${action.mode}`, action.mode === 'hunt' && !huntRanged ? 'fuerza' : action.mode === 'hunt' ? 'reflejos' : 'ingenio', actionTerms, Math.max(10, 14 + scar.instability / 8));
       state.player.stamina = Math.max(0, state.player.stamina - (action.mode === 'hunt' ? 2 : 1));
+      awardAttributeExperience(state, action.mode === 'hunt' ? (huntRanged ? 'reflejos' : 'fuerza') : 'ingenio', 4);
+      if (action.mode !== 'hunt') awardAttributeExperience(state, 'temple', 2);
       let narrative = '';
       let missionEvidence = '';
       let kind: JournalEntry['kind'] = action.mode === 'hunt' ? 'combate' : 'accion';
@@ -1252,6 +1298,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       if (routePenalty > 0) narrative += ` La condición «${scar.extraction}» añade +${routePenalty} al umbral de extracción.`;
       state.expedition = undefined;
       const event: WorldEvent = { id: makeId(state, 'evt-extract'), tick: state.worldTick, title: success ? 'Extracción confirmada' : 'Extracción comprometida', description: success ? `${state.player.name} regresa de ${scar.name} con ${expedition.collected.length} hallazgo(s) registrado(s).` : `Una expedición sale de ${scar.name} con pérdida de integridad y botín.`, kind: 'cicatriz', locationId: state.currentLocationId };
+      awardAttributeExperience(state, 'sintonia', success ? 6 : 3);
       const rollLabel = routePenalty > 0 ? `Sintonía dimensional · condición de ruta +${routePenalty}` : 'Sintonía dimensional';
       return advance(state, success ? 'Extracción' : 'Extracción fallida', narrative, withRoll(rollLabel, roll), success ? 'descubrimiento' : 'combate', collapseEvent ? [event, collapseEvent] : [event], success ? 'El botín extraído pasa al inventario.' : 'El motor conserva únicamente el botín que el chequeo permitió recuperar.');
     }
@@ -1263,7 +1310,8 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       if (!creature) return fail(state, 'No hay una criatura activa con esa identificación.');
       if (creature.locationId !== state.currentLocationId) return fail(state, 'La criatura debe estar en el sector actual para establecer un vínculo.');
       if (creature.bond) return fail(state, 'La criatura ya está vinculada.');
-      if (state.creatures.filter((candidate) => candidate.bond?.ownerId === state.player.id).length >= MAX_BONDED_CREATURES) return fail(state, `Solo puedes mantener ${MAX_BONDED_CREATURES} vínculos de criatura a la vez.`);
+      const bondCapacity = getBondedCreatureCapacity(state.player.attributes);
+      if (state.creatures.filter((candidate) => candidate.bond?.ownerId === state.player.id).length >= bondCapacity) return fail(state, `Solo puedes mantener ${bondCapacity} vínculos de criatura a la vez. Aumenta tu estadística Nexo para ampliar la capacidad.`);
       const taming = action.method === 'domar';
       const healthLimit = taming ? 0.65 : 0.25;
       if (creature.health / creature.maxHealth > healthLimit) {
@@ -1281,6 +1329,8 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
           ? 'Este individuo ya integró la experiencia de su primer vínculo.'
           : gainLineageExperience(state, creature, 1);
         creature.lineageBondRewarded = true;
+        awardAttributeExperience(state, taming ? 'sintonia' : 'fuerza', 8);
+        awardAttributeExperience(state, 'nexo', 4);
         narrative = taming
           ? `${creature.name} acepta tu presencia y queda domada con lealtad ${creature.bond.loyalty}/100. ${lineage}`
           : `Sometes a ${creature.name}; queda esclavizada con lealtad ${creature.bond.loyalty}/100 y puede rebelarse si el vínculo se deteriora. ${lineage}`;
@@ -1316,6 +1366,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       creature.bond.loyalty = Math.max(0, creature.bond.loyalty - (creature.bond.kind === 'domada' ? 20 : 10));
       if (creature.bond.loyalty === 0) creature.bond = undefined;
       const lineage = gainLineageExperience(state, creature, 1);
+      awardAttributeExperience(state, 'sintonia', 5);
       return advance(state, `Eco de linaje · ${creature.species}`, `Integras «${ability}» de linaje ${creature.lineageTier}. Aporta +${bonus} ${state.player.beastPowers[state.player.beastPowers.length - 1]!.attribute} a tus tiradas compatibles, hasta +3 por atributo. ${lineage}`, undefined, 'descubrimiento');
     }
     case 'trainBloodline': {
@@ -1327,6 +1378,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       if (state.player.credits < 25) return fail(state, 'El entrenamiento especializado requiere 25 créditos.');
       state.player.credits -= 25;
       const lineage = gainLineageExperience(state, creature, 1);
+      awardAttributeExperience(state, 'sintonia', 4);
       return advance(state, `Entrenamiento de linaje · ${creature.lineage}`, `${lineage} Pagas 25 créditos por el equipo de adaptación.`, undefined, 'accion');
     }
     case 'releaseCreature': {
@@ -1350,6 +1402,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const surveyBonus = toolHas(state, 'prospeccion') ? 1 : 0;
       material.quantity = intBetween(rng, 1, 3) + surveyBonus;
       state.player.inventory = addItem(state.player.inventory, material);
+      awardAttributeExperience(state, 'ingenio', 3);
       const surveyNote = surveyBonus ? ' El kit de prospección permite conservar una unidad adicional.' : '';
       return advance(state, 'Búsqueda de recursos', `Recuperas ${material.quantity} unidad(es) de ${material.name} en ${location?.name ?? 'el sector'}.${surveyNote}`, withRoll('Supervivencia', roll), 'descubrimiento');
     }
@@ -1364,6 +1417,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         state.player.stamina = Math.max(0, state.player.stamina - 1);
         return advance(state, 'Búsqueda de fauna', `Rastreas huellas y señales en ${location.name}, pero no confirmas una presa clara.`, withRoll('Rastreo', roll), 'descubrimiento');
       }
+      awardAttributeExperience(state, 'ingenio', 4);
       const newlyDiscovered = candidates.filter((creature) => !creature.discovered);
       const revealed = newlyDiscovered.slice(0, Math.max(1, Math.min(3, 1 + Math.floor(roll.total / 8))));
       for (const creature of revealed) {
@@ -1808,6 +1862,8 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const check = rollCheck(state, `social:${npc.id}:${action.approach}`, 'ingenio', approachSkill, 12 + Math.max(0, Math.floor((50 - npc.disposition) / 10)));
       if (check.success) npc.disposition = Math.min(100, npc.disposition + (action.approach === 'presionar' ? 1 : 5));
       else if (action.approach === 'presionar') npc.disposition = Math.max(-100, npc.disposition - 4);
+      awardAttributeExperience(state, 'temple', 3);
+      awardAttributeExperience(state, 'ingenio', 2);
       const publicDetail = npc.basicInfo ?? `${npc.role}: ${npc.behavior}.`;
       const secret = check.success && npc.hiddenInfo && npc.disposition >= 60 ? ` Al ganar confianza, deja caer: «${npc.hiddenInfo}».` : '';
       const result = check.success
@@ -1817,14 +1873,22 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
     }
     case 'learnSkill': {
       if (state.expedition) return fail(state, 'No se pueden incorporar módulos de aprendizaje en una incursión dimensional.');
-      const offer = learnableSkills.find((candidate) => candidate.name === action.name);
-      if (!offer) return fail(state, 'No existe esa especialización en el catálogo de aprendizaje.');
-      if (state.player.skills.some((skill) => skill.name === offer.name)) return fail(state, `${offer.name} ya figura en tu ficha.`);
-      if (state.player.credits < SKILL_UNLOCK_COST) return fail(state, `El módulo requiere ${SKILL_UNLOCK_COST} créditos.`);
-      state.player.credits -= SKILL_UNLOCK_COST;
-      const learned = { id: makeId(state, `skill-${offer.name}`), name: offer.name, branch: offer.branch, rank: 1, xp: 0, description: offer.description };
+      const staticOffer = learnableSkills.find((candidate) => candidate.name === action.name);
+      const mentalOffer = staticOffer ? undefined : findWorldMentalSkillOffer(state.themeId, state.seed, action.name);
+      if (!staticOffer && !mentalOffer) return fail(state, 'No existe esa especialización en el catálogo de aprendizaje de este mundo.');
+      if (state.player.skills.some((skill) => skill.name === action.name)) return fail(state, `${action.name} ya figura en tu ficha.`);
+      const cost = mentalOffer && !staticOffer ? mentalOffer.cost : SKILL_UNLOCK_COST;
+      if (mentalOffer && !staticOffer && state.player.attributes.nexo < mentalOffer.requiredNexo) {
+        return fail(state, `Esta aptitud mental requiere Nexo ${mentalOffer.requiredNexo}; tu estadística actual es ${state.player.attributes.nexo}.`);
+      }
+      if (state.player.credits < cost) return fail(state, `El módulo requiere ${cost} créditos.`);
+      state.player.credits -= cost;
+      const branch = staticOffer ? staticOffer.branch : 'mente' as const;
+      const description = staticOffer ? staticOffer.description : mentalOffer!.description;
+      const learned = { id: makeId(state, `skill-${action.name}`), name: action.name, branch, rank: 1, xp: 0, description };
       state.player.skills.push(learned);
-      return advance(state, `Especialización · ${offer.name}`, `Incorporas ${offer.name} a la rama ${offer.branch}. La nueva aptitud ya participa en las tiradas compatibles. Pagas ${SKILL_UNLOCK_COST} créditos.`, undefined, 'descubrimiento');
+      if (branch === 'mente') awardAttributeExperience(state, 'nexo', 12);
+      return advance(state, `Especialización · ${action.name}`, `Incorporas ${action.name} a la rama ${branch}. La nueva aptitud ya participa en las tiradas compatibles. Pagas ${cost} créditos.`, undefined, 'descubrimiento');
     }
     case 'train': {
       if (state.expedition) return fail(state, 'No puedes reservar un módulo de instrucción durante una incursión.');
@@ -1833,8 +1897,45 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       if (state.player.credits < 25) return fail(state, 'Hace falta pagar 25 créditos por acceso a equipo y tiempo de instrucción.');
       state.player.credits -= 25;
       const rankUps = awardSkillExperience(state, [skill.name.toLowerCase()], 15);
+      awardAttributeExperience(state, branchAttribute(skill.branch), skill.branch === 'mente' ? 8 : 6);
       state.player.stamina = Math.max(0, state.player.stamina - 4);
       return advance(state, `Entrenamiento · ${skill.name}`, `Practicas ${skill.name}; el registro de experiencia queda en ${skill.xp} y rango ${skill.rank}. ${rankUps ? 'El rango sube por la práctica acumulada. ' : ''}Pagas 25 créditos.`, undefined, 'accion');
+    }
+    case 'trainAttribute': {
+      if (state.expedition) return fail(state, 'No puedes entrenar atributos durante una incursión dimensional.');
+      if (!isAttributeKey(action.attribute) || !isAttributeTrainingMethod(action.method)) return fail(state, 'El atributo o el método de entrenamiento no son válidos.');
+      const attribute = action.attribute;
+      const label = ATTRIBUTE_LABELS[attribute];
+      const currentValue = state.player.attributes[attribute];
+      if (currentValue >= MAX_ATTRIBUTE_VALUE) return fail(state, `${label} ya está en su límite máximo.`);
+      const cost = getAttributeTrainingCost(attribute, currentValue, action.method);
+      if (state.player.credits < cost.credits) return fail(state, `El método requiere ${cost.credits} créditos; llevas ${state.player.credits}.`);
+      if (state.player.stamina < cost.stamina) return fail(state, `El método requiere ${cost.stamina} de energía; llevas ${state.player.stamina}.`);
+      state.player.credits -= cost.credits;
+      state.player.stamina = Math.max(0, state.player.stamina - cost.stamina);
+      let check: ReturnType<typeof rollCheck> | undefined;
+      if (action.method === 'nexo') {
+        const mentalTerms = state.player.skills.filter((skill) => skill.branch === 'mente').map((skill) => skill.name.toLowerCase());
+        check = rollCheck(state, `train-attribute:${attribute}:nexo`, 'nexo', ['nexo', ...mentalTerms], cost.difficulty);
+        if (!check.success) {
+          awardAttributeExperience(state, attribute, 5);
+          return advance(state, `Práctica de ${label} · Nexo`, `La resonancia con el Nexo se dispersa antes de fijarse. Aun así conservas algo de práctica. Energía restante: ${state.player.stamina}/${state.player.maxStamina}.`, withRoll('Nexo', check), 'accion');
+        }
+        const mentalSkill = state.player.skills.filter((skill) => skill.branch === 'mente').sort((left, right) => right.rank - left.rank)[0];
+        if (mentalSkill) awardSkillExperience(state, [mentalSkill.name.toLowerCase()], 8 + Math.floor(getMentalSkillRollBonus(state) * 2));
+      }
+      const methodBase = action.method === 'academia' ? 40 : action.method === 'campo' ? 28 : 32;
+      const xpGain = methodBase + (action.method === 'nexo' ? Math.floor(getMentalSkillRollBonus(state) * 4) : 0);
+      const gained = awardAttributeExperience(state, attribute, xpGain);
+      const methodLabel = action.method === 'academia' ? 'Academia' : action.method === 'campo' ? 'Campo' : 'Nexo';
+      const costNote = cost.credits > 0 ? `Pagas ${cost.credits} créditos y consumes ${cost.stamina} de energía.` : `Consumes ${cost.stamina} de energía.`;
+      return advance(
+        state,
+        `Atributo · ${label} (${methodLabel})`,
+        `${action.method === 'academia' ? 'Una sesión reglada' : action.method === 'campo' ? 'La práctica directa en el terreno' : 'La resonancia neutral con el Nexo'} impulsa ${label}: +${xpGain} de práctica${gained ? ` y el atributo sube a ${state.player.attributes[attribute]}` : ` (experiencia ${state.player.attributeXp[attribute]}).`} ${costNote}`,
+        check ? withRoll('Nexo', check) : undefined,
+        gained ? 'descubrimiento' : 'accion',
+      );
     }
     case 'trainBatch': {
       if (state.expedition) return fail(state, 'No puedes reservar módulos de instrucción durante una incursión.');
@@ -1847,6 +1948,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         if (state.player.credits < 25) break;
         state.player.credits -= 25;
         rankUps += awardSkillExperience(state, [skill.name.toLowerCase()], 15);
+        awardAttributeExperience(state, branchAttribute(skill.branch), skill.branch === 'mente' ? 8 : 6);
         state.player.stamina = Math.max(0, state.player.stamina - 4);
         trained.push(`${skill.name} (rango ${skill.rank})`);
       }

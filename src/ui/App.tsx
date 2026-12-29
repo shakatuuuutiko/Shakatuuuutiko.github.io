@@ -6,11 +6,13 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { ActionOutcome, GameState, Item, ItemCategory, Location } from '../engine/types';
-import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from '../engine/types';
+import { MAX_BEAST_POWERS } from '../engine/types';
 import { getWorldTheme, WORLD_THEMES, worldProfessionLabel, type WorldThemeId } from '../engine/multiverse';
 import type { GameAction } from '../engine/actions';
 import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from '../engine/creatureSupport';
 import { createCharacter, learnableSkills, professions, SKILL_UNLOCK_COST } from '../engine/character';
+import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS, ATTRIBUTE_SHORT_LABELS, ATTRIBUTE_TRAINING_METHODS, getAttributeTrainingCost, getBondedCreatureCapacity } from '../engine/attributes';
+import { findWorldMentalSkillOffer, getMentalSkillXpThreshold, getWorldMentalSkillOffers } from '../engine/mentalSkills';
 import { deleteSavedWorld, exportGame, importGame, listSavedWorlds, loadGame, saveGame, type LoadedGame, type LocalWorldSummary } from '../persistence/save';
 import { NexoScreen, OperatorGate, worldThemeVars, type NexoCreateParams } from './nexo';
 import { narrateOutcome } from '../narrative/narrator';
@@ -633,8 +635,9 @@ function PlayerRail({ state, selectedPanel, onPanel }: { state: GameState; selec
         <div><Cpu size={14} /><b>{player.cyberwareLoad}<small> / {player.cyberwareLimit}</small></b><small>{theme.terms.chrome}</small></div>
       </div>
       <div className="attribute-row">
-        {Object.entries(player.attributes).map(([key, value]) => <div key={key} title={key}><span>{key.slice(0, 3).toUpperCase()}</span><b>{value}</b></div>)}
+        {ATTRIBUTE_KEYS.map((key) => <div key={key} title={`${ATTRIBUTE_LABELS[key]}: ${player.attributes[key]}`}><span>{ATTRIBUTE_SHORT_LABELS[key]}</span><b>{player.attributes[key]}</b></div>)}
       </div>
+      <div className="bond-capacity-note" title="La capacidad de vínculos crece con la estadística mental Nexo.">VÍNCULOS · {getBondedCreatureCapacity(player.attributes)}</div>
       <div className="equipped-strip"><span>EN USO</span><b>{weapon?.name ?? 'Sin arma'} <i>·</i> {armor?.name ?? 'Sin protección'}</b></div>
       {player.injuries.length > 0 && <div className="injury-tags">{player.injuries.map((injury) => <Badge key={injury} tone="danger">{injury}</Badge>)}</div>}
     </section>
@@ -1028,8 +1031,9 @@ function BestiaryPanel({ state, act }: { state: GameState; act: (action: GameAct
   ];
   const creatures = allCreatures.filter((creature) => creature.discovered || state.knownCreatureIds.includes(creature.id) || creature.locationId === state.currentLocationId);
   const bondedCount = allCreatures.filter((creature) => creature.bond?.ownerId === state.player.id).length;
+  const bondCapacity = getBondedCreatureCapacity(state.player.attributes);
   return <div className="content-panel">
-    <div className="section-intro"><div><div className="eyebrow">BIOREGISTRO // ESPECÍMENES</div><h2>Índice de fauna</h2><p>Fauna, linajes y vínculos · {bondedCount}/{MAX_BONDED_CREATURES} criaturas vinculadas · {state.player.beastPowers.length}/{MAX_BEAST_POWERS} poderes</p></div><Badge tone="amber">{creatures.length} firmas</Badge></div>
+    <div className="section-intro"><div><div className="eyebrow">BIOREGISTRO // ESPECÍMENES</div><h2>Índice de fauna</h2><p>Fauna, linajes y vínculos · {bondedCount}/{bondCapacity} criaturas vinculadas (Nexo {state.player.attributes.nexo}) · {state.player.beastPowers.length}/{MAX_BEAST_POWERS} poderes</p></div><Badge tone="amber">{creatures.length} firmas</Badge></div>
     <div className="creature-list scroll-region" role="region" aria-label="Criaturas registradas" tabIndex={0}>{creatures.map((creature) => {
       const affinityAttribute = getCreatureAffinityAttribute(creature);
       const availableSupport = getCreatureBondSupportBonus(creature);
@@ -1045,8 +1049,8 @@ function BestiaryPanel({ state, act }: { state: GameState; act: (action: GameAct
           ? 'La criatura debe estar en el sector actual.'
           : creature.health <= 0
             ? 'La criatura está neutralizada.'
-            : bondedCount >= MAX_BONDED_CREATURES
-              ? `Límite de ${MAX_BONDED_CREATURES} vínculos alcanzado; libera uno para intentar otro.`
+            : bondedCount >= bondCapacity
+              ? `Límite de ${bondCapacity} vínculos alcanzado; mejora Nexo o libera uno para intentar otro.`
               : '';
       return <article className="creature-card" key={creature.id}>
       <div className={`creature-glyph ${creature.environment}`}><BioGlyph /></div>
@@ -1088,11 +1092,11 @@ function BestiaryPanel({ state, act }: { state: GameState; act: (action: GameAct
             {creature.lineageEvolvable && creature.lineageTier !== 'superior' && <ActionButton title={`Aporta un punto de experiencia compartida al linaje ${creature.lineage}.`} onClick={() => act({ type: 'trainBloodline', targetId: creature.id })} disabled={Boolean(state.expedition) || creature.locationId !== state.currentLocationId || state.player.credits < 25}>Entrenar linaje · 25 CR</ActionButton>}
             <ActionButton title={creature.bond.kind === 'esclavizada' ? 'Rompe el control y libera a la criatura.' : 'Permite que la criatura regrese a su territorio.'} onClick={() => act({ type: 'releaseCreature', targetId: creature.id })}>Liberar</ActionButton>
           </> : creature.bond ? <Badge tone="amber">VÍNCULO AJENO</Badge> : <>
-            <ActionButton title={`${bondBlockReason ? `${bondBlockReason} ` : ''}Domar requiere ≤65% de integridad; actual ${Math.round(percent(creature.health, creature.maxHealth))}%. Prueba de sintonía y supervivencia.`} onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'domar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.65 || bondedCount >= MAX_BONDED_CREATURES}>Domar</ActionButton>
-            <ActionButton title={`${bondBlockReason ? `${bondBlockReason} ` : ''}Esclavizar requiere ≤25% de integridad; actual ${Math.round(percent(creature.health, creature.maxHealth))}%. Prueba de fuerza; el vínculo se deteriora cada hora.`} onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'esclavizar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.25 || bondedCount >= MAX_BONDED_CREATURES}>Esclavizar</ActionButton>
+            <ActionButton title={`${bondBlockReason ? `${bondBlockReason} ` : ''}Domar requiere ≤65% de integridad; actual ${Math.round(percent(creature.health, creature.maxHealth))}%. Prueba de sintonía y supervivencia.`} onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'domar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.65 || bondedCount >= bondCapacity}>Domar</ActionButton>
+            <ActionButton title={`${bondBlockReason ? `${bondBlockReason} ` : ''}Esclavizar requiere ≤25% de integridad; actual ${Math.round(percent(creature.health, creature.maxHealth))}%. Prueba de fuerza; el vínculo se deteriora cada hora.`} onClick={() => act({ type: 'bondCreature', targetId: creature.id, method: 'esclavizar' })} disabled={Boolean(state.expedition) || creature.health <= 0 || creature.locationId !== state.currentLocationId || creature.health / creature.maxHealth > 0.25 || bondedCount >= bondCapacity}>Esclavizar</ActionButton>
           </>}
         </div>
-        {!creature.bond && bondedCount >= MAX_BONDED_CREATURES && <p className="creature-action-note" role="note">Límite activo: libera una criatura vinculada antes de intentar otro vínculo.</p>}
+        {!creature.bond && bondedCount >= bondCapacity && <p className="creature-action-note" role="note">Límite activo ({bondCapacity}): mejora tu Nexo o libera una criatura vinculada antes de intentar otro vínculo.</p>}
         {creature.anatomy && <details className="anatomy-disclosure"><summary>ANATOMÍA · {creature.bodyPlan ?? 'plan corporal no clasificado'} · {creature.anatomy.length} nodos raíz</summary><AnatomyTree nodes={creature.anatomy} /></details>}
       </div>
       <div className="creature-target-actions">
@@ -1206,28 +1210,59 @@ function ProgressionPanel({ state, act }: { state: GameState; act: (action: Game
     { id: 'infiltracion', name: 'Infiltración', desc: 'Sigilo, intrusión, manipulación y espionaje', icon: Eye },
     { id: 'cibermejoras', name: 'Cibermejoras', desc: 'Implantes, soporte físico y sistemas neuronales', icon: Cpu },
     { id: 'saber_portales', name: 'Saber de portales', desc: 'Anomalías, entidades y tecnología dimensional', icon: Hexagon },
+    { id: 'mente', name: 'Mente', desc: 'Aptitudes procedurales del Nexo y su temática', icon: Sparkles },
   ] as const;
   const implants = state.player.inventory.filter((item) => item.category === 'ciberware');
   const beastPowers = state.player.beastPowers;
-  const availableSkills = learnableSkills.filter((offer) => !state.player.skills.some((skill) => skill.name === offer.name));
+  const mentalOffers = getWorldMentalSkillOffers(state.themeId, state.seed);
+  const learnedNames = new Set(state.player.skills.map((skill) => skill.name));
+  const availableSkills = [
+    ...learnableSkills.map((offer) => ({ ...offer, cost: SKILL_UNLOCK_COST, requiredNexo: 0 })),
+    ...mentalOffers.map((offer) => ({ ...offer, cost: offer.cost, requiredNexo: offer.requiredNexo })),
+  ].filter((offer) => !learnedNames.has(offer.name));
   const xpToNextLevel = state.player.level * 100;
   return <div className="content-panel">
-    <div className="section-intro"><div><div className="eyebrow">FICHA // CRECIMIENTO POR USO Y DECISIÓN</div><h2>Progresión no lineal</h2><p>Los rangos describen práctica; el equipo conserva su peso en cada resolución.</p></div><div className="progression-level"><Badge tone="teal">NIVEL {state.player.level}</Badge><span>{state.player.xp} / {xpToNextLevel} XP</span><i role="progressbar" aria-label="Experiencia del siguiente nivel" aria-valuemin={0} aria-valuemax={xpToNextLevel} aria-valuenow={Math.min(state.player.xp, xpToNextLevel)}><b style={{ transform: `scaleX(${percent(state.player.xp, xpToNextLevel) / 100})` }} /></i></div></div>
+    <div className="section-intro"><div><div className="eyebrow">FICHA // CRECIMIENTO POR USO Y DECISIÓN</div><h2>Progresión no lineal</h2><p>Los rangos describen práctica; el equipo conserva su peso en cada resolución. Nexo {state.player.attributes.nexo} · capacidad de vínculos {getBondedCreatureCapacity(state.player.attributes)}.</p></div><div className="progression-level"><Badge tone="teal">NIVEL {state.player.level}</Badge><span>{state.player.xp} / {xpToNextLevel} XP</span><i role="progressbar" aria-label="Experiencia del siguiente nivel" aria-valuemin={0} aria-valuemax={xpToNextLevel} aria-valuenow={Math.min(state.player.xp, xpToNextLevel)}><b style={{ transform: `scaleX(${percent(state.player.xp, xpToNextLevel) / 100})` }} /></i></div></div>
     <div className="branch-grid">{branches.map(({ id, name, desc, icon: Icon }) => <div className="branch-card" key={id}><div className="branch-icon"><Icon size={17} /></div><b>{name}</b><span>{desc}</span><small>{state.player.skills.filter((skill) => skill.branch === id).length} habilidades</small></div>)}</div>
+    <div className="subhead skill-heading"><div><div className="eyebrow">ATRIBUTOS // MÉTODOS DE MEJORA</div><h3>Práctica y desarrollo</h3></div><Badge tone="teal">Nexo compartido</Badge></div>
+    <div className="attribute-training-grid">
+      {ATTRIBUTE_KEYS.map((attribute) => {
+        const value = state.player.attributes[attribute];
+        const xp = state.player.attributeXp?.[attribute] ?? 0;
+        const threshold = 100 + value * 50;
+        return <div className="attribute-training-row" key={attribute}>
+          <div className="attribute-training-copy"><b>{ATTRIBUTE_LABELS[attribute]}</b><span>Valor {value} · práctica {xp}/{threshold}</span></div>
+          <div className="attribute-training-actions">
+            {ATTRIBUTE_TRAINING_METHODS.map((method) => {
+              const cost = getAttributeTrainingCost(attribute, value, method.id);
+              const disabled = Boolean(state.expedition) || state.player.credits < cost.credits || state.player.stamina < cost.stamina;
+              return <ActionButton key={method.id} title={method.description} onClick={() => act({ type: 'trainAttribute', attribute, method: method.id })} disabled={disabled}>{method.name}</ActionButton>;
+            })}
+          </div>
+        </div>;
+      })}
+    </div>
     <div className="skill-unlocks scroll-region" aria-label="Especializaciones disponibles" role="region" tabIndex={0}>
       {branches.map(({ id, name }) => {
         const offers = availableSkills.filter((skill) => skill.branch === id);
         return <section className="skill-unlock-branch" key={id}><div className="skill-unlock-head"><b>{name}</b><span>{offers.length} nodos abiertos</span></div>
-          {offers.length ? offers.map((skill) => <div className="skill-unlock-row" key={skill.name}><div><b>{skill.name}</b><small>{skill.description}</small></div><ActionButton icon={Plus} onClick={() => act({ type: 'learnSkill', name: skill.name })} disabled={state.player.credits < SKILL_UNLOCK_COST || Boolean(state.expedition)}>Aprender · {SKILL_UNLOCK_COST} CR</ActionButton></div>) : <p className="unlock-empty">Todas las aptitudes de esta rama están adquiridas.</p>}
+          {offers.length ? offers.map((skill) => {
+            const lockedByNexo = state.player.attributes.nexo < skill.requiredNexo;
+            return <div className="skill-unlock-row" key={skill.name}><div><b>{skill.name}</b><small>{skill.description}</small></div><ActionButton icon={Plus} onClick={() => act({ type: 'learnSkill', name: skill.name })} disabled={lockedByNexo || state.player.credits < skill.cost || Boolean(state.expedition)}>{lockedByNexo ? `Nexo ${skill.requiredNexo}` : `Aprender · ${skill.cost} CR`}</ActionButton></div>;
+          }) : <p className="unlock-empty">Todas las aptitudes de esta rama están adquiridas.</p>}
         </section>;
       })}
     </div>
     <div className="subhead skill-heading"><div><div className="eyebrow">APTITUDES REGISTRADAS</div><h3>Entrenamiento</h3></div><Badge tone="amber">25 CR / sesión</Badge></div>
-    <div className="skill-list scroll-region" role="region" aria-label="Aptitudes registradas" tabIndex={0}>{state.player.skills.map((skill) => <div className="skill-row" key={skill.id}><div className="skill-symbol"><Activity size={15} /></div><div className="skill-copy"><b>{skill.name}</b><span>{skill.description}</span></div><div className="skill-rank"><small>RANGO</small><b>{skill.rank}</b><i>{skill.xp} XP</i></div><ActionButton icon={ChevronRight} onClick={() => act({ type: 'train', skillId: skill.id })} disabled={state.player.credits < 25}>Entrenar</ActionButton></div>)}</div>
+    <div className="skill-list scroll-region" role="region" aria-label="Aptitudes registradas" tabIndex={0}>{state.player.skills.map((skill) => {
+      const mentalOffer = skill.branch === 'mente' ? findWorldMentalSkillOffer(state.themeId, state.seed, skill.name) : undefined;
+      const threshold = skill.branch === 'mente' ? getMentalSkillXpThreshold(mentalOffer, skill.rank) : Math.max(20, skill.rank * 20);
+      return <div className="skill-row" key={skill.id}><div className="skill-symbol"><Activity size={15} /></div><div className="skill-copy"><b>{skill.name}</b><span>{skill.description}</span></div><div className="skill-rank"><small>RANGO</small><b>{skill.rank}</b><i>{skill.xp}/{threshold} XP</i></div><ActionButton icon={ChevronRight} onClick={() => act({ type: 'train', skillId: skill.id })} disabled={state.player.credits < 25}>Entrenar</ActionButton></div>;
+    })}</div>
     <div className="subhead skill-heading"><div><div className="eyebrow">LEGADO BIOLÓGICO</div><h3>Poderes de criaturas</h3></div><Badge tone="amber">{beastPowers.length}/{MAX_BEAST_POWERS}</Badge></div>
     {beastPowers.length ? <div className="beast-power-list">{beastPowers.map((power) => <article className="beast-power-row" key={power.id}><div><b>{power.name}</b><span>{power.sourceSpecies} · {power.lineage} · rango {power.lineageTier}</span></div><Badge tone="teal">+{power.bonus} {power.attribute}</Badge></article>)}</div> : <div className="quiet-empty">Vincula una criatura debilitada en el bestiario para heredar una de sus capacidades. Límite: {MAX_BEAST_POWERS} poderes.</div>}
     <div className="subhead skill-heading"><div><div className="eyebrow">CAPACIDAD CORPORAL {state.player.cyberwareLoad}/{state.player.cyberwareLimit}</div><h3>Implantes disponibles</h3></div><Cpu size={18} /></div>
-    {implants.length > 0 ? implants.map((item) => <div className="implant-row" key={item.id}><div><b>{item.name}</b><span>{item.description} · {Object.entries(item.stats).filter(([key]) => ['fuerza', 'reflejos', 'ingenio', 'temple', 'sintonia', 'radiation'].includes(key)).map(([key, value]) => `+${value} ${key}`).join(' · ')}</span></div><ActionButton icon={Plus} tone="primary" onClick={() => act({ type: 'installCyberware', itemId: item.id })}>Instalar</ActionButton></div>) : <div className="quiet-empty">No llevas implantes sin instalar. Los puestos del mercado pueden ofrecer hardware compatible.</div>}
+    {implants.length > 0 ? implants.map((item) => <div className="implant-row" key={item.id}><div><b>{item.name}</b><span>{item.description} · {Object.entries(item.stats).filter(([key]) => ['fuerza', 'reflejos', 'ingenio', 'temple', 'sintonia', 'nexo', 'radiation'].includes(key)).map(([key, value]) => `+${value} ${key}`).join(' · ')}</span></div><ActionButton icon={Plus} tone="primary" onClick={() => act({ type: 'installCyberware', itemId: item.id })}>Instalar</ActionButton></div>) : <div className="quiet-empty">No llevas implantes sin instalar. Los puestos del mercado pueden ofrecer hardware compatible.</div>}
     {state.player.installedCyberware.length > 0 && <div className="installed-list"><b>INTEGRADOS</b>{state.player.installedCyberware.map((item) => <Badge key={item.id} tone="teal">{item.name}</Badge>)}</div>}
   </div>;
 }

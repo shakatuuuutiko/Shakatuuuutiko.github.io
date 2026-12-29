@@ -34,6 +34,8 @@ import { chunkMapPosition, getChunkCoordinateBounds, getChunkMapEntries, getFron
 import { activateKnownChunk, collectActiveChunk } from '../src/world/chunkLifecycle';
 import { ActionRequestError, parseAction } from '../supabase/functions/shared/actionValidation';
 import { getRepeatCommandKey, getRepeatCooldownMs } from '../src/engine/repeat';
+import { ATTRIBUTE_KEYS, getAttributeXpThreshold, getBondedCreatureCapacity } from '../src/engine/attributes';
+import { findWorldMentalSkillOffer, getMentalSkillRollBonus, getMentalSkillXpThreshold, getWorldMentalSkillOffers } from '../src/engine/mentalSkills';
 import type { GameState } from '../src/engine/types';
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -2248,5 +2250,76 @@ const vhFalseShipLocation = vhFalseShipWorld.locations.find((entry) => entry.id 
 vhFalseShipLocation.buildings = [{ ...structuredClone(vhShipTemplate), id: 'building-fake-ship', name: 'Nave Cero', type: 'archivo de cableado' }];
 const vhFalseShipUse = resolveCommand(vhFalseShipWorld, 'usar nave');
 assert(vhFalseShipUse.type !== 'useVehicle', 'un edificio llamado "Nave ..." sin tipo de nave no debe resolverse como vehículo');
+
+// Nexo: estadística mental única, capacidad de vínculos y métodos de entrenamiento de atributos.
+const attributeWorld = createInitialWorld('attribute-training-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'attribute-training-seed'));
+assert(ATTRIBUTE_KEYS.includes('nexo') && attributeWorld.player.attributes.nexo === 1, 'the mental Nexo attribute must exist in every character');
+assert(attributeWorld.player.attributeXp && Object.values(attributeWorld.player.attributeXp).every((value) => value === 0), 'attribute practice progress must start empty');
+assert(getBondedCreatureCapacity({ nexo: 0 }) === 2 && getBondedCreatureCapacity({ nexo: 1 }) === 2 && getBondedCreatureCapacity({ nexo: 4 }) === 4, 'bonded creature capacity must grow with Nexo at one slot per two points');
+assert(getBondedCreatureCapacity({ nexo: 10_000 }) === 100, 'bonded creature capacity must respect its cap');
+assert(getAttributeXpThreshold('nexo', 1) === 150 && getAttributeXpThreshold('fuerza', 0) === 100, 'attribute thresholds must scale with current value');
+
+const campoTrainState = structuredClone(attributeWorld);
+campoTrainState.player.credits = 500;
+campoTrainState.player.stamina = campoTrainState.player.maxStamina;
+campoTrainState.player.attributeXp.fuerza = 145;
+const campoOutcome = performAction(campoTrainState, { type: 'trainAttribute', attribute: 'fuerza', method: 'campo' });
+assert(campoOutcome.heading !== 'Acción bloqueada' && campoOutcome.heading !== 'Orden inválida', 'field attribute training must execute');
+assert(campoOutcome.state.player.attributes.fuerza === 2 && campoOutcome.state.player.credits === 500 && campoOutcome.state.player.stamina === campoTrainState.player.stamina - 12, 'field training must be free, cost energy and raise attributes by practice');
+
+const academiaState = structuredClone(attributeWorld);
+academiaState.player.credits = 500;
+academiaState.player.stamina = academiaState.player.maxStamina;
+const academiaOutcome = performAction(academiaState, { type: 'trainAttribute', attribute: 'nexo', method: 'academia' });
+assert(academiaOutcome.heading !== 'Acción bloqueada' && academiaOutcome.heading !== 'Orden inválida', 'academy attribute training must execute');
+assert(academiaOutcome.state.player.credits < 500 && academiaOutcome.state.player.attributeXp.nexo > 0 && academiaOutcome.state.player.stamina === academiaState.player.stamina - 4, 'academy training must consume credits, some energy and raise Nexo practice');
+
+const nexoMethodState = structuredClone(attributeWorld);
+nexoMethodState.player.credits = 500;
+nexoMethodState.player.stamina = nexoMethodState.player.maxStamina;
+const nexoMethodOutcome = performAction(nexoMethodState, { type: 'trainAttribute', attribute: 'nexo', method: 'nexo' });
+assert(nexoMethodOutcome.state.player.attributeXp.nexo > 0 && nexoMethodOutcome.state.player.stamina === nexoMethodState.player.stamina - 10, 'Nexo training must always grant practice and consume energy even on a failed roll');
+assert(resolveCommand(attributeWorld, 'entrenar nexo con academia').type === 'trainAttribute', 'natural language must resolve attribute training methods');
+
+// Habilidades mentales procedurales: deterministas por tema+semilla, variables entre mundos y con desarrollo propio.
+const tierraOffers = getWorldMentalSkillOffers('tierra_2184', 'mental-seed');
+const tierraOffersAgain = getWorldMentalSkillOffers('tierra_2184', 'mental-seed');
+const aetherOffers = getWorldMentalSkillOffers('aetheria', 'mental-seed');
+const otherSeedOffers = getWorldMentalSkillOffers('tierra_2184', 'other-mental-seed');
+assert(tierraOffers.length === 6 && JSON.stringify(tierraOffers) === JSON.stringify(tierraOffersAgain), 'mental skill offers must be deterministic for a fixed theme and seed');
+assert(new Set(WORLD_THEMES.flatMap((theme) => getWorldMentalSkillOffers(theme.id, 'mental-seed').map((offer) => offer.name))).size >= WORLD_THEMES.length * 6, 'mental skill offers must be distinct across world themes');
+assert(tierraOffers[0]!.name !== otherSeedOffers[0]!.name, 'mental skill offers must vary with the world seed');
+assert(aetherOffers.every((offer) => offer.branch === 'mente' && tierraOffers.every((other) => other.name !== offer.name)), 'mental skills must be exclusive to their theme and belong to the mind branch');
+assert(new Set(tierraOffers.map((offer) => offer.xpThresholdBase)).size > 1, 'mental skill growth thresholds must vary procedurally');
+assert(getMentalSkillXpThreshold(tierraOffers[0], 2) > getMentalSkillXpThreshold(tierraOffers[0], 0), 'mental skill XP thresholds must grow with rank');
+
+const mentalWorld = createInitialWorld('mental-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'mental-seed'), { themeId: 'aetheria' });
+const mentalOffer = getWorldMentalSkillOffers(mentalWorld.themeId, mentalWorld.seed).find((offer) => offer.requiredNexo <= mentalWorld.player.attributes.nexo);
+assert(mentalOffer, 'a world must offer at least one mental skill available at starting Nexo');
+const mentalState = structuredClone(mentalWorld);
+mentalState.player.credits = 500;
+const learnMental = performAction(mentalState, { type: 'learnSkill', name: mentalOffer!.name });
+const learnedMental = learnMental.state.player.skills.find((skill) => skill.name === mentalOffer!.name);
+assert(learnedMental?.branch === 'mente' && learnMental.state.player.credits === 500 - mentalOffer!.cost, 'learning a mental skill must use its world offer cost and mind branch');
+assert(getMentalSkillRollBonus(learnMental.state) > 0 && getMentalSkillRollBonus(mentalState) === 0, 'learned mental skills must add their rank bonus to Nexo rolls');
+
+const parsedTrainAttribute = parseAction({ type: 'trainAttribute', attribute: 'nexo', method: 'nexo' });
+assert(parsedTrainAttribute.type === 'trainAttribute', 'action validation must accept valid attribute training requests');
+let invalidTrainAttributeRejected = false;
+try { parseAction({ type: 'trainAttribute', attribute: 'caos', method: 'nexo' }); } catch (error) { invalidTrainAttributeRejected = error instanceof ActionRequestError; }
+assert(invalidTrainAttributeRejected, 'action validation must reject unknown attribute keys');
+
+// Migración v15→v16: los guardados antiguos reciben Nexo y progreso de práctica con valores por defecto.
+const legacyV15 = JSON.parse(JSON.stringify(attributeWorld)) as Record<string, any>;
+legacyV15.schemaVersion = 15;
+delete legacyV15.player.attributes.nexo;
+delete legacyV15.player.attributeXp;
+const migratedV16 = migrateGameState(legacyV15);
+assert(migratedV16.schemaVersion === GAME_SCHEMA_VERSION && migratedV16.player.attributes.nexo === 1 && Object.values(migratedV16.player.attributeXp ?? {}).every((value) => value === 0), 'v15 saves must migrate with default Nexo and empty attribute progress');
+const corruptedV16 = JSON.parse(JSON.stringify(migratedV16)) as Record<string, any>;
+corruptedV16.player.attributeXp.nexo = -5;
+let corruptedV16Rejected = false;
+try { migrateGameState(corruptedV16); } catch { corruptedV16Rejected = true; }
+assert(corruptedV16Rejected, 'validation must reject negative attribute practice progress');
 
 console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation; base and outpost system; vehicle use/repair/appropriate/investigate/recycle; local-map action wiring; v12→v13 schema migration.');
