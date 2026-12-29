@@ -150,14 +150,6 @@ export function chunkMapPosition(entry: Pick<ChunkMapEntry, 'x' | 'y'>, bounds: 
   };
 }
 
-export function getKnownLocations(state: GameState): Location[] {
-  return [...state.locations, ...(state.chunkStates ?? []).flatMap((chunk) => chunk.locations)];
-}
-
-export function findKnownLocation(state: GameState, locationId: string): Location | undefined {
-  return getKnownLocations(state).find((location) => location.id === locationId);
-}
-
 export function getFrontierMapCoordinates(entries: readonly ChunkMapEntry[], origin?: { x: number; y: number }): ChunkCoordinate[] {
   const occupied = new Set(entries.map((entry) => getChunkId(entry.x, entry.y)));
   const frontier = new Map<string, ChunkCoordinate>();

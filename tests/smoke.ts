@@ -30,7 +30,8 @@ import { GAME_SCHEMA_VERSION } from '../src/engine/types';
 import { DEFAULT_WORLD_THEME_ID, WORLD_THEMES, getWorldTheme, isWorldThemeId, worldProfessionLabel } from '../src/engine/multiverse';
 import { professions } from '../src/engine/character';
 import { splitGameState, composeGameState, newCharacterState } from '../supabase/functions/shared/state';
-import { chunkMapPosition, getChunkCoordinateBounds, getChunkMapEntries, getFrontierMapCoordinates, getKnownLocations } from '../src/world/chunkMap';
+import { chunkMapPosition, getChunkCoordinateBounds, getChunkMapEntries, getFrontierMapCoordinates } from '../src/world/chunkMap';
+import { getKnownLocations } from '../src/world/chunkLifecycle';
 import { ActionRequestError, parseAction } from '../supabase/functions/shared/actionValidation';
 import type { GameState } from '../src/engine/types';
 

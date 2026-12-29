@@ -59,7 +59,9 @@ Deno.serve(async (request) => {
       if (chunkError) throw chunkError;
       const worldChunks = (storedChunks ?? []).map((entry) => entry.state as WorldChunkState);
       const legacyState = state as WorldState & Partial<Pick<GameState, 'locations' | 'creatures' | 'npcs' | 'settlements' | 'scars'>>;
-      const chunksForSimulation = worldChunks.length > 0 || !legacyState.locations?.length ? worldChunks : undefined;
+      // Siempre se pasa el array de chunks (aunque esté vacío) para que composeGameState
+      // use la ruta de archivo v15 en lugar del camino legacy que requiere locations en el world.
+      const chunksForSimulation = worldChunks;
       let simulated: GameState = composeGameState(state, seedCharacter, chunksForSimulation);
       for (let hour = 0; hour < dueHours; hour += 1) {
         simulated = advanceWorld(simulated, protectedScarIds).state;

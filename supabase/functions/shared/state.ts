@@ -72,13 +72,15 @@ export function splitGameState(
   const sourceById = new Map((sourceChunks ?? []).map((chunk) => [chunk.id, chunk]));
 
   const archivedById = new Map<string, WorldChunkState>();
-  for (const chunk of state.chunkStates ?? []) {
-    if (chunk.id === currentChunkId) continue;
-    archivedById.set(chunk.id, createWorldChunkState(chunk));
-  }
+  // sourceChunks (cargados de la DB y ya avanzados por simulación pasiva) tienen prioridad
+  // sobre state.chunkStates (la versión no avanzada del outcome local).
   for (const source of sourceChunks ?? []) {
-    if (source.id === currentChunkId || archivedById.has(source.id)) continue;
+    if (source.id === currentChunkId) continue;
     archivedById.set(source.id, createWorldChunkState(source));
+  }
+  for (const chunk of state.chunkStates ?? []) {
+    if (chunk.id === currentChunkId || archivedById.has(chunk.id)) continue;
+    archivedById.set(chunk.id, createWorldChunkState(chunk));
   }
 
   const activeChunk = createWorldChunkState({
