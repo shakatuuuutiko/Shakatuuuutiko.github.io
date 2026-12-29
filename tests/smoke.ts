@@ -31,7 +31,7 @@ import { DEFAULT_WORLD_THEME_ID, WORLD_THEMES, getWorldTheme, isWorldThemeId, wo
 import { professions } from '../src/engine/character';
 import { splitGameState, composeGameState, newCharacterState } from '../supabase/functions/shared/state';
 import { chunkMapPosition, getChunkCoordinateBounds, getChunkMapEntries, getFrontierMapCoordinates } from '../src/world/chunkMap';
-import { getKnownLocations } from '../src/world/chunkLifecycle';
+import { activateKnownChunk, collectActiveChunk } from '../src/world/chunkLifecycle';
 import { ActionRequestError, parseAction } from '../supabase/functions/shared/actionValidation';
 import type { GameState } from '../src/engine/types';
 
@@ -267,6 +267,43 @@ const otherCharacterInScoutedChunk = { ...sharedSplit.character, currentLocation
 const composedElsewhere = composeGameState(sharedSplit.world, otherCharacterInScoutedChunk, sharedSplit.chunks);
 assertArchivedActiveInvariant(composedElsewhere, 'composed character destination');
 assert(composedElsewhere.loadedChunkIds?.[0] === scoutedSharedLocation.chunkId && composedElsewhere.locations.length === 1 && composedElsewhere.locations[0]?.id === scoutedSharedLocation.id && composedElsewhere.chunkStates?.length === 1 && composedElsewhere.chunkStates[0]?.id === state.loadedChunkIds![0], 'composing a character in another chunk must materialize only that character chunk');
+const archivedSourceChunk = sharedSplit.chunks.find((chunk) => chunk.id === scoutedSharedLocation.chunkId)!;
+const advancedArchivedSource = { ...archivedSourceChunk, lastSimulatedWorldTick: scoutedShared.worldTick + 7 };
+const splitWithAdvancedArchive = splitGameState(scoutedShared, scoutedShared.currentLocationId, [advancedArchivedSource]);
+assert(splitWithAdvancedArchive.chunks.find((chunk) => chunk.id === scoutedSharedLocation.chunkId)?.lastSimulatedWorldTick === scoutedShared.worldTick + 7, 'advanced source chunks must take priority over stale chunkStates when splitting');
+
+const legacySource = createInitialWorld('legacy-compose-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'legacy-compose-seed'));
+const legacySplit = splitGameState(legacySource, legacySource.currentLocationId);
+const legacyInlineLocations = legacySource.locations.map((location) => {
+  const inline = { ...location } as Partial<typeof location>;
+  delete inline.chunkId;
+  delete inline.chunkX;
+  delete inline.chunkY;
+  return inline as typeof location;
+});
+const legacyInlineWorld = {
+  ...legacySplit.world,
+  locations: legacyInlineLocations,
+  creatures: legacySource.creatures,
+  npcs: legacySource.npcs,
+  settlements: legacySource.settlements,
+  scars: legacySource.scars,
+} as typeof legacySplit.world;
+const legacyCharacterWithoutChunk = { ...legacySplit.character } as Partial<typeof legacySplit.character>;
+delete legacyCharacterWithoutChunk.currentChunkId;
+const legacyCharacter = legacyCharacterWithoutChunk as typeof legacySplit.character;
+const legacyComposed = composeGameState(legacyInlineWorld, legacyCharacter);
+assert(legacyComposed.loadedChunkIds?.length === 1 && legacyComposed.loadedChunkIds[0] === LEGACY_CHUNK_ID && legacyComposed.locations.some((location) => location.id === legacySource.currentLocationId) && legacyComposed.locations.length === legacySource.locations.length && legacyComposed.creatures.length === legacySource.creatures.length && legacyComposed.scars.length === legacySource.scars.length && legacyComposed.chunkStates?.length === 0, 'legacy worlds without chunk rows must compose from inline shared entities');
+assert((legacyComposed as unknown as { currentChunkId?: string }).currentChunkId === LEGACY_CHUNK_ID, 'legacy composition must normalize the character chunk to the resolved active chunk');
+const legacyComposedFromEmpty = composeGameState(legacyInlineWorld, legacyCharacter, []);
+assert(JSON.stringify(legacyComposedFromEmpty) === JSON.stringify(legacyComposed), 'empty source chunk arrays must fall back to legacy inline state');
+const legacyResplit = splitGameState(legacyComposed, legacyComposed.currentLocationId);
+assert(legacyResplit.chunks.length === 1 && legacyResplit.chunks[0]?.id === LEGACY_CHUNK_ID && legacyResplit.chunks[0]?.locations.length === legacySource.locations.length && legacyResplit.chunks[0]?.creatures.length === legacySource.creatures.length, 're-splitting a legacy world must persist its inline entities in the legacy chunk');
+const legacyComposedFromChunks = composeGameState(legacyInlineWorld, legacyCharacter, legacyResplit.chunks);
+assert(legacyComposedFromChunks.loadedChunkIds?.[0] === LEGACY_CHUNK_ID && legacyComposedFromChunks.locations.length === legacySource.locations.length && legacyComposedFromChunks.creatures.length === legacySource.creatures.length, 'persisted legacy chunks must compose after migration');
+let emptyWorldComposeRejected = false;
+try { composeGameState(legacySplit.world, legacyCharacter, []); } catch { emptyWorldComposeRejected = true; }
+assert(emptyWorldComposeRejected, 'composing a world without chunks or legacy entities must fail explicitly');
 
 const opportunityState = createInitialWorld('research-opportunity-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'research-opportunity-seed'));
 const gatedRecipes = CRAFTING_RECIPES.filter((recipe) => recipe.researchId !== undefined);
@@ -428,6 +465,20 @@ assert(returnedWorld.currentLocationId === startingLocation.id && returnedWorld.
 const validatedHydratedWorld = migrateGameState(JSON.parse(JSON.stringify(hydratedWorld)));
 assertArchivedActiveInvariant(validatedHydratedWorld, 'validated hydrated world');
 assert(validatedHydratedWorld.currentLocationId === hydratedWorld.currentLocationId && validatedHydratedWorld.loadedChunkIds?.[0] === hydratedWorld.loadedChunkIds?.[0] && validatedHydratedWorld.chunkStates?.[0]?.id === hydratedWorld.chunkStates?.[0]?.id && JSON.stringify(migrateGameState(JSON.parse(JSON.stringify(validatedHydratedWorld)))) === JSON.stringify(validatedHydratedWorld), 'v15 states with active and archived chunks must survive strict save validation and remain stable');
+const originScar = state.scars[0]!;
+const originResidentIds = new Set(originScar.residentCreatureIds ?? []);
+const originResidents = state.creatures.filter((creature) => creature.locationId === originScar.id);
+assert(originResidentIds.size > 0 && originResidents.length === originResidentIds.size && originResidents.every((creature) => originResidentIds.has(creature.id)), 'initial fixture must include Scar-resident fauna');
+const archivedOriginChunk = hydratedWorld.chunkStates?.find((chunk) => chunk.id === originChunkId);
+assert(Boolean(archivedOriginChunk?.scars.some((scar) => scar.id === originScar.id)) && [...originResidentIds].every((id) => archivedOriginChunk!.creatures.some((creature) => creature.id === id)), 'archiving the active chunk must retain Scars and their resident fauna');
+assert(returnedWorld.scars.some((scar) => scar.id === originScar.id) && [...originResidentIds].every((id) => returnedWorld.creatures.some((creature) => creature.id === id && creature.locationId === originScar.id)), 'restoring an archived chunk must rehydrate Scar-resident fauna');
+const collectedOriginChunk = collectActiveChunk(state);
+assert(collectedOriginChunk.scars.some((scar) => scar.id === originScar.id) && [...originResidentIds].every((id) => collectedOriginChunk.creatures.some((creature) => creature.id === id)), 'collectActiveChunk must include Scar-resident fauna in the active chunk');
+const intraChunkState = structuredClone(state);
+const intraChunkOrigin = intraChunkState.locations[0]!;
+const intraChunkDestinationId = `${intraChunkOrigin.id}-intra`;
+intraChunkState.locations.push({ ...structuredClone(intraChunkOrigin), id: intraChunkDestinationId, name: 'Anexo intra-chunk', connections: [] });
+assert(activateKnownChunk(intraChunkState, intraChunkDestinationId) && intraChunkState.currentLocationId === intraChunkDestinationId && intraChunkState.locations.length === 2 && intraChunkState.loadedChunkIds?.[0] === intraChunkOrigin.chunkId, 'activateKnownChunk must switch between locations in the active chunk without archiving it');
 const directChunkA = generateWorldChunk(state.seed, { x: 7, y: 0 }, { themeId: state.themeId, factions: state.factions, tick: state.worldTick });
 const directChunkB = generateWorldChunk(state.seed, { x: 7, y: 0 }, { themeId: state.themeId, factions: state.factions, tick: state.worldTick });
 assert(JSON.stringify(directChunkA) === JSON.stringify(directChunkB) && directChunkA.id === getChunkId(7, 0) && directChunkA.x === 7 && directChunkA.y === 0 && directChunkA.locations[0]?.chunkId === directChunkA.id, 'generateWorldChunk must deterministically materialize a chunk at its requested coordinates');

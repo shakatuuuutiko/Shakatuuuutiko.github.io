@@ -321,7 +321,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
         last_active_at: new Date().toISOString(),
       }).eq('id', characterId).eq('world_id', worldId).eq('owner_id', userId);
       if (presenceError) throw presenceError;
-      return { state: composeGameState(worldState, characterState, updatedChunks.length ? updatedChunks : undefined) };
+      return { state: composeGameState(worldState, characterState, updatedChunks) };
     }
     throw new RequestError('El mundo cambió mientras se cargaba la zona. Vuelve a intentarlo.', 409);
   }
@@ -371,7 +371,7 @@ async function handleOperation(body: JsonRecord, userId: string, client: Supabas
       }).eq('id', characterId).eq('world_id', worldId).eq('owner_id', userId);
       if (presenceError) throw presenceError;
 
-      const state = composeGameState(worldState, characterState, updatedChunks.length ? updatedChunks : undefined);
+      const state = composeGameState(worldState, characterState, updatedChunks);
       const outcome = performGameAction(state, action);
       if (outcome.state.actionCount === state.actionCount) return outcome;
       const split = splitGameState(outcome.state, worldState.startLocationId, updatedChunks);

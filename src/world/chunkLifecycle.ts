@@ -3,7 +3,6 @@ import { createWorldChunkState, advanceInactiveWorldChunk } from './chunkState';
 import {
   getChunkCoordinates,
   getActiveChunkId,
-  getCurrentLocation,
   chunkIdForLocation,
   findArchivedChunkByLocationId,
 } from './chunkQueries';
@@ -17,20 +16,30 @@ export function archiveActiveChunk(state: GameState, chunkId = getActiveChunkId(
   return archived;
 }
 
+function chunkMembership(state: GameState, locations: GameState['locations']): {
+  locationIds: Set<string>;
+  scarIds: Set<string>;
+  scars: GameState['scars'];
+} {
+  const locationIds = new Set(locations.map((location) => location.id));
+  const scars = state.scars.filter((scar) => scar.originLocationId === undefined || locationIds.has(scar.originLocationId));
+  const scarIds = new Set(scars.map((scar) => scar.id));
+  return { locationIds, scarIds, scars };
+}
+
 export function collectActiveChunk(state: GameState, chunkId = getActiveChunkId(state)): WorldChunkState {
   const coordinates = getChunkCoordinates(chunkId);
-  const locationIds = new Set(state.locations
-    .filter((location) => chunkIdForLocation(location) === chunkId)
-    .map((location) => location.id));
+  const locations = state.locations.filter((location) => chunkIdForLocation(location) === chunkId);
+  const { locationIds, scarIds, scars } = chunkMembership(state, locations);
   return createWorldChunkState({
     id: chunkId,
     ...coordinates,
     lastSimulatedWorldTick: state.worldTick,
-    locations: state.locations.filter((location) => chunkIdForLocation(location) === chunkId),
-    creatures: state.creatures.filter((creature) => locationIds.has(creature.locationId) || creature.locationId === chunkId),
+    locations,
+    creatures: state.creatures.filter((creature) => locationIds.has(creature.locationId) || scarIds.has(creature.locationId)),
     npcs: state.npcs.filter((npc) => locationIds.has(npc.locationId)),
     settlements: state.settlements.filter((settlement) => locationIds.has(settlement.locationId)),
-    scars: state.scars.filter((scar) => locationIds.has(scar.originLocationId ?? scar.id) || scar.originLocationId === undefined),
+    scars,
   });
 }
 
@@ -54,8 +63,8 @@ export function removeArchivedChunk(state: GameState, chunkId: string): void {
  * Inactive chunks are deterministically caught up to the current world hour when hydrated.
  */
 export function activateKnownChunk(state: GameState, destinationLocationId: string): boolean {
-  const activeDestination = getCurrentLocation(state);
-  if (activeDestination?.id === destinationLocationId) {
+  const activeDestination = state.locations.find((location) => location.id === destinationLocationId);
+  if (activeDestination) {
     state.currentLocationId = activeDestination.id;
     return true;
   }
@@ -63,7 +72,11 @@ export function activateKnownChunk(state: GameState, destinationLocationId: stri
   if (!destinationChunk) return false;
 
   const currentChunkId = getActiveChunkId(state);
-  const activeLocationIds = new Set(state.locations.map((location) => location.id));
+  const {
+    locationIds: activeLocationIds,
+    scarIds: activeScarIds,
+    scars: activeScars,
+  } = chunkMembership(state, state.locations);
   const carriedCreatures = state.creatures
     .filter((creature) => creature.bond?.ownerId === state.player.id)
     .map((creature) => ({
@@ -77,10 +90,11 @@ export function activateKnownChunk(state: GameState, destinationLocationId: stri
     ...getChunkCoordinates(currentChunkId),
     lastSimulatedWorldTick: state.worldTick,
     locations: state.locations,
-    creatures: state.creatures.filter((creature) => !carriedIds.has(creature.id) && activeLocationIds.has(creature.locationId)),
+    creatures: state.creatures.filter((creature) => !carriedIds.has(creature.id)
+      && (activeLocationIds.has(creature.locationId) || activeScarIds.has(creature.locationId))),
     npcs: state.npcs.filter((npc) => activeLocationIds.has(npc.locationId)),
     settlements: state.settlements.filter((settlement) => activeLocationIds.has(settlement.locationId)),
-    scars: state.scars.filter((scar) => activeLocationIds.has(scar.originLocationId ?? scar.id)),
+    scars: activeScars,
   });
   const protectedScarIds = new Set(state.expedition ? [state.expedition.scarId] : []);
   const caughtUpDestination = advanceInactiveWorldChunk(

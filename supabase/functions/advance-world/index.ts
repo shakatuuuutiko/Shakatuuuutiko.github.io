@@ -58,11 +58,9 @@ Deno.serve(async (request) => {
         .select('state').eq('world_id', world.id);
       if (chunkError) throw chunkError;
       const worldChunks = (storedChunks ?? []).map((entry) => entry.state as WorldChunkState);
-      const legacyState = state as WorldState & Partial<Pick<GameState, 'locations' | 'creatures' | 'npcs' | 'settlements' | 'scars'>>;
-      // Siempre se pasa el array de chunks (aunque esté vacío) para que composeGameState
-      // use la ruta de archivo v15 en lugar del camino legacy que requiere locations en el world.
-      const chunksForSimulation = worldChunks;
-      let simulated: GameState = composeGameState(state, seedCharacter, chunksForSimulation);
+      // composeGameState cae al estado legado embebido cuando no hay filas en world_chunks,
+      // de modo que los mundos antiguos también avanzan y se migran a chunks al commitear.
+      let simulated: GameState = composeGameState(state, seedCharacter, worldChunks);
       for (let hour = 0; hour < dueHours; hour += 1) {
         simulated = advanceWorld(simulated, protectedScarIds).state;
       }

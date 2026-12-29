@@ -26,7 +26,7 @@ function legacyChunk(world: WorldState): WorldChunkState | undefined {
     id: LEGACY_CHUNK_ID,
     x: 0,
     y: 0,
-    lastSimulatedWorldTick: world.worldTick,
+    lastSimulatedWorldTick: Number.isFinite(world.worldTick) ? Math.max(0, Math.floor(world.worldTick)) : 0,
     locations: legacy.locations,
     creatures: legacy.creatures ?? [],
     npcs: legacy.npcs ?? [],
@@ -116,30 +116,43 @@ export function composeGameState(
   character: CharacterState,
   sourceChunks?: readonly WorldChunkState[],
 ): GameState {
-  const legacy = sourceChunks === undefined ? legacyChunk(world) : undefined;
-  const chunks = sourceChunks ?? (legacy ? [legacy] : []);
+  // Legacy worlds (created before chunk storage existed) keep their entities inline
+  // in world.state and have no world_chunks rows. Empty chunk lists must also fall
+  // back to that snapshot so callers can always pass the loaded chunk array.
+  const hasSourceChunks = Boolean(sourceChunks && sourceChunks.length > 0);
+  const legacy = hasSourceChunks ? undefined : legacyChunk(world);
+  const chunks: readonly WorldChunkState[] = hasSourceChunks && sourceChunks
+    ? sourceChunks
+    : legacy ? [legacy] : [];
+  if (chunks.length === 0) {
+    throw new Error('El mundo no tiene chunks ni estado legado que se pueda componer.');
+  }
   const {
     startLocationId: _startLocationId,
     startChunkId: _startChunkId,
     ...shared
   } = world as WorldState & { chunkStates?: WorldChunkState[] };
   const locationChunk = chunks.find((chunk) => chunk.locations.some((location) => location.id === character.currentLocationId));
-  const activeChunkId = locationChunk?.id ?? character.currentChunkId ?? chunks[0]?.id ?? LEGACY_CHUNK_ID;
-  const activeChunk = chunks.find((chunk) => chunk.id === activeChunkId);
+  const activeChunk = locationChunk
+    ?? chunks.find((chunk) => chunk.id === character.currentChunkId)
+    ?? chunks.find((chunk) => chunk.locations.some((location) => location.id === world.startLocationId))
+    ?? chunks[0]!;
+  const activeChunkId = activeChunk.id;
+  const resolvedCharacter: CharacterState = { ...character, currentChunkId: activeChunkId };
   const archived = sortChunks(chunks
     .filter((chunk) => chunk.id !== activeChunkId)
     .map((chunk) => createWorldChunkState(chunk)));
   return {
     ...shared,
     tick: shared.worldTick + character.actionCount,
-    ...character,
+    ...resolvedCharacter,
     loadedChunkIds: [activeChunkId],
     chunkStates: archived,
-    locations: activeChunk?.locations ?? [],
-    creatures: activeChunk?.creatures ?? [],
-    npcs: activeChunk?.npcs ?? [],
-    settlements: activeChunk?.settlements ?? [],
-    scars: activeChunk?.scars ?? [],
+    locations: activeChunk.locations,
+    creatures: activeChunk.creatures,
+    npcs: activeChunk.npcs,
+    settlements: activeChunk.settlements,
+    scars: activeChunk.scars,
   };
 }
 
