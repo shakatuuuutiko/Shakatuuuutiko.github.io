@@ -33,6 +33,7 @@ import { splitGameState, composeGameState, newCharacterState } from '../supabase
 import { chunkMapPosition, getChunkCoordinateBounds, getChunkMapEntries, getFrontierMapCoordinates } from '../src/world/chunkMap';
 import { activateKnownChunk, collectActiveChunk } from '../src/world/chunkLifecycle';
 import { ActionRequestError, parseAction } from '../supabase/functions/shared/actionValidation';
+import { getRepeatCommandKey, getRepeatCooldownMs } from '../src/engine/repeat';
 import type { GameState } from '../src/engine/types';
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -1035,15 +1036,24 @@ for (const text of ambiguousCommands) {
   const rejected = performGameAction(before, parsed, observedFieldPorts);
   assert(JSON.stringify(rejected.state) === JSON.stringify(before), `an ambiguous paraphrase must not mutate or advance the world: ${text}`);
 }
+const repeatClockNow = 1_000_000;
+const repeatClockPorts: FieldActionPorts = { ...productionFieldActionPorts, now: () => repeatClockNow };
 const repeatBase = structuredClone(state);
 const repeatManualStep1 = performAction(structuredClone(repeatBase), { type: 'command', text: 'buscar recursos' });
 const repeatManual = performAction(repeatManualStep1.state, { type: 'command', text: 'buscar recursos' });
-const repeatCommand = performAction(structuredClone(repeatBase), { type: 'command', text: 'buscar recursos x2' });
-const repeatCommandAgain = performAction(structuredClone(repeatBase), { type: 'command', text: 'buscar recursos x2' });
+const repeatCommand = performAction(structuredClone(repeatBase), { type: 'command', text: 'buscar recursos x2' }, repeatClockPorts);
+const repeatCommandAgain = performAction(structuredClone(repeatBase), { type: 'command', text: 'buscar recursos x2' }, repeatClockPorts);
+const withoutRepeatTimer = (value: GameState): Omit<GameState, 'repeatCooldowns'> => {
+  const { repeatCooldowns: _ignored, ...rest } = value;
+  return rest;
+};
+const forageRepeatKey = getRepeatCommandKey('buscar recursos');
+const waitRepeatKey = getRepeatCommandKey('esperar');
 assert(repeatCommand.heading === 'Repetición ×2', 'xN commands must report repeated execution');
 assert(repeatCommand.state.tick === repeatBase.tick + 2 && repeatCommand.state.worldTick === repeatBase.worldTick, 'xN commands must advance action ticks once per repetition without advancing shared world time');
-assert(JSON.stringify(repeatCommand.state) === JSON.stringify(repeatManual.state), 'xN command repetition must preserve per-action outcomes and determinism');
+assert(JSON.stringify(withoutRepeatTimer(repeatCommand.state)) === JSON.stringify(repeatManual.state), 'xN command repetition must preserve per-action outcomes and determinism');
 assert(JSON.stringify(repeatCommand.state) === JSON.stringify(repeatCommandAgain.state), 'the same xN command from the same state must be deterministic');
+assert(repeatCommand.state.repeatCooldowns?.[forageRepeatKey] === repeatClockNow + getRepeatCooldownMs(2), 'xN commands must stamp the repeat usage timer from the injected clock');
 const repeatFauna = performAction(structuredClone(state), { type: 'command', text: 'buscar bestias x2' }, observedFieldPorts);
 assert(repeatFauna.heading === 'Repetición ×2', 'fauna search repetition must execute as a repeated search action');
 assert(repeatFauna.state.tick === state.tick + 2, 'repeated fauna search must consume one tick per repetition');
@@ -1054,6 +1064,40 @@ const repeatZero = performAction(structuredClone(state), { type: 'command', text
 assert(repeatZero.heading === 'Acción bloqueada' && repeatZero.state.tick === state.tick, 'x0 must not silently execute the action once');
 const blockedRepeat = performAction(structuredClone(state), { type: 'repeat', action: { type: 'buy', itemKey: 'inexistente' }, quantity: 3 });
 assert(blockedRepeat.heading === 'Acción bloqueada' && blockedRepeat.state.tick === state.tick, 'a repeated blocked action must surface the block without consuming ticks');
+assert(getRepeatCooldownMs(500) === 15 * 60 * 1000 && getRepeatCooldownMs(1000) === 30 * 60 * 1000, 'the repeat usage timer must scale ×500 to 15 minutes and ×1000 to 30 minutes');
+const x500Repeat = performAction(structuredClone(state), { type: 'command', text: 'esperar x500' }, repeatClockPorts);
+assert(x500Repeat.heading === 'Repetición ×500' && x500Repeat.state.tick === state.tick + 500, 'xN commands must not be clamped to the old ×20 limit');
+assert(x500Repeat.state.repeatCooldowns?.[waitRepeatKey] === repeatClockNow + 15 * 60 * 1000, 'a ×500 command must leave a 15 minute usage timer for that command');
+const x1000Repeat = performAction(structuredClone(state), { type: 'command', text: 'esperar x1000' }, repeatClockPorts);
+assert(x1000Repeat.heading === 'Repetición ×1000' && x1000Repeat.state.tick === state.tick + 1000, 'x1000 commands must execute completely');
+assert(x1000Repeat.state.repeatCooldowns?.[waitRepeatKey] === repeatClockNow + 30 * 60 * 1000, 'a ×1000 command must leave a 30 minute usage timer for that command');
+assert(parseAction({ type: 'repeat', action: { type: 'forage' }, quantity: 1000 }).type === 'repeat', 'action validation must accept repeat quantities up to ×1000');
+assert(parseAction({ type: 'repeat', action: { type: 'forage' }, quantity: 5000 }).type === 'repeat', 'action validation must accept repeat quantities beyond ×1000');
+const directLargeRepeat = performAction(structuredClone(state), { type: 'repeat', action: { type: 'wait' }, quantity: 1000 }, repeatClockPorts);
+assert(directLargeRepeat.heading === 'Repetición ×1000' && directLargeRepeat.state.tick === state.tick + 1000, 'direct repeat actions must not be clamped to the old ×20 limit either');
+const repeatTimerBlocked = performAction(structuredClone(x500Repeat.state), { type: 'command', text: 'esperar x2' }, repeatClockPorts);
+assert(repeatTimerBlocked.heading === 'Acción bloqueada' && repeatTimerBlocked.narrative.includes('Temporizador') && JSON.stringify(repeatTimerBlocked.state) === JSON.stringify(x500Repeat.state), 'an active repeat usage timer must block a new ×N of the same exact command without mutating state');
+const otherCommandDuringTimer = performAction(structuredClone(x500Repeat.state), { type: 'command', text: 'buscar recursos x2' }, repeatClockPorts);
+assert(otherCommandDuringTimer.heading === 'Repetición ×2' && otherCommandDuringTimer.state.tick === x500Repeat.state.tick + 2, 'the repeat usage timer of one command must not block a different command');
+assert(otherCommandDuringTimer.state.repeatCooldowns?.[waitRepeatKey] === x500Repeat.state.repeatCooldowns?.[waitRepeatKey] && otherCommandDuringTimer.state.repeatCooldowns?.[forageRepeatKey] === repeatClockNow + getRepeatCooldownMs(2), 'per-command repeat usage timers must coexist independently');
+const normalizedRepeatBlocked = performAction(structuredClone(x500Repeat.state), { type: 'command', text: '  Esperar   x2  ' }, repeatClockPorts);
+assert(normalizedRepeatBlocked.heading === 'Acción bloqueada', 'repeat usage timers must still match the same exact command regardless of case or extra spaces');
+const singleDuringRepeatTimer = performAction(structuredClone(x500Repeat.state), { type: 'command', text: 'esperar' }, repeatClockPorts);
+assert(singleDuringRepeatTimer.state.tick === x500Repeat.state.tick + 1 && JSON.stringify(singleDuringRepeatTimer.state.repeatCooldowns) === JSON.stringify(x500Repeat.state.repeatCooldowns), 'the repeat usage timer must not block single commands');
+const expiredRepeatTimerPorts: FieldActionPorts = { ...productionFieldActionPorts, now: () => repeatClockNow + 15 * 60 * 1000 };
+const afterRepeatTimer = performAction(structuredClone(x500Repeat.state), { type: 'command', text: 'esperar x2' }, expiredRepeatTimerPorts);
+assert(afterRepeatTimer.heading === 'Repetición ×2' && afterRepeatTimer.state.tick === x500Repeat.state.tick + 2, '×N commands must work again once the usage timer expires');
+const timerSaveValid = migrateGameState(structuredClone(x500Repeat.state));
+assert(timerSaveValid.repeatCooldowns?.[waitRepeatKey] === x500Repeat.state.repeatCooldowns?.[waitRepeatKey], 'valid repeat usage timers must survive save validation');
+const timerSaveInvalid = structuredClone(x500Repeat.state);
+timerSaveInvalid.repeatCooldowns = { [waitRepeatKey]: -10 };
+let invalidRepeatTimerRejected = false;
+try { migrateGameState(timerSaveInvalid); } catch { invalidRepeatTimerRejected = true; }
+assert(invalidRepeatTimerRejected, 'save validation must reject negative repeat usage timers');
+const repeatTimerSplit = splitGameState(x500Repeat.state, x500Repeat.state.currentLocationId);
+assert(repeatTimerSplit.world.repeatCooldowns === undefined && JSON.stringify(repeatTimerSplit.character.repeatCooldowns) === JSON.stringify(x500Repeat.state.repeatCooldowns), 'the repeat usage timers must travel with the character in shared worlds, not with the world');
+const repeatTimerComposed = composeGameState(repeatTimerSplit.world, repeatTimerSplit.character, repeatTimerSplit.chunks);
+assert(JSON.stringify(repeatTimerComposed.repeatCooldowns) === JSON.stringify(x500Repeat.state.repeatCooldowns), 'the repeat usage timers must survive shared-world compose');
 const wait = performAction(state, { type: 'wait' });
 assert(wait.state.tick === initialTick + 1 && wait.state.worldTick === state.worldTick && wait.state.day === state.day && wait.state.hour === state.hour, 'a valid action must not advance the real-time world clock');
 const forage = performAction(state, { type: 'forage' });

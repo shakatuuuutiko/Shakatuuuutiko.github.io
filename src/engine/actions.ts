@@ -14,6 +14,7 @@ import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from './cre
 import { normalizeCommandText, parseCommandIntent } from './commandIntents';
 import { addFieldCorpse, corpsesInSector, createBeastCorpse, dismantleCorpseItem } from './fieldObjects';
 import { isShipBuilding } from './localMap';
+import { formatRepeatDuration, getRepeatActionKey, getRepeatCommandKey, getRepeatCooldownMs, getRepeatCooldownRemaining, MAX_REPEAT_QUANTITY, parseRepeatCommand } from './repeat';
 
 export type ActionBase =
   | { type: 'wait' }
@@ -773,20 +774,25 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
   return { type: 'invalidCommand', text };
 }
 
-function parseRepeatCommand(text: string): { cleanText: string; quantity: number; clamped: boolean } | undefined {
-  const match = text.match(/(?:^|\s)(?:x\s*(\d+)|(\d+)\s*x)(?=\s|$)/i);
-  if (!match) return undefined;
-  const quantity = Number.parseInt(match[1] ?? match[2] ?? '', 10);
-  if (!Number.isFinite(quantity) || quantity === 1) return undefined;
-  const cleanText = text
-    .replace(/(?:^|\s)(?:x\s*\d+|\d+\s*x)(?=\s|$)/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return cleanText ? { cleanText, quantity: Math.min(quantity, 20), clamped: quantity > 20 } : undefined;
-}
-
 function shouldStopRepeat(outcome: ActionOutcome): boolean {
   return outcome.heading === 'Orden inválida' || outcome.heading === 'Señal perdida' || outcome.heading === 'Acción bloqueada';
+}
+
+function applyRepeatCooldown(outcome: ActionOutcome, commandKey: string, commandLabel: string, executedActions: number, now: number, clamped: boolean): ActionOutcome {
+  const cooldownMs = getRepeatCooldownMs(executedActions);
+  if (cooldownMs <= 0) return outcome;
+  const cooldowns: Record<string, number> = {};
+  for (const [key, until] of Object.entries(outcome.state.repeatCooldowns ?? {})) {
+    if (getRepeatCooldownRemaining(until, now) > 0) cooldowns[key] = until;
+  }
+  cooldowns[commandKey] = now + cooldownMs;
+  const limitNote = clamped ? ` La repetición se limitó a ×${MAX_REPEAT_QUANTITY}.` : '';
+  const timerNote = ` Temporizador de repetición: «${commandLabel}» queda bloqueado para nuevos ×N durante ${formatRepeatDuration(cooldownMs)}.`;
+  return {
+    ...outcome,
+    state: { ...outcome.state, repeatCooldowns: cooldowns },
+    narrative: `${outcome.narrative}${limitNote}${timerNote}`,
+  };
 }
 
 function performBeastAttack(
@@ -861,13 +867,23 @@ function performBeastAttack(
 }
 
 export function performAction(initial: GameState, requested: GameAction, fieldPorts?: FieldActionPorts): ActionOutcome {
+  return resolveAction(initial, requested, fieldPorts, false);
+}
+
+function resolveAction(initial: GameState, requested: GameAction, fieldPorts: FieldActionPorts | undefined, ownsState: boolean): ActionOutcome {
+  const stateBase = ownsState ? initial : structuredClone(initial);
   if (requested.type === 'command') {
     const repeated = parseRepeatCommand(requested.text);
     if (repeated) {
-      if (repeated.quantity < 1) return fail(structuredClone(initial), `La repetición debe ser al menos ×1.`);
-      const initialAction = resolveCommand(initial, repeated.cleanText);
-      if (initialAction.type === 'invalidCommand') return fail(structuredClone(initial), `No entiendo la orden "${requested.text}".`);
-      let state = structuredClone(initial);
+      if (repeated.quantity < 1) return fail(stateBase, `La repetición debe ser al menos ×1.`);
+      const initialAction = resolveCommand(stateBase, repeated.cleanText);
+      if (initialAction.type === 'invalidCommand') return fail(stateBase, `No entiendo la orden "${requested.text}".`);
+      const commandKey = getRepeatCommandKey(repeated.cleanText);
+      const now = fieldPorts?.now?.() ?? Date.now();
+      const remaining = getRepeatCooldownRemaining(stateBase.repeatCooldowns?.[commandKey], now);
+      if (remaining > 0) return fail(stateBase, `Temporizador de repetición activo para «${repeated.cleanText.trim()}»: espera ${formatRepeatDuration(remaining)} antes de volver a usar ese comando ×N.`);
+      let state = stateBase;
+      const startTick = state.tick;
       const events: WorldEvent[] = [];
       let outcome: ActionOutcome | undefined;
       let executed = 0;
@@ -875,47 +891,59 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         const baseAction = resolveCommand(state, repeated.cleanText);
         if (baseAction.type === 'invalidCommand') {
           outcome = fail(state, `No entiendo la orden "${requested.text}".`);
-          return { ...outcome, events };
+          return applyRepeatCooldown({ ...outcome, events }, commandKey, repeated.cleanText, Math.max(0, state.tick - startTick), now, repeated.clamped);
         }
-        outcome = performAction(state, baseAction, fieldPorts);
+        outcome = resolveAction(state, baseAction, fieldPorts, true);
         state = outcome.state;
         events.push(...outcome.events);
         executed += 1;
-        if (shouldStopRepeat(outcome) || outcome.state.player.health <= 0) return { ...outcome, events };
+        if (shouldStopRepeat(outcome) || outcome.state.player.health <= 0) {
+          return applyRepeatCooldown({ ...outcome, events }, commandKey, repeated.cleanText, Math.max(0, state.tick - startTick), now, repeated.clamped);
+        }
       }
-      return {
+      return applyRepeatCooldown({
         state,
         heading: `Repetición ×${executed}`,
         narrative: outcome?.narrative ?? `Se ejecutó la orden ${executed} veces.`,
         roll: outcome?.roll,
         events,
         consequence: outcome?.consequence,
-      };
+      }, commandKey, repeated.cleanText, Math.max(0, state.tick - startTick), now, repeated.clamped);
     }
   }
   if (requested.type === 'repeat') {
-    const quantity = Math.max(1, Math.min(Math.floor(requested.quantity), 20));
-    let state = structuredClone(initial);
+    const requestedQuantity = Number.isFinite(requested.quantity) ? Math.floor(requested.quantity) : 1;
+    const quantity = Math.max(1, Math.min(requestedQuantity, MAX_REPEAT_QUANTITY));
+    const clamped = requestedQuantity > MAX_REPEAT_QUANTITY;
+    const actionKey = getRepeatActionKey(requested.action);
+    const actionLabel = `acción repetida (${requested.action.type})`;
+    const now = fieldPorts?.now?.() ?? Date.now();
+    const remaining = getRepeatCooldownRemaining(stateBase.repeatCooldowns?.[actionKey], now);
+    if (remaining > 0) return fail(stateBase, `Temporizador de repetición activo para la ${actionLabel}: espera ${formatRepeatDuration(remaining)} antes de volver a usarla.`);
+    let state = stateBase;
+    const startTick = state.tick;
     const events: WorldEvent[] = [];
     let outcome: ActionOutcome | undefined;
     let executed = 0;
     for (let index = 0; index < quantity; index += 1) {
-      outcome = performAction(state, requested.action, fieldPorts);
+      outcome = resolveAction(state, requested.action, fieldPorts, true);
       state = outcome.state;
       events.push(...outcome.events);
       executed += 1;
-      if (shouldStopRepeat(outcome) || outcome.state.player.health <= 0) return { ...outcome, events };
+      if (shouldStopRepeat(outcome) || outcome.state.player.health <= 0) {
+        return applyRepeatCooldown({ ...outcome, events }, actionKey, actionLabel, Math.max(0, state.tick - startTick), now, clamped);
+      }
     }
-    return {
+    return applyRepeatCooldown({
       state,
       heading: `Repetición ×${executed}`,
       narrative: outcome?.narrative ?? `Se ejecutó la orden ${executed} veces.`,
       roll: outcome?.roll,
       events,
       consequence: outcome?.consequence,
-    };
+    }, actionKey, actionLabel, Math.max(0, state.tick - startTick), now, clamped);
   }
-  let state = structuredClone(initial);
+  let state = stateBase;
   const action = requested.type === 'command' ? resolveCommand(state, requested.text) : requested;
   if (state.player.health <= 0) return fail(state, 'La señal biométrica se extinguió. Esta partida terminó; inicia una nueva para volver al campo.');
   const env = currentEnvironment(state);

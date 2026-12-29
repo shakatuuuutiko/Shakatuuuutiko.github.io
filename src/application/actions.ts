@@ -28,6 +28,7 @@ export const productionFieldActionPorts: FieldActionPorts = {
   generateSettlement,
   generateWorldChunk,
   advanceWorld: advanceProductionWorld,
+  now: () => Date.now(),
 };
 
 /** Application boundary: keeps the deterministic engine independent of field-action adapters. */

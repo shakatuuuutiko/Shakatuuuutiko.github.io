@@ -599,6 +599,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .command-dock { margin-top: auto; border: 1px solid rgba(71,232,193,.22); background: linear-gradient(120deg, rgba(13,24,31,.98), rgba(9,15,22,.96)); box-shadow: 0 8px 30px rgba(0,0,0,.1); }
 .command-hint { display: flex; align-items: center; gap: 7px; padding: 8px 11px 6px; color: var(--teal); font-size: 11px; letter-spacing: .1em; }
 .command-hint small { margin-left: auto; color: var(--muted); font-size: 10px; letter-spacing: 0; }
+.command-cooldown { display: grid; gap: 4px; padding: 0 11px 8px; color: var(--amber); font-size: 10px; letter-spacing: .06em; }
+.command-cooldown > span { display: flex; align-items: center; gap: 6px; }
+.command-cooldown-list { display: grid; gap: 3px; }
+.command-cooldown-row { display: flex; align-items: center; gap: 8px; color: var(--text-soft); letter-spacing: .02em; }
+.command-cooldown-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.command-cooldown-row b { color: var(--text); font-size: 11px; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
+.command-cooldown small { color: var(--muted); font-size: 10px; }
 .command-dock form { display: flex; align-items: center; gap: 8px; padding: 0 8px 8px 11px; }
 .prompt-symbol { color: var(--teal); font-size: 12px; }
 .command-dock input { flex: 1; min-width: 0; height: 31px; color: var(--text); border: 0; outline: 0; background: transparent; font-size: 12px; }

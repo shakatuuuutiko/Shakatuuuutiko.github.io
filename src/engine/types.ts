@@ -400,6 +400,8 @@ export interface GameState {
   homeBaseId?: string;
   /** Locations claimed as secondary outposts/bases. */
   outposts?: string[];
+  /** Wall-clock epoch (ms) until which each exact ×N command or repeated action stays blocked. */
+  repeatCooldowns?: Record<string, number>;
 }
 
 export interface WorldChunkState {

@@ -15,6 +15,7 @@ import { deleteSavedWorld, exportGame, importGame, listSavedWorlds, loadGame, sa
 import { NexoScreen, OperatorGate, worldThemeVars, type NexoCreateParams } from './nexo';
 import { narrateOutcome } from '../narrative/narrator';
 import { parsePanelNavigation } from './commands';
+import { formatRepeatDuration, getRepeatCommandKey, getRepeatCooldownRemaining, parseRepeatCommand, REPEAT_COOLDOWN_REFERENCE_MS, REPEAT_COOLDOWN_REFERENCE_QUANTITY } from '../engine/repeat';
 import { createDefaultPresentationState, readPresentationPreferences, restoreLegacyPresentation, writePresentationPreferences, type PanelId, type PresentationState } from './preferences';
 import { getMarketPrice, getPlayerMarketRelationship } from '../engine/market';
 import { missionIsReady, missionProgress, missionRequired } from '../engine/missions';
@@ -1303,16 +1304,46 @@ function SettingsModal({ state, presentation, onClose, onUpdate, onNew, onExport
   </section></div>;
 }
 
-function CommandDock({ onSubmit, busy }: { onSubmit: (text: string) => void | Promise<boolean>; busy: boolean }) {
+function CommandDock({ onSubmit, busy, repeatCooldowns }: { onSubmit: (text: string) => void | Promise<boolean>; busy: boolean; repeatCooldowns?: Record<string, number> }) {
   const [command, setCommand] = useState('');
+  const [now, setNow] = useState(() => Date.now());
+  const activeCooldowns = Object.entries(repeatCooldowns ?? {})
+    .map(([key, until]) => [key, getRepeatCooldownRemaining(until, now)] as const)
+    .filter(([, remaining]) => remaining > 0)
+    .sort((left, right) => right[1] - left[1]);
+  useEffect(() => {
+    const hasActive = Object.values(repeatCooldowns ?? {}).some((until) => until > Date.now());
+    if (!hasActive) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (!Object.values(repeatCooldowns ?? {}).some((until) => until > current)) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [repeatCooldowns]);
+  const repeatToken = parseRepeatCommand(command.trim());
+  const repeatKey = repeatToken ? getRepeatCommandKey(repeatToken.cleanText) : undefined;
+  const blockedRemaining = repeatKey ? getRepeatCooldownRemaining(repeatCooldowns?.[repeatKey], now) : 0;
+  const repeatBlocked = Boolean(repeatToken) && blockedRemaining > 0;
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     const text = command.trim();
-    if (!text || busy) return;
+    if (!text || busy || repeatBlocked) return;
     const accepted = await onSubmit(text);
     if (accepted !== false) setCommand('');
   };
-  return <div className="command-dock"><div className="command-hint"><Terminal size={14} /><span>COMANDO / INTENCIÓN</span><small>El motor valida toda consecuencia</small></div><form onSubmit={submit}><span className="prompt-symbol">&gt;_</span><input value={command} onChange={(event) => setCommand(event.target.value)} placeholder="Escribe: escanear, explorar, extraer, descansar…" aria-label="Comando del juego" disabled={busy} /><button type="submit" disabled={!command.trim() || busy}>{busy ? <Activity size={16} className="spin" /> : <ChevronRight size={17} />}<span>EJECUTAR</span></button></form></div>;
+  return <div className="command-dock">
+    <div className="command-hint"><Terminal size={14} /><span>COMANDO / INTENCIÓN</span><small>×{REPEAT_COOLDOWN_REFERENCE_QUANTITY} = {formatRepeatDuration(REPEAT_COOLDOWN_REFERENCE_MS)} de temporizador</small></div>
+    {activeCooldowns.length > 0 && <div className="command-cooldown" role="status">
+      <span><Clock3 size={12} />TEMPORIZADOR ×N POR COMANDO</span>
+      <div className="command-cooldown-list">
+        {activeCooldowns.slice(0, 3).map(([key, remaining]) => <div className="command-cooldown-row" key={key}><span>{key}</span><b>{formatRepeatDuration(remaining)}</b></div>)}
+        {activeCooldowns.length > 3 && <small>+{activeCooldowns.length - 3} comandos más</small>}
+      </div>
+    </div>}
+    <form onSubmit={submit}><span className="prompt-symbol">&gt;_</span><input value={command} onChange={(event) => setCommand(event.target.value)} placeholder="Escribe: escanear, explorar, extraer, descansar…" aria-label="Comando del juego" disabled={busy} /><button type="submit" disabled={!command.trim() || busy || repeatBlocked} title={repeatBlocked ? `Espera ${formatRepeatDuration(blockedRemaining)} para volver a usar «${repeatToken?.cleanText}» con ×N.` : undefined}>{busy ? <Activity size={16} className="spin" /> : <ChevronRight size={17} />}<span>EJECUTAR</span></button></form>
+  </div>;
 }
 
 function PanelView({ state, selectedPanel, act }: { state: GameState; selectedPanel: PanelId; act: (action: GameAction) => void }) {
@@ -1572,7 +1603,7 @@ function LocalGameApp({ multiplayer, initialGame, initialLegacyPresentation, onE
         <div className="main-panel" key={presentation.selectedPanel}><PanelView state={game} selectedPanel={presentation.selectedPanel} act={(action) => void act(action)} /></div>
         {lastRoll && <div className={`last-roll ${lastRoll.success ? 'success' : 'failure'}`}><div className="roll-icon"><Crosshair size={15} /></div><div><small>RESOLUCIÓN DEL MOTOR · {lastRoll.label}</small><b>{lastRoll.total} <i>vs</i> {lastRoll.target} <span>{lastRoll.success ? 'ÉXITO' : 'FALLO'}</span></b></div><button onClick={() => setLastRoll(undefined)} aria-label="Cerrar resultado"><X size={14} /></button></div>}
         <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'hunt', combatStyle: 'melee' })}><Zap size={14} />Caza cuerpo a cuerpo</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear {theme.terms.scar}</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'searchFauna' })}><Eye size={14} />Buscar fauna</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
-        <CommandDock onSubmit={submitCommand} busy={busy} />
+        <CommandDock onSubmit={submitCommand} busy={busy} repeatCooldowns={game.repeatCooldowns} />
         <footer className="main-footer"><span>EL MOTOR RESUELVE · EL NARRADOR DESCRIBE</span><span>SEMILLA {game.seed} // {multiplayer ? 'MUNDO COMPARTIDO' : 'GUARDADO LOCAL'}</span></footer>
       </main>
       <RightRail state={game} onPanel={changePanel} act={(action) => void act(action)} />

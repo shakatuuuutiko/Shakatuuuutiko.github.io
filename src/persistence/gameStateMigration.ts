@@ -771,6 +771,16 @@ export function migrateGameState(value: unknown): GameState {
     optionalStringField(state, 'worldName', 'state');
     if ((state.worldName as string).length > 64) throw new Error('El nombre del mundo excede 64 caracteres.');
   }
+  if (state.repeatCooldowns !== undefined) {
+    const cooldowns = record(state.repeatCooldowns, 'state.repeatCooldowns');
+    if (Object.keys(cooldowns).length > 256) throw new Error('state.repeatCooldowns excede el número máximo de temporizadores.');
+    for (const [commandKey, until] of Object.entries(cooldowns)) {
+      if (!commandKey.trim() || commandKey.length > 512) throw new Error('state.repeatCooldowns contiene una clave de comando no válida.');
+      if (typeof until !== 'number' || !Number.isSafeInteger(until) || until < 0) {
+        throw new Error(`El temporizador state.repeatCooldowns.${commandKey} no es un entero válido.`);
+      }
+    }
+  }
   state.schemaVersion = GAME_SCHEMA_VERSION;
 
   const playerPath = 'player';

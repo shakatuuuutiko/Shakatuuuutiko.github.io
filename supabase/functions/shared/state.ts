@@ -4,14 +4,14 @@ import { LEGACY_CHUNK_ID, parseChunkId } from '../../../src/world/chunkCoordinat
 
 type ChunkEntityArrays = Pick<GameState, 'locations' | 'creatures' | 'npcs' | 'settlements' | 'scars'>;
 type WorldOnlyFields = 'tick' | 'actionCount' | 'player' | 'currentLocationId' | 'loadedChunkIds' | 'chunkStates' | 'expedition'
-  | 'journal' | 'discoveries' | 'knownCreatureIds' | 'researchProjects' | 'unlockedRecipeIds' | keyof ChunkEntityArrays;
+  | 'journal' | 'discoveries' | 'knownCreatureIds' | 'researchProjects' | 'unlockedRecipeIds' | 'repeatCooldowns' | keyof ChunkEntityArrays;
 
 export type WorldState = Omit<GameState, WorldOnlyFields> & {
   startLocationId: string;
   startChunkId: string;
 };
 
-export type CharacterState = Pick<GameState, 'player' | 'currentLocationId' | 'expedition' | 'journal' | 'discoveries' | 'knownCreatureIds' | 'actionCount' | 'researchProjects' | 'unlockedRecipeIds'> & {
+export type CharacterState = Pick<GameState, 'player' | 'currentLocationId' | 'expedition' | 'journal' | 'discoveries' | 'knownCreatureIds' | 'actionCount' | 'researchProjects' | 'unlockedRecipeIds' | 'repeatCooldowns'> & {
   currentChunkId: string;
 };
 
@@ -58,6 +58,7 @@ export function splitGameState(
     knownCreatureIds,
     researchProjects,
     unlockedRecipeIds,
+    repeatCooldowns,
     locations,
     creatures,
     npcs,
@@ -107,6 +108,7 @@ export function splitGameState(
     knownCreatureIds,
     researchProjects,
     unlockedRecipeIds,
+    ...(repeatCooldowns !== undefined ? { repeatCooldowns } : {}),
   };
   return { world, character, chunks };
 }

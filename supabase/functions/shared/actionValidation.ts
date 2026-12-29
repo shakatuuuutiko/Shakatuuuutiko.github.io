@@ -1,6 +1,7 @@
 import type { ActionBase, GameAction } from '../../../src/engine/actions.ts';
 import { CRAFTING_RECIPES } from '../../../src/engine/crafting.ts';
 import { RESEARCH_DOMAINS, RESEARCH_METHODS, getResearchRecipeIdFromBlueprint } from '../../../src/engine/research.ts';
+import { MAX_REPEAT_QUANTITY } from '../../../src/engine/repeat.ts';
 
 type JsonRecord = Record<string, unknown>;
 type FieldType = 'string' | 'number';
@@ -17,9 +18,9 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function validateField(key: string, value: unknown, type: FieldType): void {
+function validateField(key: string, value: unknown, type: FieldType, max = 1000): void {
   if (type === 'number') {
-    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 1000) {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > max) {
       throw new ActionRequestError(`Falta un valor válido para ${key}.`, 400);
     }
     return;
@@ -93,12 +94,12 @@ export function parseAction(value: unknown, depth = 0): GameAction {
 
   const clean: JsonRecord = { type: value.type };
   for (const [key, type] of Object.entries(schema.required)) {
-    validateField(key, value[key], type);
+    validateField(key, value[key], type, value.type === 'repeat' && key === 'quantity' ? MAX_REPEAT_QUANTITY : undefined);
     clean[key] = value[key];
   }
   for (const [key, type] of Object.entries(schema.optional)) {
     if (value[key] === undefined) continue;
-    validateField(key, value[key], type);
+    validateField(key, value[key], type, value.type === 'repeat' && key === 'quantity' ? MAX_REPEAT_QUANTITY : undefined);
     clean[key] = value[key];
   }
 

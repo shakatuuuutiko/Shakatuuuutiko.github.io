@@ -36,4 +36,6 @@ export interface FieldActionPorts {
   generateEncounter(seed: string | number, environment: Environment, locationId: string, pressure?: number, biomeId?: string): Creature[];
   generateLocalFauna(seed: string | number, environment: Environment, locationId: string, pressure?: number, biomeId?: string): Creature[];
   advanceWorld(state: GameState): WorldAdvanceResult;
+  /** Optional wall clock used by real-time usage timers (e.g. ×N repeat cooldown). */
+  now?: () => number;
 }
