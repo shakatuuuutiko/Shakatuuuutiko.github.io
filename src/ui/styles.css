@@ -1119,3 +1119,115 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .coordinate-map .node-label { max-width: 118px; }
   .regional-status { justify-items: start; }
 }
+
+/* ── Nexo neutro + movimiento ──────────────────────────────────────────────
+   El Nexo no tiene época: plata/grafito/blanco humo en toda la consola.
+   Cada portal conserva su acento solo dentro de su propia tarjeta (vars
+   inline de worldThemeVars), así al cruzar se siente el cambio de mundo. */
+.nexo-screen {
+  --teal: #e7edef;
+  --teal-dim: rgba(231, 237, 239, .13);
+  --pink: #a9bfc9;
+  --pink-dim: rgba(169, 191, 201, .14);
+  --theme-bg: rgba(190, 205, 214, .07);
+  background:
+    radial-gradient(ellipse at 74% 30%, rgba(190, 205, 214, .10), transparent 46%),
+    radial-gradient(ellipse at 18% 85%, rgba(120, 140, 155, .08), transparent 42%),
+    linear-gradient(135deg, #07090c 5%, #0b0e12 58%, #101318);
+}
+.nexo-screen .primary-cta { color: #11161a; background: linear-gradient(180deg, #f4f7f8, #c9d4d9); box-shadow: 0 0 0 1px rgba(255, 255, 255, .08), 0 10px 28px rgba(0, 0, 0, .35); }
+.nexo-screen .primary-cta:hover:not(:disabled) { background: #fff; transform: translateY(-1px); }
+.nexo-screen .nexo-panel { border-top-color: #d7e0e4; background: linear-gradient(155deg, rgba(24, 29, 35, .96), rgba(11, 14, 18, .97)); }
+.nexo-screen .nexo-text-button { color: #cfd9de; }
+.nexo-screen .nexo-text-button:hover { color: #fff; }
+.nexo-screen .brand-lockup span { color: #b9c6cd; }
+.nexo-screen .scan-light { background: #e7edef; box-shadow: 0 0 10px rgba(231, 239, 242, .8); }
+.nexo-screen .nexo-metrics b { color: #eef3f5; }
+
+/* Stargate: anillo lento + prisma de todos los mundos girando al revés */
+.nexo-stargate { animation: nexo-spin 140s linear infinite; background: repeating-radial-gradient(circle, transparent 0 58px, rgba(231, 237, 239, .10) 59px 60px); border-color: rgba(231, 237, 239, .16); box-shadow: 0 0 0 26px rgba(190, 205, 214, .05), inset 0 0 90px rgba(190, 205, 214, .07); }
+.nexo-stargate::before { border-color: rgba(169, 191, 201, .22); animation: nexo-spin-reverse 90s linear infinite; }
+.nexo-prism {
+  position: absolute; width: min(68vw, 780px); aspect-ratio: 1; right: -12%; top: 50%;
+  transform: translateY(-50%); border-radius: 50%; opacity: .5;
+  background: conic-gradient(from 0deg, #47e8c1, #d8a6ff, #f0a35e, #8fa8ff, #7fd8ff, #e2c17a, #47e8c1);
+  -webkit-mask: radial-gradient(circle, transparent 62%, #000 63%, #000 64.5%, transparent 65.5%);
+          mask: radial-gradient(circle, transparent 62%, #000 63%, #000 64.5%, transparent 65.5%);
+  animation: nexo-prism-spin 70s linear infinite;
+}
+.nexo-orbit { position: absolute; width: min(68vw, 780px); aspect-ratio: 1; right: -12%; top: 50%; transform: translateY(-50%); animation: nexo-spin 46s linear infinite; }
+.nexo-orbit-node {
+  position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; margin: -4.5px;
+  border-radius: 50%; background: var(--orbit-color, #e7edef);
+  box-shadow: 0 0 12px 2px var(--orbit-color, #e7edef);
+  transform: rotate(var(--orbit-angle, 0deg)) translateY(calc(min(68vw, 780px) / -2)) rotate(calc(var(--orbit-angle, 0deg) * -1));
+  animation: nexo-node-pulse 3.2s ease-in-out infinite;
+}
+.nexo-particles span {
+  position: absolute; bottom: -12px; left: var(--particle-x, 50%);
+  width: 2px; height: 2px; border-radius: 50%; background: rgba(231, 237, 239, .75);
+  box-shadow: 0 0 6px rgba(231, 237, 239, .55);
+  animation: nexo-drift var(--particle-duration, 14s) linear infinite;
+  animation-delay: var(--particle-delay, 0s);
+}
+.nexo-grid { animation: nexo-grid-drift 26s linear infinite; background-size: 64px 64px; }
+
+/* Entradas escalonadas y menús dinámicos del Nexo */
+.nexo-intro { animation: rise-in .5s cubic-bezier(.22, .8, .3, 1) backwards; }
+.nexo-panel { animation: rise-in .55s cubic-bezier(.22, .8, .3, 1) .08s backwards; }
+.nexo-create-panel { animation-delay: .16s; }
+.nexo-network { animation: rise-in .55s cubic-bezier(.22, .8, .3, 1) .24s backwards; }
+.nexo-world-card { animation: rise-in .4s ease-out backwards; animation-delay: var(--rise-delay, 0ms); transition: transform .18s ease, border-color .18s ease, background .18s ease; }
+.nexo-world-card:hover { transform: translateX(3px); background: var(--theme-bg); }
+.nexo-world-glyph { transition: transform .25s ease, box-shadow .25s ease; }
+.nexo-world-card:hover .nexo-world-glyph { transform: rotate(-6deg) scale(1.06); box-shadow: 0 0 14px var(--teal-dim); }
+.nexo-theme-card { position: relative; overflow: hidden; animation: rise-in .4s ease-out backwards; animation-delay: var(--rise-delay, 0ms); }
+.nexo-theme-card::after { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--teal); transform: scaleX(0); transform-origin: left; transition: transform .25s ease; }
+.nexo-theme-card:hover::after, .nexo-theme-card.selected::after { transform: scaleX(1); }
+.nexo-theme-card:hover { transform: translateY(-2px); }
+.nexo-theme-card.selected { box-shadow: 0 8px 22px rgba(0, 0, 0, .35), inset 0 0 24px var(--theme-bg); }
+.nexo-theme-detail { animation: theme-detail-in .3s ease-out backwards; }
+.nexo-import-input { animation: expand-in .22s ease-out backwards; }
+.nexo-panel-foot .nexo-text-button svg { transition: transform .2s ease; }
+.nexo-panel-foot .nexo-text-button:hover svg { transform: translateY(1px); }
+.operator-card { animation: rise-in .5s cubic-bezier(.22, .8, .3, 1) backwards; }
+.nexo-form input, .nexo-form select, .operator-field input { transition: border-color .16s ease, box-shadow .16s ease; }
+
+/* Navegación del juego: indicador deslizante, hover con desplazamiento */
+.nav-item { position: relative; animation: rise-in .35s ease-out backwards; animation-delay: var(--rise-delay, 0ms); transition: color .16s ease, background .16s ease, border-color .16s ease, transform .16s ease; }
+.nav-item::before { content: ''; position: absolute; left: 0; top: 20%; bottom: 20%; width: 2px; background: var(--teal); box-shadow: 0 0 8px var(--teal); transform: scaleY(0); transition: transform .2s ease; }
+.nav-item:hover { transform: translateX(2px); }
+.nav-item:hover svg { transform: translateX(1px); }
+.nav-item svg { transition: transform .18s ease, color .18s ease; }
+.nav-item.active::before { transform: scaleY(1); }
+.nav-item .nav-caret { animation: caret-nudge 1.6s ease-in-out infinite; }
+.content-panel, .world-panel, .main-panel { animation: panel-in .24s cubic-bezier(.22, .8, .3, 1) backwards; }
+.main-heading h1 { animation: rise-in .3s ease-out backwards; }
+.quick-actions button { transition: transform .15s ease, border-color .15s ease, color .15s ease, background .15s ease; }
+.quick-actions button:hover { transform: translateY(-1px); }
+.mobile-bottom-nav button { position: relative; transition: color .18s ease, transform .18s ease; }
+.mobile-bottom-nav button::after { content: ''; position: absolute; top: 0; left: 22%; right: 22%; height: 2px; background: var(--teal); box-shadow: 0 0 8px var(--teal); transform: scaleX(0); transition: transform .22s ease; }
+.mobile-bottom-nav button.active::after { transform: scaleX(1); }
+.mobile-bottom-nav button.active svg { transform: translateY(-1px); }
+.mobile-bottom-nav button svg { transition: transform .18s ease; }
+.mobile-bottom-nav button:active svg { transform: scale(1.18); }
+.portal-world-card, .portal-character-card { transition: transform .16s ease, border-color .16s ease, background .16s ease; }
+.portal-world-card:hover { transform: translateX(2px); }
+.journal-entry.newest { animation: rise-in .25s ease-out backwards; }
+
+@keyframes nexo-spin { from { transform: translateY(-50%) rotate(0deg); } to { transform: translateY(-50%) rotate(360deg); } }
+@keyframes nexo-spin-reverse { from { transform: rotate(24deg); } to { transform: rotate(-336deg); } }
+@keyframes nexo-prism-spin { from { transform: translateY(-50%) rotate(0deg); } to { transform: translateY(-50%) rotate(-360deg); } }
+@keyframes nexo-node-pulse { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
+@keyframes nexo-drift { from { transform: translate3d(0, 0, 0); opacity: 0; } 12% { opacity: .8; } to { transform: translate3d(18px, -108vh, 0); opacity: 0; } }
+@keyframes nexo-grid-drift { from { background-position: 0 0, 0 0; } to { background-position: 64px 0, 0 64px; } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes theme-detail-in { from { opacity: 0; transform: translateY(4px); border-left-width: 6px; } to { opacity: 1; transform: translateY(0); border-left-width: 2px; } }
+@keyframes expand-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes caret-nudge { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(2px); } }
+@keyframes panel-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+@media (max-width: 760px) {
+  .nexo-orbit, .nexo-prism, .nexo-stargate { right: -38%; }
+  .nav-item:hover { transform: none; }
+}

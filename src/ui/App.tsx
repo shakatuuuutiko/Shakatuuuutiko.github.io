@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Activity, Backpack, Bell, BookOpen, ChevronRight, CircleDollarSign,
   Clock3, Coins, Cpu, Crosshair, Download, Eye, FileText, Heart, Hexagon, Home, Map as MapIcon, MapPin, MessageSquare, PawPrint, Plus, Radio, Recycle, Rocket, ScanLine, Settings, Shield, ShoppingCart,
@@ -639,7 +639,7 @@ function PlayerRail({ state, selectedPanel, onPanel }: { state: GameState; selec
     </section>
     <nav className="main-nav" aria-label="Sistemas del juego">
       <div className="nav-label">SISTEMAS</div>
-      {panels.map(({ id, label, icon: Icon }) => <button key={id} className={`nav-item ${selectedPanel === id ? 'active' : ''}`} aria-current={selectedPanel === id ? 'page' : undefined} onClick={() => onPanel(id)}>
+      {panels.map(({ id, label, icon: Icon }, index) => <button key={id} className={`nav-item ${selectedPanel === id ? 'active' : ''}`} aria-current={selectedPanel === id ? 'page' : undefined} style={{ '--rise-delay': `${index * 35}ms` } as CSSProperties} onClick={() => onPanel(id)}>
         <Icon size={16} strokeWidth={1.8} /><span>{label}</span>{selectedPanel === id && <ChevronRight size={13} className="nav-caret" />}
       </button>)}
     </nav>
@@ -1556,8 +1556,8 @@ function LocalGameApp({ multiplayer, initialGame, initialLegacyPresentation, onE
     <div className="game-layout">
       <PlayerRail state={game} selectedPanel={presentation.selectedPanel} onPanel={changePanel} />
       <main className="main-column">
-        <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> {theme.era} // DÍA {game.day} · {String(game.hour).padStart(2, '0')}:00</div><h1>{panelTitles[presentation.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{professionLabel}</Badge><Badge>{theme.name}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
-        <div className="main-panel"><PanelView state={game} selectedPanel={presentation.selectedPanel} act={(action) => void act(action)} /></div>
+        <div className="main-heading"><div><div className="eyebrow"><span className="scan-light" /> {theme.era} // DÍA {game.day} · {String(game.hour).padStart(2, '0')}:00</div><h1 key={presentation.selectedPanel}>{panelTitles[presentation.selectedPanel]}</h1></div><div className="main-heading-actions"><Badge tone="teal">{professionLabel}</Badge><Badge>{theme.name}</Badge>{game.expedition && <Badge tone="danger"><span className="live-dot danger-dot" /> EXPEDICIÓN ACTIVA</Badge>}</div></div>
+        <div className="main-panel" key={presentation.selectedPanel}><PanelView state={game} selectedPanel={presentation.selectedPanel} act={(action) => void act(action)} /></div>
         {lastRoll && <div className={`last-roll ${lastRoll.success ? 'success' : 'failure'}`}><div className="roll-icon"><Crosshair size={15} /></div><div><small>RESOLUCIÓN DEL MOTOR · {lastRoll.label}</small><b>{lastRoll.total} <i>vs</i> {lastRoll.target} <span>{lastRoll.success ? 'ÉXITO' : 'FALLO'}</span></b></div><button onClick={() => setLastRoll(undefined)} aria-label="Cerrar resultado"><X size={14} /></button></div>}
         <div className="quick-actions"><span>ACCIONES DIRECTAS</span>{game.expedition ? <><button onClick={() => void act({ type: 'exploreScar', mode: 'survey' })}><Eye size={14} />Analizar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'salvage' })}><Backpack size={14} />Recuperar</button><button onClick={() => void act({ type: 'exploreScar', mode: 'hunt', combatStyle: 'melee' })}><Zap size={14} />Caza cuerpo a cuerpo</button><button className="extract-quick" onClick={() => void act({ type: 'extract' })}><Zap size={14} />Extraer</button></> : <><button onClick={() => void act({ type: 'scan' })}><ScanLine size={14} />Escanear {theme.terms.scar}</button><button onClick={() => void act({ type: 'scout' })}><MapIcon size={14} />Explorar ruta</button><button onClick={() => void act({ type: 'forage' })}><Hexagon size={14} />Buscar recursos</button><button onClick={() => void act({ type: 'searchFauna' })}><Eye size={14} />Buscar fauna</button><button onClick={() => void act({ type: 'wait' })}><Clock3 size={14} />Esperar / recuperar</button></>}</div>
         <CommandDock onSubmit={submitCommand} busy={busy} />

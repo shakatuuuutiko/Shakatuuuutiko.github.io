@@ -53,10 +53,49 @@ export function worldThemeVars(theme: WorldTheme): CSSProperties {
   } as CSSProperties;
 }
 
+/** El Nexo es un puerto neutral entre universos: plata, grafito y blanco humo.
+    El color de cada mundo vive solo en su tarjeta/portal, nunca en la consola. */
+export const NEXO_NEUTRAL_VARS = {
+  '--teal': '#e7edef',
+  '--teal-dim': 'rgba(231, 237, 239, 0.13)',
+  '--pink': '#a9bfc9',
+  '--pink-dim': 'rgba(169, 191, 201, 0.14)',
+  '--corner': '0 0 0 8px #e7edef',
+  '--theme-bg': 'rgba(190, 205, 214, 0.07)',
+} as CSSProperties;
+
+/** Anillo orbital con un nodo por temática: el Nexo no pertenece a ningún mundo. */
+function NexoBackdrop() {
+  return <div className="nexo-backdrop" aria-hidden="true">
+    <div className="nexo-stargate" />
+    <div className="nexo-prism" />
+    <div className="nexo-orbit">
+      {WORLD_THEMES.map((entry, index) => <span
+        key={entry.id}
+        className="nexo-orbit-node"
+        title={entry.name}
+        style={{ '--orbit-angle': `${index * (360 / WORLD_THEMES.length)}deg`, '--orbit-color': entry.accent } as CSSProperties}
+      />)}
+    </div>
+    <div className="nexo-particles">
+      {Array.from({ length: 18 }, (_, index) => <span
+        key={index}
+        style={{
+          '--particle-x': `${(index * 53) % 100}%`,
+          '--particle-delay': `${-(index * 1.7).toFixed(1)}s`,
+          '--particle-duration': `${11 + (index % 5) * 3}s`,
+        } as CSSProperties}
+      />)}
+    </div>
+    <div className="nexo-grid" />
+    <div className="nexo-constellation" />
+  </div>;
+}
+
 export function OperatorGate({ onSubmit, error }: { onSubmit: (operator: string) => void; error?: string }) {
   const [operator, setOperator] = useState('');
-  return <div className="nexo-screen operator-gate" style={worldThemeVars(getWorldTheme(DEFAULT_WORLD_THEME_ID))}>
-    <div className="nexo-backdrop" aria-hidden="true"><div className="nexo-stargate" /><div className="nexo-grid" /></div>
+  return <div className="nexo-screen operator-gate" style={NEXO_NEUTRAL_VARS}>
+    <NexoBackdrop />
     <header className="nexo-header">
       <div className="brand-lockup"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE CICATRICES</span></div></div>
       <span className="nexo-stamp">PUERTO NEUTRO // MULTIVERSO</span>
@@ -109,8 +148,8 @@ export function NexoScreen({
     onCreate({ themeId, worldName: worldName.trim(), characterName: characterName.trim() || operator, profession, seed: seed.trim() });
   };
 
-  return <div className="nexo-screen" style={worldThemeVars(theme)}>
-    <div className="nexo-backdrop" aria-hidden="true"><div className="nexo-stargate" /><div className="nexo-grid" /><div className="nexo-constellation" /></div>
+  return <div className="nexo-screen" style={NEXO_NEUTRAL_VARS}>
+    <NexoBackdrop />
     <header className="nexo-header">
       <div className="brand-lockup"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE CICATRICES</span></div></div>
       <div className="nexo-operator"><span className="nexo-operator-id"><UserRound size={14} /> {operator}</span><button type="button" className="nexo-text-button" onClick={onChangeOperator}><LogOut size={13} /> Cambiar usuario</button></div>
@@ -129,9 +168,9 @@ export function NexoScreen({
           {loadingWorlds && <p className="nexo-muted">Leyendo la biblioteca local…</p>}
           {!loadingWorlds && worlds.length === 0 && <p className="nexo-muted">Todavía no hay mundos en esta consola. Abre uno en el panel de portales.</p>}
           <div className="nexo-world-list">
-            {worlds.map((world) => {
+            {worlds.map((world, index) => {
               const entryTheme = getWorldTheme(world.themeId);
-              return <article key={world.key} className="nexo-world-card" style={worldThemeVars(entryTheme)}>
+              return <article key={world.key} className="nexo-world-card" style={{ ...worldThemeVars(entryTheme), '--rise-delay': `${Math.min(index, 8) * 55}ms` } as CSSProperties}>
                 <div className="nexo-world-glyph" aria-hidden="true">{entryTheme.glyph}</div>
                 <div className="nexo-world-info">
                   <div className="nexo-world-name">{world.name}</div>
@@ -147,7 +186,7 @@ export function NexoScreen({
             })}
           </div>
           <div className="nexo-panel-foot">
-            <button type="button" className="nexo-text-button" onClick={() => setImportOpen((current) => !current)}><Upload size={14} /> Importar respaldo JSON</button>
+            <button type="button" className="nexo-text-button" aria-expanded={importOpen} onClick={() => setImportOpen((current) => !current)}><Upload size={14} /> Importar respaldo JSON</button>
             {importOpen && <label className="field-label nexo-import-input">Archivo de partida<input type="file" accept="application/json,.json" onChange={(event) => { const file = event.target.files?.[0]; if (file) onImport(file); event.currentTarget.value = ''; }} /></label>}
           </div>
         </section>
@@ -155,21 +194,30 @@ export function NexoScreen({
         <section className="nexo-panel nexo-create-panel" aria-labelledby="nexo-create">
           <div className="nexo-panel-head"><h2 id="nexo-create">Abrir un nuevo mundo</h2><span>01 / PORTAL</span></div>
           <div className="nexo-theme-grid" role="radiogroup" aria-label="Temática del mundo">
-            {WORLD_THEMES.map((entry) => <button
+            {WORLD_THEMES.map((entry, index) => <button
               key={entry.id}
               type="button"
               role="radio"
               aria-checked={entry.id === themeId}
+              tabIndex={entry.id === themeId ? 0 : -1}
               className={`nexo-theme-card ${entry.id === themeId ? 'selected' : ''}`}
-              style={worldThemeVars(entry)}
+              style={{ ...worldThemeVars(entry), '--rise-delay': `${index * 45}ms` } as CSSProperties}
               onClick={() => selectTheme(entry.id)}
+              onKeyDown={(event) => {
+                if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+                event.preventDefault();
+                const step = event.key === 'ArrowRight' ? 1 : -1;
+                const next = WORLD_THEMES[(index + step + WORLD_THEMES.length) % WORLD_THEMES.length]!;
+                selectTheme(next.id);
+                event.currentTarget.closest('.nexo-theme-grid')?.querySelectorAll<HTMLButtonElement>('.nexo-theme-card')[WORLD_THEMES.indexOf(next)]?.focus();
+              }}
             >
               <span className="nexo-theme-top"><b>{entry.glyph}</b><small>{entry.era}</small></span>
               <strong>{entry.name}</strong>
               <em>{entry.signature}</em>
             </button>)}
           </div>
-          <div className="nexo-theme-detail" style={worldThemeVars(theme)}>
+          <div className="nexo-theme-detail" key={theme.id} style={worldThemeVars(theme)}>
             <div className="nexo-theme-detail-head"><Sparkles size={14} /><b>{theme.name}</b><span>{theme.signature}</span></div>
             <p>{theme.description}</p>
             <div className="nexo-theme-terms"><span>PORTAL: <b>{theme.terms.scar}</b></span><span>MONEDA: <b>{theme.terms.credits}</b></span><span>{theme.terms.faction}: <b>{theme.terms.sector}</b></span></div>
