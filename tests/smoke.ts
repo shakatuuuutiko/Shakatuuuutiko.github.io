@@ -24,7 +24,7 @@ import { migrateGameState } from '../src/persistence/save';
 import { parsePanelNavigation } from '../src/ui/commands';
 import { restoreLegacyPresentation } from '../src/ui/preferences';
 import { CRAFTING_RECIPES, getCraftingMaterialCount, getRecipeById } from '../src/engine/crafting';
-import { RESEARCH_DOMAINS, RESEARCH_METHODS, getBlueprintIdForRecipe, getBlueprintRecipeIds, getLegacyResearchRecipeIds, getResearchDomainForFaction, getResearchDomainForRecipe, getResearchOpportunities, getResearchPreview, getResearchRecipeIdFromBlueprint, getResearchRecipeIds, isBlueprintCompleted } from '../src/engine/research';
+import { RESEARCH_DOMAINS, RESEARCH_METHODS, getBlueprintIdForRecipe, getBlueprintRecipeIds, getFieldResearchSources, getLegacyResearchRecipeIds, getResearchDomainForCreature, getResearchDomainForFaction, getResearchDomainForPlace, getResearchDomainForRecipe, getResearchOpportunities, getResearchPreview, getResearchRecipeIdFromBlueprint, getResearchRecipeIds, isBlueprintCompleted, resolveFieldResearchSource } from '../src/engine/research';
 import { filterAndSortInventory, resourceSubcategoryOf } from '../src/ui/inventoryFilters';
 import { GAME_SCHEMA_VERSION } from '../src/engine/types';
 import { DEFAULT_WORLD_THEME_ID, WORLD_THEMES, getWorldTheme, isWorldThemeId, worldProfessionLabel } from '../src/engine/multiverse';
@@ -389,6 +389,62 @@ for (const [invalidAction, label] of invalidResearchCases) {
   const rejected = performAction(proceduralResearchInitial, invalidAction as Parameters<typeof performAction>[1]);
   assert(rejected.state.worldTick === proceduralResearchInitial.worldTick && rejected.state.tick === proceduralResearchInitial.tick && JSON.stringify(rejected.state) === JSON.stringify(proceduralResearchInitial), `invalid research must not mutate state or ticks: ${label}`);
 }
+
+// --- Investigación ligada al entorno: criaturas, lugares, edificios y objetos del mapa ---
+const fieldWorld = createInitialWorld('research-field-test', createCharacter('Nara Voss', 'Técnico de ruinas', 'research-field-test'));
+maximizeResearchChecks(fieldWorld);
+const fieldLocation = fieldWorld.locations.find((entry) => entry.id === fieldWorld.currentLocationId)!;
+const fieldCreature = fieldWorld.creatures.find((entry) => entry.locationId === fieldLocation.id && entry.health > 0)!;
+const fieldBuilding = fieldLocation.buildings[0]!;
+assert(fieldLocation && fieldCreature && fieldBuilding, 'field research fixture needs a current location, a live creature and a building');
+const fieldSources = getFieldResearchSources(fieldWorld);
+assert(fieldSources.some((source) => source.kind === 'creature' && source.targetId === fieldCreature.id && source.domain === getResearchDomainForCreature(fieldCreature)), 'field research must expose living creatures of the current sector with a coherent domain');
+assert(fieldSources.some((source) => source.kind === 'place' && source.targetId === fieldBuilding.id && source.domain === getResearchDomainForPlace(fieldBuilding, fieldLocation.environment)), 'field research must expose current-sector buildings with a coherent domain');
+assert(fieldSources.some((source) => source.kind === 'place' && source.targetId === fieldLocation.id), 'field research must expose the current location itself as a study source');
+const fieldCreaturePreview = getResearchPreview(fieldWorld, 'procedural', fieldCreature.id);
+assert(fieldCreaturePreview && fieldCreaturePreview.domain === getResearchDomainForCreature(fieldCreature) && fieldCreaturePreview.description.includes(fieldCreature.name), 'procedural previews must resolve field sources into a blueprint tied to the creature');
+const fieldResearchStart = performAction(fieldWorld, { type: 'research', method: 'procedural', targetId: fieldCreature.id, blueprintId: fieldCreaturePreview.id });
+const fieldResearchState = fieldResearchStart.state;
+const fieldProject = fieldResearchState.researchProjects.find((project) => project.targetId === fieldCreature.id && project.method === 'procedural');
+assert(fieldProject && fieldProject.status === 'active' && fieldProject.domain === fieldCreaturePreview.domain && getResearchRecipeIdFromBlueprint(fieldProject.blueprintId) === getResearchRecipeIdFromBlueprint(fieldCreaturePreview.id), 'field research must start a procedural project bound to the creature source and its blueprint');
+assert(fieldProject?.description.includes(fieldCreature.name), 'field research projects must record their environment source in the description');
+assert(fieldResearchState.player.inventory.length === fieldWorld.player.inventory.length, 'field research on creatures must not consume inventory items');
+const fieldResearchReplay = performAction(fieldWorld, { type: 'research', method: 'procedural', targetId: fieldCreature.id, blueprintId: fieldCreaturePreview.id }).state;
+assert(JSON.stringify(fieldResearchReplay.researchProjects) === JSON.stringify(fieldResearchState.researchProjects), 'field research generation and start must stay deterministic for a fixed seed and source');
+const fieldWrongDomain = getResearchDomainForCreature(fieldCreature) === 'armamento' ? 'medicina' : 'armamento';
+const fieldDomainMismatch = performAction(fieldWorld, { type: 'research', method: 'procedural', targetId: fieldCreature.id, domain: fieldWrongDomain });
+assert(fieldDomainMismatch.state.tick === fieldWorld.tick && JSON.stringify(fieldDomainMismatch.state) === JSON.stringify(fieldWorld), 'field research must reject a domain incompatible with its source without mutating state');
+const fieldMissingSource = performAction(fieldWorld, { type: 'research', method: 'procedural', targetId: 'missing-field-source' });
+assert(fieldMissingSource.state.tick === fieldWorld.tick && JSON.stringify(fieldMissingSource.state) === JSON.stringify(fieldWorld), 'field research must reject sources outside the current sector without mutating state');
+const fieldShipWorld = structuredClone(fieldWorld);
+const fieldShipLocation = fieldShipWorld.locations.find((entry) => entry.id === fieldShipWorld.currentLocationId)!;
+fieldShipLocation.buildings.push({ ...structuredClone(fieldBuilding), id: 'building-field-ship', name: 'Nave de prueba', type: 'nave de carga' });
+const fieldShipSource = resolveFieldResearchSource(fieldShipWorld, 'building-field-ship');
+assert(fieldShipSource?.kind === 'object' && fieldShipSource.domain === 'herramientas', 'map vehicles and ships must resolve as object sources in the tools domain');
+const fieldExpeditionWorld = structuredClone(fieldWorld);
+fieldExpeditionWorld.expedition = { scarId: fieldExpeditionWorld.scars[0]!.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
+const fieldExpeditionBlocked = performAction(fieldExpeditionWorld, { type: 'research', method: 'procedural', targetId: fieldCreature.id });
+assert(fieldExpeditionBlocked.state.tick === fieldExpeditionWorld.tick && JSON.stringify(fieldExpeditionBlocked.state) === JSON.stringify(fieldExpeditionWorld) && fieldExpeditionBlocked.narrative.includes('Cicatriz'), 'field research must be blocked while inside an expedition');
+const fieldExpeditionActive = structuredClone(fieldResearchState);
+fieldExpeditionActive.expedition = { scarId: fieldExpeditionActive.scars[0]!.id, turns: 0, collected: [], discovered: [], extractionWindow: 8, apexAwakened: false };
+const fieldPausedWorld = advanceTestHours(fieldExpeditionActive, 2);
+const fieldPausedProject = fieldPausedWorld.researchProjects.find((project) => project.id === fieldProject!.id);
+assert(fieldPausedProject?.status === 'active' && fieldPausedProject.elapsedHours === fieldProject!.elapsedHours, 'field research projects must pause while an expedition is active');
+const fieldInvestigateWorld = createInitialWorld('research-field-test', createCharacter('Nara Voss', 'Técnico de ruinas', 'research-field-test'));
+maximizeResearchChecks(fieldInvestigateWorld);
+const fieldInvestigateOutcome = performAction(fieldInvestigateWorld, { type: 'investigatePlace', targetId: fieldBuilding.id });
+const fieldInvestigateProject = fieldInvestigateOutcome.state.researchProjects.find((project) => project.targetId === fieldBuilding.id);
+assert(fieldInvestigateOutcome.heading.startsWith('Investigación de campo · ') && fieldInvestigateProject?.status === 'active', 'investigatePlace on a building must start a field research project when a blueprint is available');
+const civicInvestigatePlace = getLocalPlaces(fieldWorld).find((place) => place.id.includes(':spot:') && place.actions.some((action) => action.actionType === 'investigate'));
+assert(civicInvestigatePlace, 'field research fixture needs a civic place with an investigate action');
+const civicInvestigateAction = civicInvestigatePlace.actions.find((action) => action.actionType === 'investigate')!;
+assert(!civicInvestigateAction.disabled && !civicInvestigateAction.targetId, 'civic investigate actions must be enabled without a building target');
+const civicInvestigateOutcome = performAction(fieldWorld, { type: 'investigatePlace', targetId: civicInvestigatePlace.id });
+assert(civicInvestigateOutcome.heading.startsWith('Investigación de campo · ') && civicInvestigateOutcome.state.researchProjects.some((project) => project.targetId === civicInvestigatePlace.id), 'investigatePlace on a civic place must start a field research project tied to that place');
+const fieldCommand = resolveCommand(fieldWorld, `estudiar criatura ${fieldCreature.name}`);
+assert(fieldCommand.type === 'research' && fieldCommand.method === 'procedural' && fieldCommand.targetId === fieldCreature.id, 'creature study commands must resolve to procedural field research with the creature target');
+const parsedFieldAction = parseAction({ type: 'research', method: 'procedural', targetId: fieldCreature.id, blueprintId: fieldCreaturePreview.id });
+assert(parsedFieldAction.type === 'research' && parsedFieldAction.targetId === fieldCreature.id, 'action validation must accept field research targeting an environment source');
 
 const inconsistentCollapseSave = structuredClone(state);
 inconsistentCollapseSave.scars[0]!.instability = 100;
@@ -2010,11 +2066,15 @@ const lmapNucleo = lmapPlaces.find((place) => place.kind === 'nucleo');
 assert(lmapNucleo, 'el plano local debe incluir el núcleo');
 assert(lmapNucleo.actions.some((action) => action.id === 'setHomeBase'), 'el núcleo debe ofrecer establecer base');
 
-// Los puntos cívicos sin edificio objetivo deshabilitan las acciones que lo requieren y explican por qué.
+// Los puntos cívicos sin edificio objetivo deshabilitan las acciones que lo requieren y explican por qué;
+// la investigación de campo no necesita edificio y queda habilitada sobre el propio punto.
 for (const place of lmapPlaces.filter((entry) => entry.id.includes(':spot:'))) {
   for (const action of place.actions) {
-    if (['use', 'repair', 'appropriate', 'investigate', 'recycle', 'travel'].includes(action.actionType)) {
+    if (['use', 'repair', 'appropriate', 'recycle', 'travel'].includes(action.actionType)) {
       assert(action.disabled === true && typeof action.disabledReason === 'string' && action.disabledReason.length > 0, `La acción ${action.id} del punto cívico ${place.name} debe estar deshabilitada con motivo`);
+    }
+    if (action.actionType === 'investigate') {
+      assert(!action.disabled && !action.targetId, `La acción ${action.id} del punto cívico ${place.name} debe habilitar investigación de campo sin edificio objetivo`);
     }
   }
 }

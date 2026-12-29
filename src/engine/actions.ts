@@ -1,7 +1,7 @@
 import type { ActionOutcome, BloodlineTier, Building, Creature, Environment, GameState, Item, JournalEntry, Location, MarketListing, ResearchDomain, ResearchMethod, ResearchProject, Settlement, WorldEvent } from './types';
 import { MAX_BEAST_POWERS, MAX_BONDED_CREATURES } from './types';
 import { buildCraftedBuilding, consumeCraftingMaterials, CRAFTING_RECIPES, getCraftingAvailability, getRecipeById, isRecipeUnlocked } from './crafting';
-import { buildResearchBlueprint, getBlueprintRecipeNames, getMethodName, getResearchDomainForFaction, getResearchDomainForItem, getResearchDomainForRecipe, getResearchMethodAttribute, getResearchMethodSkillTerms, getResearchRecipeIdFromBlueprint, isBlueprintCompleted, isResearchDomain, isResearchMethod, methodRequiresExterior, selectResearchRecipeForAction } from './research';
+import { buildResearchBlueprint, getBlueprintRecipeNames, getMethodName, getResearchDomainForFaction, getResearchDomainForItem, getResearchDomainForRecipe, getResearchMethodAttribute, getResearchMethodSkillTerms, getResearchRecipeIdFromBlueprint, isBlueprintCompleted, isResearchDomain, isResearchMethod, methodRequiresExterior, resolveFieldResearchSource, selectResearchRecipeForAction } from './research';
 import type { FieldActionPorts } from './fieldActionPorts';
 import { createRng, forkSeed, intBetween } from './random';
 import { generateCreature, generateEncounter, generateFaction, generateItem, generateResource, generateTechnology } from '../generation/generators';
@@ -539,6 +539,12 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
   if (petMention && /\b(recursos?|forrajear|forrajea|materiales?)\b/.test(command) && /\b(buscar|busca|recoger|recolectar|forrajear|forrajea|ayudar|ayuda)\b/.test(command)) {
     return { type: 'petForage', ...companionId };
   }
+  if (/\b(estudiar|investigar)\b/.test(command) && /\b(criaturas?|fauna|bestias?|especimen(?:es)?|especies?)\b/.test(command)) {
+    const liveCreatures = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0);
+    const match = findNamed(liveCreatures, (creature) => creature.name);
+    const target = match.entry ?? (liveCreatures.length === 1 ? liveCreatures[0] : undefined);
+    return target ? { type: 'research', method: 'procedural', targetId: target.id } : { type: 'invalidCommand', text };
+  }
   const intent = parseCommandIntent(command);
   if (intent.kind === 'ambiguous') return { type: 'invalidCommand', text };
   if (intent.kind === 'searchScar') return { type: 'scan' };
@@ -609,7 +615,7 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     return { type: 'invalidCommand', text };
   }
   if (/\b(escanear|rastrear|buscar cicatriz|detectar umbral)\b/.test(command)) return { type: 'scan' };
-  if (/\b(investigar|investigacion procedural|analisis procedural|ingenieria inversa|robar informacion)\b/.test(command)) {
+  if (/\b(investigar|estudiar|investigacion procedural|analisis procedural|ingenieria inversa|robar informacion)\b/.test(command)) {
     if (command.includes('ingenieria inversa')) {
       const match = findNamed(state.player.inventory, (entry) => entry.name);
       return match.entry ? { type: 'research', method: 'reverse_engineering', targetId: match.entry.id } : { type: 'invalidCommand', text };
@@ -1530,6 +1536,7 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
       if (state.expedition && methodRequiresExterior(method)) return fail(state, exteriorMessage(method));
       let targetId = action.targetId;
       let reverseSource: Item | undefined;
+      let fieldSource: ReturnType<typeof resolveFieldResearchSource> = undefined;
       if (method === 'reverse_engineering') {
         const item = state.player.inventory.find((candidate) => candidate.id === action.targetId);
         if (!item) return fail(state, 'La ingeniería inversa requiere un objeto que esté en tu inventario.');
@@ -1540,6 +1547,14 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         const faction = state.factions.find((candidate) => candidate.id === action.targetId);
         if (!faction) return fail(state, 'No hay una facción identificable para extraer información.');
         targetId = faction.id;
+      } else if (method === 'procedural' && action.targetId) {
+        fieldSource = resolveFieldResearchSource(state, action.targetId);
+        if (!fieldSource) return fail(state, 'Esa fuente de estudio no está presente en el sector actual.');
+        if (state.expedition) return fail(state, 'No puedes estudiar el sector desde dentro de una Cicatriz. Extrae primero.');
+        targetId = fieldSource.targetId;
+        if (action.domain && action.domain !== fieldSource.domain) {
+          return fail(state, `Esa fuente solo permite estudiar la disciplina ${fieldSource.domain}.`);
+        }
       }
 
       let recipeId: string | undefined;
@@ -1554,15 +1569,20 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
         } else if (method === 'information_theft') {
           const faction = state.factions.find((candidate) => candidate.id === targetId);
           if (!faction || getResearchDomainForFaction(faction.kind) !== recipeDomain) return fail(state, 'Ese archivo no corresponde a la facción seleccionada.');
+        } else if (fieldSource && fieldSource.domain !== recipeDomain) {
+          return fail(state, `Ese plano no corresponde a la fuente «${fieldSource.name}».`);
         }
       } else if (method === 'procedural') {
-        if (!action.domain) return fail(state, 'Elige una disciplina para iniciar el análisis procedural.');
-        recipeId = selectResearchRecipeForAction(state, method, action.domain, targetId);
+        const domain = fieldSource?.domain ?? action.domain;
+        if (!domain) return fail(state, 'Elige una disciplina para iniciar el análisis procedural.');
+        recipeId = selectResearchRecipeForAction(state, method, domain, targetId, fieldSource?.preferredRecipeIds);
         if (!recipeId) {
-          const activeInDomain = state.researchProjects.some((project) => project.status === 'active' && project.domain === action.domain);
+          const activeInDomain = state.researchProjects.some((project) => project.status === 'active' && project.domain === domain);
           return fail(state, activeInDomain
             ? 'Ya hay un proyecto activo en esa disciplina; avanza con las horas del mundo.'
-            : 'No quedan planos pendientes en esa disciplina.');
+            : fieldSource
+              ? 'No quedan planos pendientes para esa fuente.'
+              : 'No quedan planos pendientes en esa disciplina.');
         }
       } else {
         const theftFaction = method === 'information_theft' ? state.factions.find((candidate) => candidate.id === targetId) : undefined;
@@ -1921,16 +1941,40 @@ export function performAction(initial: GameState, requested: GameAction, fieldPo
     }
     case 'investigatePlace': {
       if (state.expedition) return fail(state, 'No puedes investigar desde dentro de una Cicatriz. Extrae primero.');
-      const found = findBuildingInLocation(state, action.targetId);
-      if (!found) return fail(state, 'No hay un lugar o nave con ese identificador en este sector.');
-      const { building } = found;
+      const source = resolveFieldResearchSource(state, action.targetId);
+      if (!source) return fail(state, 'No hay un lugar o nave con ese identificador en este sector.');
       const roll = rollCheck(state, `investigate:${action.targetId}`, 'ingenio', ['saber de portales', 'investigación', 'análisis', 'tecnología'], 9);
       if (!roll.success) {
         state.player.stamina = Math.max(0, state.player.stamina - 1);
-        return advance(state, `Investigación inconclusa · ${building.name}`, `Investigas ${building.name} pero no encuentras datos concluyentes. Pierdes 1 de energía.`, withRoll('Investigación', roll), 'descubrimiento');
+        return advance(state, `Investigación inconclusa · ${source.name}`, `Investigas ${source.name} pero no encuentras datos concluyentes. Pierdes 1 de energía.`, withRoll('Investigación', roll), 'descubrimiento');
+      }
+      const recipeId = selectResearchRecipeForAction(state, 'procedural', source.domain, source.targetId, source.preferredRecipeIds);
+      const blueprint = recipeId ? buildResearchBlueprint(state, { recipeId, method: 'procedural', targetId: source.targetId }) : undefined;
+      let projectNote = '';
+      if (recipeId && blueprint && !isBlueprintCompleted(blueprint.id, state.unlockedRecipeIds) && !state.researchProjects.some((project) => project.status === 'active' && project.blueprintId === blueprint.id)) {
+        const exceptional = roll.total - roll.target >= 8;
+        const requiredHours = Math.max(1, blueprint.requiredHours + (exceptional ? -1 : 0));
+        state.player.stamina = Math.max(0, state.player.stamina - 1);
+        state.researchProjects.push({
+          id: makeId(state, `research-${recipeId}`),
+          seed: actionSeed(state, `research:${blueprint.id}:procedural:${source.targetId}`),
+          method: 'procedural',
+          domain: blueprint.domain,
+          blueprintId: blueprint.id,
+          title: blueprint.title,
+          description: blueprint.description,
+          targetId: source.targetId,
+          elapsedHours: 0,
+          requiredHours,
+          status: 'active',
+          createdAtTick: state.worldTick,
+        });
+        const recipeNames = getBlueprintRecipeNames(blueprint.id);
+        projectNote = ` Inicias «${blueprint.title}» (${blueprint.domain}, ${requiredHours} h de mundo); al concluir desbloqueas ${recipeNames.join(', ')}.`;
       }
       const levels = awardCharacterExperience(state, 8);
-      return advance(state, `Investigación · ${building.name}`, `Analizas ${building.name} y descubres detalles de su tecnología y origen.${levels ? ` Alcanzas el nivel ${state.player.level}.` : ''}`, withRoll('Investigación', roll), 'descubrimiento');
+      const heading = projectNote ? `Investigación de campo · ${source.name}` : `Investigación · ${source.name}`;
+      return advance(state, heading, `Analizas ${source.name} (${source.detail}) y descubres detalles de su tecnología y origen.${projectNote}${levels ? ` Alcanzas el nivel ${state.player.level}.` : ''}`, withRoll('Investigación', roll), 'descubrimiento');
     }
     case 'recyclePlace': {
       if (state.expedition) return fail(state, 'No puedes reciclar desde dentro de una Cicatriz. Extrae primero.');

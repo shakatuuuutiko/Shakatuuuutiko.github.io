@@ -1,8 +1,11 @@
 import type {
+  Building,
+  Creature,
   Environment,
   FactionKind,
   GameState,
   ItemCategory,
+  Location,
   Rarity,
   ResearchDomain,
   ResearchMethod,
@@ -10,6 +13,7 @@ import type {
   WorldEvent,
 } from './types';
 import { CRAFTING_RECIPES, getRecipeById } from './crafting';
+import { getLocalPlaces, isShipBuilding, type LocalPlace } from './localMap';
 import { createRng, forkSeed, intBetween } from './random';
 
 export const MAX_RESEARCH_HOURS = 168;
@@ -118,6 +122,238 @@ const FACTION_DIFFICULTY: Readonly<Partial<Record<FactionKind, number>>> = {
   militar: 1,
   ciencia: 1,
 };
+
+export type FieldSourceKind = 'creature' | 'place' | 'object';
+
+export interface ResolvedFieldResearchSource {
+  targetId: string;
+  kind: FieldSourceKind;
+  id: string;
+  name: string;
+  detail: string;
+  domain: ResearchDomain;
+  preferredRecipeIds: string[];
+  difficultyBonus: number;
+}
+
+export interface FieldResearchSource extends ResolvedFieldResearchSource {
+  blueprint?: ResearchBlueprint;
+}
+
+const FIELD_DOMAIN_ORDER: readonly ResearchDomain[] = ['armamento', 'proteccion', 'herramientas', 'ciberware', 'arquitectura', 'medicina'];
+
+const CREATURE_DOMAIN_TERMS: Readonly<Record<ResearchDomain, readonly string[]>> = {
+  armamento: ['colmillo', 'garra', 'cuerno', 'aguijon', 'filos', 'filo', 'diente', 'veneno', 'acido', 'pua', 'hoja', 'mandibula', 'lanca'],
+  proteccion: ['caparaz', 'coraza', 'plac', 'escama', 'costra', 'espina', 'blind', 'resist', 'caparazon', 'mineral'],
+  herramientas: ['herramienta', 'sensor', 'componente', 'chatarra', 'metal', 'resina', 'cristal', 'conduct', 'engranaje'],
+  ciberware: ['neural', 'ciber', 'sintet', 'biomec', 'circuito', 'implante', 'energia', 'lumin', 'tecnolog', 'senal', 'antena', 'interfaz'],
+  arquitectura: ['estructura', 'refugio', 'anid', 'colmen', 'nido', 'construc', 'madriguera', 'galeria', 'sedimento', 'raiz'],
+  medicina: ['muestra', 'sangre', 'tejido', 'bio', 'toxina', 'glandula', 'curativ', 'regener', 'organo', 'nectar', 'enzima', 'espora'],
+};
+
+const PLACE_DOMAIN_TERMS: Readonly<Record<ResearchDomain, readonly string[]>> = {
+  armamento: ['armeria', 'arma', 'militar', 'torreta', 'canon', 'cañon', 'polvorin', 'municion', 'cuartel'],
+  proteccion: ['bunker', 'refugio', 'muro', 'blind', 'defensa', 'guarnicion', 'fortin', 'escudo'],
+  herramientas: ['taller', 'repar', 'fabrica', 'produ', 'deposito', 'recicl', 'mantenim', 'nave', 'hangar', 'dique', 'muelle', 'astillero', 'vehiculo', 'casco', 'sensor', 'prospeccion'],
+  ciberware: ['laboratorio', 'lab', 'tecnolog', 'investig', 'dato', 'archivo', 'terminal', 'red ', 'ciber', 'nucleo', 'reactor', 'energia', 'comput', 'satelite', 'comunicacion'],
+  arquitectura: ['vivienda', 'sede', 'edificio', 'torre', 'bloque', 'mercado', 'almacen', 'puente', 'plaza', 'transito', 'estacion', 'anden', 'excavacion', 'ruina', 'muro'],
+  medicina: ['clinic', 'medic', 'hospital', 'cur', 'bio', 'farmac', 'filtrado', 'drenaje', 'saneamiento'],
+};
+
+const ENVIRONMENT_FIELD_DOMAINS: Readonly<Record<Environment, ResearchDomain>> = {
+  neon: 'ciberware',
+  paramo: 'herramientas',
+  ruinas: 'arquitectura',
+  cicatriz: 'ciberware',
+  marisma: 'medicina',
+  orbital: 'herramientas',
+  subterraneo: 'arquitectura',
+};
+
+function normalizeResearchText(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function pickDomainByTerms(
+  text: string,
+  terms: Readonly<Record<ResearchDomain, readonly string[]>>,
+  fallback: ResearchDomain,
+): { domain: ResearchDomain; score: number } {
+  const normalized = normalizeResearchText(text);
+  let bestDomain = fallback;
+  let bestScore = 0;
+  for (const domain of FIELD_DOMAIN_ORDER) {
+    let score = 0;
+    for (const term of terms[domain]) {
+      if (normalized.includes(normalizeResearchText(term))) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestDomain = domain;
+    }
+  }
+  return { domain: bestDomain, score: bestScore };
+}
+
+function creatureText(creature: Creature): string {
+  return [
+    creature.name,
+    creature.species,
+    creature.category,
+    creature.variant,
+    creature.subvariant ?? '',
+    creature.tertiaryVariant ?? '',
+    creature.origin ?? '',
+    creature.behavior,
+    creature.ecology,
+    ...creature.traits,
+    ...creature.abilities,
+    ...creature.resources,
+    ...creature.resistances,
+    ...creature.weaknesses,
+  ].join(' ');
+}
+
+/** Chooses a research domain from the biology and materials of a creature. */
+export function getResearchDomainForCreature(creature: Creature): ResearchDomain {
+  const normalized = normalizeResearchText(creatureText(creature));
+  const scored = pickDomainByTerms(normalized, CREATURE_DOMAIN_TERMS, 'medicina');
+  if (scored.score > 0) return scored.domain;
+  if (/biomec|sintet|maquin|circuito|neural/.test(normalized)) return 'ciberware';
+  return 'medicina';
+}
+
+function creaturePreferredRecipeIds(creature: Creature): string[] {
+  const text = normalizeResearchText(creatureText(creature));
+  const preferred: string[] = [];
+  if (/colmillo|garra|cuerno|aguijon|filo|diente|veneno|acido/.test(text)) preferred.push('fang_edge_knife');
+  if (/caparaz|coraza|plac|escama|costra|espina/.test(text)) preferred.push('chitin_carapace_plate');
+  if (/muestra|tejido|sangre|glandula|toxina|bio|nectar|enzima|organo/.test(text)) preferred.push('beast_bio_sealant');
+  return preferred;
+}
+
+function resolveCreatureFieldSource(creature: Creature): ResolvedFieldResearchSource {
+  return {
+    targetId: creature.id,
+    kind: 'creature',
+    id: creature.id,
+    name: creature.name,
+    detail: `${creature.species} · ${creature.category} · rareza ${creature.rarity.replace('_', ' ')} · amenaza ${creature.threat}/10`,
+    domain: getResearchDomainForCreature(creature),
+    preferredRecipeIds: creaturePreferredRecipeIds(creature),
+    difficultyBonus: Math.min(3, Math.max(0, Math.ceil(creature.threat / 4))),
+  };
+}
+
+/** Chooses a research domain from a building's structure, purpose and era. */
+export function getResearchDomainForPlace(building: Building, environment: Environment): ResearchDomain {
+  const text = [building.name, building.type, building.description, building.era, ...building.services].join(' ');
+  const fallback = isShipBuilding(building) ? 'herramientas' : ENVIRONMENT_FIELD_DOMAINS[environment];
+  return pickDomainByTerms(text, PLACE_DOMAIN_TERMS, fallback).domain;
+}
+
+function isMapObjectBuilding(building: Building): boolean {
+  if (isShipBuilding(building)) return true;
+  return /\b(arma|armas|torreta|canon|cañon|vehiculo|vehículo|dron|droide|nave|vehiculo terrestre)\b/.test(normalizeResearchText(`${building.type} ${building.name}`));
+}
+
+function resolveBuildingFieldSource(building: Building, location: Location): ResolvedFieldResearchSource {
+  const isObject = isMapObjectBuilding(building);
+  return {
+    targetId: building.id,
+    kind: isObject ? 'object' : 'place',
+    id: building.id,
+    name: building.name,
+    detail: `${building.type} · era ${building.era.replace('reconstruccion', 'reconstrucción')} · condición ${building.condition}%`,
+    domain: getResearchDomainForPlace(building, location.environment),
+    preferredRecipeIds: [],
+    difficultyBonus: building.era === 'precolapso' ? 2 : building.era === 'hibrido' ? 1 : 0,
+  };
+}
+
+function resolvePlaceFieldSource(
+  place: Pick<LocalPlace, 'id' | 'name' | 'kind' | 'description'>,
+  location: Location,
+): ResolvedFieldResearchSource {
+  const text = `${place.name} ${place.kind} ${place.description}`;
+  const normalized = normalizeResearchText(text);
+  const isObject = place.kind === 'nave' || /\b(nave|vehiculo|vehículo|dron|torreta|arma)\b/.test(normalized);
+  const fallback = isObject ? 'herramientas' : ENVIRONMENT_FIELD_DOMAINS[location.environment];
+  return {
+    targetId: place.id,
+    kind: isObject ? 'object' : 'place',
+    id: place.id,
+    name: place.name,
+    detail: `${place.kind.replace('_', ' ')} · ${location.environment}${location.biomeName ? ` · ${location.biomeName}` : ''}`,
+    domain: pickDomainByTerms(text, PLACE_DOMAIN_TERMS, fallback).domain,
+    preferredRecipeIds: [],
+    difficultyBonus: 0,
+  };
+}
+
+function resolveLocationFieldSource(location: Location): ResolvedFieldResearchSource {
+  const text = [location.name, location.region, location.description, location.environment, location.biomeName ?? '', ...location.resources, ...location.tags].join(' ');
+  return {
+    targetId: location.id,
+    kind: 'place',
+    id: location.id,
+    name: location.name,
+    detail: `sector ${location.environment}${location.biomeName ? ` · ${location.biomeName}` : ''} · riesgo ${location.danger}/10`,
+    domain: pickDomainByTerms(text, PLACE_DOMAIN_TERMS, ENVIRONMENT_FIELD_DOMAINS[location.environment]).domain,
+    preferredRecipeIds: [],
+    difficultyBonus: location.danger >= 8 ? 2 : location.danger >= 5 ? 1 : 0,
+  };
+}
+
+/** Resolves a creature, place, building or map object in the current sector as a field-study source. */
+export function resolveFieldResearchSource(state: GameState, targetId: string): ResolvedFieldResearchSource | undefined {
+  if (!targetId) return undefined;
+  const match = /^(creature|place|object):(.+)$/.exec(targetId);
+  const requestedKind = match?.[1] as FieldSourceKind | undefined;
+  const rawId = match ? match[2]! : targetId;
+  const location = state.locations.find((entry) => entry.id === state.currentLocationId);
+  if (!location) return undefined;
+
+  if (requestedKind !== 'place' && requestedKind !== 'object') {
+    const creature = state.creatures.find((entry) => entry.id === rawId && entry.locationId === location.id && entry.health > 0);
+    if (creature) return resolveCreatureFieldSource(creature);
+  }
+  if (requestedKind !== 'creature' && requestedKind !== 'place') {
+    const building = location.buildings.find((entry) => entry.id === rawId);
+    if (building) return resolveBuildingFieldSource(building, location);
+  }
+  if (requestedKind !== 'creature' && requestedKind !== 'object') {
+    if (location.id === rawId) return resolveLocationFieldSource(location);
+    const place = getLocalPlaces(state).find((entry) => entry.id === rawId);
+    if (place) return resolvePlaceFieldSource(place, location);
+  }
+  return undefined;
+}
+
+/** Lists current-sector field-study sources and their next available blueprint. */
+export function getFieldResearchSources(state: GameState): FieldResearchSource[] {
+  const location = state.locations.find((entry) => entry.id === state.currentLocationId);
+  if (!location) return [];
+  const resolved: ResolvedFieldResearchSource[] = [];
+  for (const creature of state.creatures) {
+    if (creature.locationId === location.id && creature.health > 0) resolved.push(resolveCreatureFieldSource(creature));
+  }
+  resolved.push(resolveLocationFieldSource(location));
+  for (const building of location.buildings) resolved.push(resolveBuildingFieldSource(building, location));
+  for (const place of getLocalPlaces(state)) {
+    if (place.id.includes(':spot:')) resolved.push(resolvePlaceFieldSource(place, location));
+  }
+  const seen = new Set<string>();
+  const sources: FieldResearchSource[] = [];
+  for (const source of resolved) {
+    if (seen.has(source.targetId)) continue;
+    seen.add(source.targetId);
+    const recipeId = selectResearchRecipeForAction(state, 'procedural', source.domain, source.targetId, source.preferredRecipeIds);
+    const blueprint = recipeId ? buildResearchBlueprint(state, { recipeId, method: 'procedural', targetId: source.targetId }) : undefined;
+    sources.push({ ...source, ...(blueprint ? { blueprint } : {}) });
+  }
+  return sources;
+}
 
 function clampNumber(value: number, minimum: number, maximum: number): number {
   return Math.min(maximum, Math.max(minimum, value));
@@ -244,7 +480,10 @@ export function buildResearchBlueprint(state: GameState, options: ResearchBluepr
   const theftFaction = options.method === 'information_theft'
     ? state.factions.find((faction) => faction.id === options.targetId)
     : undefined;
-  const sourceLabel = reverseItem?.name ?? theftFaction?.name ?? '';
+  const fieldSource = options.method === 'procedural' && options.targetId
+    ? resolveFieldResearchSource(state, options.targetId)
+    : undefined;
+  const sourceLabel = reverseItem?.name ?? theftFaction?.name ?? fieldSource?.name ?? '';
   const rng = createRng(forkSeed(state.seed, `research-blueprint:${options.method}:${options.recipeId}:${state.themeId ?? ''}:${location?.id ?? ''}:${environment}:${biomeName}:${options.targetId ?? ''}`));
 
   const shuffled = [...TOPIC_POOLS[domain]];
@@ -257,18 +496,29 @@ export function buildResearchBlueprint(state: GameState, options: ResearchBluepr
   const proceduralTopics = shuffled.slice(0, Math.min(3, shuffled.length));
   const topic = proceduralTopics[0] ?? recipe.name;
 
+  const fieldPrefix = fieldSource
+    ? fieldSource.kind === 'creature'
+      ? pickFrom(rng, ['Estudio de fauna', 'Análisis biológico', 'Radiografía de campo'])
+      : fieldSource.kind === 'object'
+        ? pickFrom(rng, ['Estudio técnico', 'Ingeniería de campo', 'Análisis de tecnología'])
+        : pickFrom(rng, ['Prospección de sitio', 'Estudio de lugar', 'Análisis estructural'])
+    : '';
   const prefix = options.method === 'reverse_engineering'
     ? pickFrom(rng, ['Reconstrucción inversa', 'Desmontaje guiado', 'Ingeniería inversa'])
     : options.method === 'information_theft'
       ? pickFrom(rng, ['Archivo filtrado', 'Filtración táctica', 'Auditoría encubierta'])
-      : '';
+      : fieldPrefix;
 
   const title = options.method === 'procedural'
-    ? `${capitalize(topic)} · ${recipe.name}`
+    ? fieldSource
+      ? `${prefix} · ${recipe.name}`
+      : `${capitalize(topic)} · ${recipe.name}`
     : `${prefix} · ${recipe.name}`;
 
   const description = options.method === 'procedural'
-    ? `Línea de estudio generada en ${locationName} (${biomeName}) a partir de ${topic}; al concluir habilita el plano «${recipe.name}».`
+    ? fieldSource
+      ? `${fieldSource.kind === 'creature' ? 'Estudio de campo sobre' : fieldSource.kind === 'object' ? 'Análisis técnico de' : 'Prospección de'} ${fieldSource.name} (${fieldSource.detail}) en ${locationName}: ${topic}. Al concluir habilita el plano «${recipe.name}».`
+      : `Línea de estudio generada en ${locationName} (${biomeName}) a partir de ${topic}; al concluir habilita el plano «${recipe.name}».`
     : options.method === 'reverse_engineering'
       ? `Estudio inverso de ${sourceLabel || 'un objeto de campo'} en ${locationName}; reconstruye los principios de «${recipe.name}» y requiere un banco de estudio exterior.`
       : `Archivo atribuido a ${sourceLabel || 'una facción'}${theftFaction ? ` (${theftFaction.kind})` : ''} sobre ${topic}; la verificación puede dejar rastro y afectar tu reputación con la facción.`;
@@ -279,7 +529,8 @@ export function buildResearchBlueprint(state: GameState, options: ResearchBluepr
       + ENVIRONMENT_DIFFICULTY[environment]
       + (options.method === 'reverse_engineering' ? -1 : options.method === 'information_theft' ? 1 : 0)
       + (reverseItem ? RARITY_DIFFICULTY[reverseItem.rarity] : 0)
-      + (theftFaction ? (FACTION_DIFFICULTY[theftFaction.kind] ?? 0) : 0),
+      + (theftFaction ? (FACTION_DIFFICULTY[theftFaction.kind] ?? 0) : 0)
+      + (fieldSource ? fieldSource.difficultyBonus : 0),
     1,
     10,
   );
@@ -304,6 +555,7 @@ export function selectResearchRecipeForAction(
   method: ResearchMethod,
   domain: ResearchDomain,
   targetId?: string,
+  preferredRecipeIds: readonly string[] = [],
 ): string | undefined {
   const activeBlueprintIds = new Set(state.researchProjects.filter((project) => project.status === 'active').map((project) => project.blueprintId));
   const available = getResearchRecipeIds(domain).filter((recipeId) => {
@@ -311,13 +563,16 @@ export function selectResearchRecipeForAction(
     return Boolean(blueprintId) && !state.unlockedRecipeIds.includes(recipeId) && !activeBlueprintIds.has(blueprintId!);
   });
   if (available.length === 0) return undefined;
+  const preferred = preferredRecipeIds.find((recipeId) => available.includes(recipeId));
+  if (preferred) return preferred;
   const rng = createRng(forkSeed(state.seed, `${state.player.id}:${state.actionCount}:research-select:${method}:${domain}:${targetId ?? ''}`));
   return pickFrom(rng, available);
 }
 
-/** Preview of the generated blueprint for a reverse-engineering or theft source. */
+/** Preview of the generated blueprint for an inventory, faction or field source. */
 export function getResearchPreview(state: GameState, method: ResearchMethod, targetId: string): ResearchBlueprint | undefined {
   let domain: ResearchDomain | undefined;
+  let preferredRecipeIds: string[] = [];
   if (method === 'reverse_engineering') {
     const item = state.player.inventory.find((entry) => entry.id === targetId);
     if (!item) return undefined;
@@ -326,9 +581,14 @@ export function getResearchPreview(state: GameState, method: ResearchMethod, tar
     const faction = state.factions.find((entry) => entry.id === targetId);
     if (!faction) return undefined;
     domain = getResearchDomainForFaction(faction.kind);
+  } else if (method === 'procedural') {
+    const fieldSource = resolveFieldResearchSource(state, targetId);
+    if (!fieldSource) return undefined;
+    domain = fieldSource.domain;
+    preferredRecipeIds = fieldSource.preferredRecipeIds;
   }
   if (!domain) return undefined;
-  const recipeId = selectResearchRecipeForAction(state, method, domain, targetId);
+  const recipeId = selectResearchRecipeForAction(state, method, domain, targetId, preferredRecipeIds);
   if (!recipeId) return undefined;
   return buildResearchBlueprint(state, { recipeId, method, targetId });
 }
@@ -373,7 +633,7 @@ export function advanceResearchForWorldTick(state: GameState, tick: number): Res
   const events: WorldEvent[] = [];
   const researchProjects: ResearchProject[] = state.researchProjects.map((project) => {
     if (project.status !== 'active') return project;
-    if (state.expedition && methodRequiresExterior(project.method)) return project;
+    if (state.expedition && (methodRequiresExterior(project.method) || (project.method === 'procedural' && Boolean(project.targetId)))) return project;
     const elapsedHours = Math.min(project.requiredHours, project.elapsedHours + 1);
     if (elapsedHours < project.requiredHours) return { ...project, elapsedHours };
 

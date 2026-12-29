@@ -256,9 +256,9 @@ export function getLocalPlaces(state: GameState): LocalPlace[] {
     const civicActions: LocalPlaceAction[] = [];
     for (const action of actions) {
       // Los puntos cívicos son servicios sin un edificio objetivo real. Las acciones que requieren
-      // un edificio (nave, taller, laboratorio, reciclaje) se deshabilitan; las de recolección,
-      // rastreo, escaneo y recolección de cuerpos no necesitan objetivo de edificio.
-      const needsBuilding = action.actionType === 'use' || action.actionType === 'repair' || action.actionType === 'appropriate' || action.actionType === 'investigate' || action.actionType === 'recycle' || action.actionType === 'travel';
+      // un edificio (nave, taller, reciclaje, viaje) se deshabilitan; las de recolección,
+      // rastreo, escaneo, investigación de campo y recolección de cuerpos no necesitan objetivo de edificio.
+      const needsBuilding = action.actionType === 'use' || action.actionType === 'repair' || action.actionType === 'appropriate' || action.actionType === 'recycle' || action.actionType === 'travel';
       civicActions.push(needsBuilding
         ? { ...action, disabled: true, disabledReason: 'Este punto de servicio no tiene un edificio objetivo asignado en el sector.' }
         : { ...action, targetId: undefined });
