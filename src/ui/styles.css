@@ -345,6 +345,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .structure-card strong { flex: 0 0 auto; color: var(--teal); font: 600 16px var(--display); }
 
 /* Bestiary */
+.bestiary-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
+.bestiary-window { display: grid; gap: 8px; margin-top: 10px; }
+.glossary-list { display: grid; gap: 8px; max-height: min(64vh, 640px); }
+.glossary-card { grid-template-columns: 58px 1fr; }
 .creature-list, .faction-list, .scar-list { display: grid; gap: 8px; max-height: min(64vh, 640px); }
 .creature-card { display: grid; grid-template-columns: 58px 1fr auto; align-items: start; gap: 12px; padding: 13px; border: 1px solid var(--line); background: linear-gradient(110deg, rgba(15,25,33,.84), rgba(9,15,22,.7)); }
 .creature-glyph { position: relative; width: 54px; height: 54px; display: grid; place-items: center; overflow: hidden; border: 1px solid rgba(226,72,155,.2); background: radial-gradient(circle, rgba(226,72,155,.1), transparent 68%); }
