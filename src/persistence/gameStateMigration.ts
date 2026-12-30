@@ -3,7 +3,7 @@ import { ATTRIBUTE_KEYS, createEmptyAttributeProgress, getBondedCreatureCapacity
 import { hashSeed } from '../engine/random';
 import { getChunkId, LEGACY_CHUNK_ID, parseChunkId } from '../world/chunkCoordinates';
 import { getBiomeEnvironmentById } from '../generation/biome-index';
-import { CRAFTING_RECIPES } from '../engine/crafting';
+import { CRAFTING_RECIPES, getRecipeById, isProceduralRecipeId } from '../engine/crafting';
 import { DEFAULT_WORLD_THEME_ID, isWorldThemeId } from '../engine/multiverse';
 import { getResearchDomainForRecipe, getResearchRecipeIdFromBlueprint, getLegacyResearchDomain, getLegacyResearchRecipeIds, getLegacyResearchHours, getBlueprintRecipeIds, MAX_RESEARCH_HOURS, RESEARCH_METHODS } from '../engine/research';
 
@@ -431,12 +431,13 @@ export function migrateGameState(value: unknown): GameState {
   // Tolerancia con guardados antiguos: limpiar referencias rotas en lugar de rechazar.
   // Unlocked recipes que ya no existen en el catálogo se descartan solo al migrar de versiones previas.
   const knownRecipeIds = new Set(CRAFTING_RECIPES.map((recipe) => recipe.id));
-  let unlockedRecipeIds = [...new Set((state.unlockedRecipeIds as unknown[]).filter((id: unknown) => typeof id === 'string' && knownRecipeIds.has(id)))];
+  const isKnownRecipeId = (id: string): boolean => knownRecipeIds.has(id) || (isProceduralRecipeId(id) && Boolean(getRecipeById(id)));
+  let unlockedRecipeIds = [...new Set((state.unlockedRecipeIds as unknown[]).filter((id: unknown): id is string => typeof id === 'string' && isKnownRecipeId(id)))];
   if (version === GAME_SCHEMA_VERSION) {
     // Para la versión actual, mantener validación estricta: IDs desconocidos siguen siendo rechazados.
     const rawIds = state.unlockedRecipeIds as unknown[];
     for (const id of rawIds) {
-      if (typeof id !== 'string' || !knownRecipeIds.has(id)) throw new Error(`El plano desbloqueado ${String(id)} no existe en el catálogo de fabricación.`);
+      if (typeof id !== 'string' || !isKnownRecipeId(id)) throw new Error(`El plano desbloqueado ${String(id)} no existe en el catálogo de fabricación.`);
     }
     unlockedRecipeIds = [...new Set(rawIds as string[])];
   }
@@ -461,7 +462,7 @@ export function migrateGameState(value: unknown): GameState {
     };
     const unlockRecipes = (recipeIds: readonly string[]): void => {
       for (const recipeId of recipeIds) {
-        if (!knownRecipeIds.has(recipeId) || unlockedRecipeSet.has(recipeId)) continue;
+        if (!isKnownRecipeId(recipeId) || unlockedRecipeSet.has(recipeId)) continue;
         unlockedRecipeSet.add(recipeId);
         unlockedRecipeIds.push(recipeId);
       }

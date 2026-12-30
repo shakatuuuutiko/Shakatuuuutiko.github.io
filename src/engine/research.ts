@@ -12,7 +12,7 @@ import type {
   ResearchProject,
   WorldEvent,
 } from './types';
-import { CRAFTING_RECIPES, getRecipeById } from './crafting';
+import { CRAFTING_RECIPES, getProceduralRecipe, getProceduralRecipeDomain, getRecipeById, isProceduralRecipeId, nextProceduralRecipeId } from './crafting';
 import { getLocalPlaces, isShipBuilding, type LocalPlace } from './localMap';
 import { createRng, forkSeed, intBetween } from './random';
 
@@ -195,6 +195,18 @@ function pickDomainByTerms(
   return { domain: bestDomain, score: bestScore };
 }
 
+function anatomyText(nodes: NonNullable<Creature['anatomy']> | undefined): string[] {
+  if (!nodes?.length) return [];
+  const names: string[] = [];
+  const visit = (node: (typeof nodes)[number], depth: number) => {
+    if (depth > 2) return;
+    names.push(node.name, node.function);
+    for (const child of node.children) visit(child, depth + 1);
+  };
+  for (const node of nodes) visit(node, 0);
+  return names;
+}
+
 function creatureText(creature: Creature): string {
   return [
     creature.name,
@@ -211,6 +223,7 @@ function creatureText(creature: Creature): string {
     ...creature.resources,
     ...creature.resistances,
     ...creature.weaknesses,
+    ...anatomyText(creature.anatomy),
   ].join(' ');
 }
 
@@ -390,6 +403,7 @@ export function getResearchMethodSkillTerms(method: ResearchMethod): string[] {
 }
 
 export function getResearchDomainForRecipe(recipeId: string): ResearchDomain | undefined {
+  if (isProceduralRecipeId(recipeId)) return getProceduralRecipeDomain(recipeId);
   const recipe = getRecipeById(recipeId);
   if (!recipe?.researchId) return undefined;
   return RECIPE_DOMAIN_BY_RESEARCH_ID[recipe.researchId];
@@ -418,7 +432,7 @@ export function getBlueprintRecipeIds(blueprintId: string): string[] {
 
 export function getBlueprintRecipeNames(blueprintId: string): string[] {
   return getBlueprintRecipeIds(blueprintId)
-    .map((recipeId) => CRAFTING_RECIPES.find((recipe) => recipe.id === recipeId)?.name)
+    .map((recipeId) => getRecipeById(recipeId)?.name)
     .filter((name): name is string => Boolean(name));
 }
 
@@ -549,6 +563,23 @@ export function buildResearchBlueprint(state: GameState, options: ResearchBluepr
   };
 }
 
+/** Deterministically yields the next unexplored procedural recipe id for a world and domain. */
+export function selectProceduralRecipeForState(state: GameState, domain: ResearchDomain): string | undefined {
+  const activeBlueprintIds = new Set(state.researchProjects.filter((project) => project.status === 'active').map((project) => project.blueprintId));
+  const catalogSeed = forkSeed(state.seed, `procedural-research:${domain}`);
+  const searchLimit = state.unlockedRecipeIds.length + activeBlueprintIds.size + 256;
+  for (let index = 0; index < searchLimit; index += 1) {
+    const recipeId = nextProceduralRecipeId(catalogSeed, domain, index);
+    const blueprintId = getBlueprintIdForRecipe(recipeId);
+    if (!blueprintId) continue;
+    if (state.unlockedRecipeIds.includes(recipeId)) continue;
+    if (activeBlueprintIds.has(blueprintId)) continue;
+    if (!getProceduralRecipe(recipeId)) continue;
+    return recipeId;
+  }
+  return undefined;
+}
+
 /** Deterministically chooses an available recipe blueprint for the next action. */
 export function selectResearchRecipeForAction(
   state: GameState,
@@ -562,7 +593,7 @@ export function selectResearchRecipeForAction(
     const blueprintId = getBlueprintIdForRecipe(recipeId);
     return Boolean(blueprintId) && !state.unlockedRecipeIds.includes(recipeId) && !activeBlueprintIds.has(blueprintId!);
   });
-  if (available.length === 0) return undefined;
+  if (available.length === 0) return selectProceduralRecipeForState(state, domain);
   const preferred = preferredRecipeIds.find((recipeId) => available.includes(recipeId));
   if (preferred) return preferred;
   const rng = createRng(forkSeed(state.seed, `${state.player.id}:${state.actionCount}:research-select:${method}:${domain}:${targetId ?? ''}`));
@@ -604,6 +635,12 @@ export function getResearchOpportunities(state: GameState, method: ResearchMetho
       const blueprintId = getBlueprintIdForRecipe(recipeId);
       if (!blueprintId || activeBlueprintIds.has(blueprintId) || state.unlockedRecipeIds.includes(recipeId)) continue;
       const blueprint = buildResearchBlueprint(state, { recipeId, method });
+      if (blueprint) opportunities.push(blueprint);
+    }
+    // Every discipline exposes a fresh procedural blueprint even after its base catalog is exhausted.
+    const proceduralRecipeId = selectProceduralRecipeForState(state, domainId);
+    if (proceduralRecipeId) {
+      const blueprint = buildResearchBlueprint(state, { recipeId: proceduralRecipeId, method });
       if (blueprint) opportunities.push(blueprint);
     }
   }

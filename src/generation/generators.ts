@@ -10,6 +10,7 @@ import { generateAnatomy } from './catalog-fragments/anatomy';
 import { ANOMALY_CATALOG } from './catalog-fragments/scarsAndFactions';
 import { BUILDING_CATALOG, MISSION_CONTRACTS } from './catalog-fragments/worldContent';
 import { getChunkId, type ChunkCoordinate } from '../world/chunkCoordinates';
+import { resourceSubcategoryOf, type ResourceKind } from '../engine/resourceCategories';
 
 const idFor = (kind: string, seed: string | number): string => `${kind}-${hashSeed(seed).toString(16).padStart(8, '0')}`;
 const asSeed = (seed: string | number): string => String(seed);
@@ -155,7 +156,7 @@ const slotFor = (category: ItemCategory, subtype: string): Item['slot'] => {
   return undefined;
 };
 
-export function generateItem(seed: string | number, category?: ItemCategory, environment: Environment = 'neon', level = 1, biomeId?: string): Item {
+export function generateItem(seed: string | number, category?: ItemCategory, environment: Environment = 'neon', level = 1, biomeId?: string, siteResources?: readonly string[]): Item {
   const rng = createRng(seed);
   const itemCategory = category ?? pick(rng, Object.keys(ITEM_CATEGORY_BASE_PRICE) as ItemCategory[]);
   const details = ENVIRONMENT_DETAILS[environment];
@@ -202,13 +203,54 @@ export function generateItem(seed: string | number, category?: ItemCategory, env
   if (itemCategory === 'material') stats.unidades = intBetween(rng, 1, 4);
   const weight = itemCategory === 'material' ? 0.4 : itemCategory === 'ciberware' || itemCategory === 'consumible' ? 0.2 : itemCategory === 'armadura' ? 4.5 : itemCategory === 'arma' ? 2.8 : 1.4;
   const name = `${prefix} ${subtype} ${modifier}`;
-  return {
+  const siteResource = siteResources?.length ? pick(rng, siteResources) : undefined;
+  const item: Item = {
     id: idFor('item', seed), seed: asSeed(seed), ...(contextualBiome ? { contextBiomeId: contextualBiome.id, contextBiomeName: contextualBiome.name } : {}), name, category: itemCategory, subtype, rarity, quality,
     condition: intBetween(rng, 55, 100), quantity: itemCategory === 'material' || itemCategory === 'consumible' ? intBetween(rng, 1, 3) : 1,
     value: Math.max(1, Math.round(ITEM_CATEGORY_BASE_PRICE[itemCategory] * RARITY_MULTIPLIERS[rarity] * QUALITY_MULTIPLIERS[quality] * (0.7 + level * 0.12))),
     weight, ...(slotFor(itemCategory, subtype) ? { slot: slotFor(itemCategory, subtype) } : {}), stats, properties, material,
     description: `${subtype} de ${material}, preparada para ${contextualBiome?.terrain ?? details.terrains[0]}${contextualBiome ? ` · bioma ${contextualBiome.name}` : ''} y fabricada o recuperada en el entorno ${environment}. ${properties.join('; ')}.`,
   };
+  if (itemCategory === 'material') {
+    if (siteResource) {
+      item.material = siteResource;
+      item.properties = unique([...item.properties, `recurso local: ${siteResource}`]);
+      item.description = `${subtype} recuperado de ${siteResource}; material apto para fabricación, trueque e investigación. ${item.description}`;
+      const siteFamily = resourceSubcategoryOf({ ...item, name: '', subtype: '', properties: [`recurso local: ${siteResource}`] });
+      item.properties = unique([...item.properties, siteFamily, `familia:${siteFamily}`]);
+    } else {
+      const family = resourceSubcategoryOf(item);
+      item.properties = unique([...item.properties, family]);
+    }
+  }
+  return item;
+}
+
+const SITE_RESOURCE_TEMPLATES: Readonly<Record<ResourceKind, readonly string[]>> = {
+  metal: ['metal de escombrera', 'aleación de vigas', 'chatarra férrica'],
+  ceramica: ['cerámica de derrumbe', 'vidrio de horno', 'sílice compacta'],
+  fibra: ['fibra vegetal', 'tejido de raíz', 'aramida recuperada'],
+  bio: ['biomasa de musgo', 'resina de corteza', 'micelio húmedo'],
+  polimero: ['polímero de sello', 'goma de junta', 'gel de filtración'],
+  circuito: ['circuito de terminal', 'cableado conductor', 'batería de sensor'],
+  piezas: ['piezas de mecanismo', 'componente de bomba', 'repuestos de casco'],
+  municion: ['munición de reserva', 'cartuchos oxidados'],
+  otro: ['material de escombro', 'mineral suelto'],
+};
+
+function proceduralSiteResources(seed: string | number, environment: Environment, biome: ReturnType<typeof selectBiome> | undefined): Array<{ kind: ResourceKind; label: string }> {
+  const rng = createRng(forkSeed(seed, 'site-resource-nodes'));
+  const kindPool: ResourceKind[] = ['metal', 'ceramica', 'fibra', 'bio', 'polimero', 'circuito', 'piezas'];
+  const text = `${biome?.name ?? ''} ${biome?.tags.join(' ') ?? ''} ${environment}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (/agua|marisma|humedal|pantano|filtr|bio/.test(text)) kindPool.push('bio', 'polimero');
+  if (/ruina|industrial|chatarra|mecan|miner|subterraneo/.test(text)) kindPool.push('metal', 'piezas');
+  if (/orbita|neon|ciber|dato|tecnolog|energia/.test(text)) kindPool.push('circuito');
+  if (/cicatriz|fase|anomal/.test(text)) kindPool.push('ceramica', 'circuito');
+  const kinds = unique(shuffle(rng, kindPool)).slice(0, 3);
+  return kinds.map((kind) => {
+    const template = pick(rng, SITE_RESOURCE_TEMPLATES[kind]);
+    return { kind, label: `${template}${biome ? ` de ${biome.name}` : ''}` };
+  });
 }
 
 export function generateCreature(seed: string | number, environment: Environment, locationId: string, biomeId?: string, allowedOrigins?: readonly NonNullable<Creature['origin']>[]): Creature {
@@ -371,7 +413,11 @@ export function generateLocation(seed: string | number, regionIndex?: number, en
     danger: intBetween(rng, region.environment === 'neon' ? 1 : 2, region.environment === 'cicatriz' ? 10 : region.environment === 'orbital' ? 8 : 7),
     population: intBetween(rng, region.environment === 'cicatriz' ? 0 : 3, region.environment === 'cicatriz' ? 4 : 450),
     tags: [...archetype.tags, ...biome.tags, region.environment, ...sample(rng, region.dangers, 1, 2)], connections: [],
-    resources: unique([...archetype.resources, ...sample(rng, [...region.resources, ...envDetails.resources, ...biome.resources], 1, 3)]),
+    resources: unique([
+      ...archetype.resources,
+      ...sample(rng, [...region.resources, ...envDetails.resources, ...biome.resources], 1, 3),
+      ...proceduralSiteResources(seed, region.environment, biome).map((resource) => resource.label),
+    ]),
     buildings: Array.from({ length: buildingCount }, (_, index) => generateBuilding(forkSeed(seed, `building-${index}`), region.environment)),
     discovered: false,
   };
@@ -706,8 +752,8 @@ export function generateBuilding(seed: string | number, environment: Environment
   };
 }
 
-export function generateResource(seed: string | number, environment: Environment, level = 1, biomeId?: string): Item {
-  const resource = generateItem(seed, 'material', environment, level, biomeId);
+export function generateResource(seed: string | number, environment: Environment, level = 1, biomeId?: string, siteResources?: readonly string[]): Item {
+  const resource = generateItem(seed, 'material', environment, level, biomeId, siteResources);
   resource.properties = unique([...resource.properties, 'recurso contextual']);
   return resource;
 }
@@ -775,20 +821,24 @@ export function generateLocalFauna(
     const prototype = prototypes[index % prototypes.length]!;
     const individualSeed = forkSeed(seed, `local-individual-${index}`);
     const individualRng = createRng(individualSeed);
-    const maxHealth = prototype.maxHealth + pressureBonus * 3;
+    const base = structuredClone(prototype);
+    const creature = index > 0 && individualRng() < 0.34
+      ? generateCreatureVariant(forkSeed(individualSeed, 'variant'), base)
+      : base;
+    const maxHealth = creature.maxHealth + pressureBonus * 3;
     return {
-      ...structuredClone(prototype),
+      ...creature,
       id: idFor('creature', individualSeed),
       seed: asSeed(individualSeed),
-      name: index === 0 ? prototype.name : `${pick(individualRng, ['Joven', 'Errante', 'Vigía', 'Acechador', 'Alfa'])} ${prototype.name}`,
-      threat: Math.min(10, prototype.threat + pressureBonus),
+      name: index === 0 ? creature.name : `${pick(individualRng, ['Joven', 'Errante', 'Vigía', 'Acechador', 'Alfa'])} ${creature.name}`,
+      threat: Math.min(10, creature.threat + pressureBonus),
       maxHealth,
       health: maxHealth,
-      population: Math.max(1, Math.round(prototype.population / speciesCount)),
+      population: Math.max(1, Math.round(creature.population / speciesCount)),
       discovered: true,
       territory: locationId,
       locationId,
-      behavior: `${prototype.behavior}; ${pick(individualRng, ['comparte el territorio con su grupo', 'patrulla un sendero cercano', 'responde al movimiento de su grupo'])}`,
+      behavior: `${creature.behavior}; ${pick(individualRng, ['comparte el territorio con su grupo', 'patrulla un sendero cercano', 'responde al movimiento de su grupo'])}`,
     };
   });
 }

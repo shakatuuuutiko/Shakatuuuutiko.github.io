@@ -44,10 +44,25 @@ export function getRepeatActionKey(action: unknown): string {
   return `action:${JSON.stringify(normalize(action))}`;
 }
 
-/** Parses `comando x1000` / `1000x comando` without confusing generated names containing X90. */
+/** Verbs that, when combined with resource keywords and `xN`, indicate batch quantity, not repetition. */
+const BATCH_ACTION_VERBS = ['vender', 'venta', 'desmantelar', 'desmontar'];
+
+/** Resource keywords that, paired with a batch verb, indicate `xN` is a batch quantity. */
+const RESOURCE_KEYWORDS = [
+  'recurso', 'recursos', 'material', 'materiales', 'metal', 'ceramica', 'fibra', 'bio',
+  'polimero', 'circuito', 'municion', 'piezas', 'chatarra',
+];
+
+/** Parses `comando x1000` / `1000x comando` without confusing generated names containing X90.
+ * When selling or dismantling resources with `xN`, the modifier is a batch size handled by
+ * `resolveCommand`, not a repetition count. Other commands keep the `xN` repeat behaviour. */
 export function parseRepeatCommand(text: string): { cleanText: string; quantity: number; clamped: boolean } | undefined {
   const match = text.match(/(?:^|\s)(?:x\s*(\d+)|(\d+)\s*x)(?=\s|$)/i);
   if (!match) return undefined;
+  const normalized = text.toLowerCase();
+  const startsWithBatchVerb = BATCH_ACTION_VERBS.some((verb) => normalized.startsWith(verb));
+  const mentionsResource = RESOURCE_KEYWORDS.some((keyword) => normalized.includes(keyword));
+  if (startsWithBatchVerb && mentionsResource) return undefined;
   const rawQuantity = match[1] ?? match[2] ?? '';
   if (!/^\d+$/.test(rawQuantity)) return undefined;
   const parsed = Number(rawQuantity);

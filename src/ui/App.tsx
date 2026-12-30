@@ -24,7 +24,7 @@ import { isScarAccessible } from '../engine/scars';
 import { corpsesInSector } from '../engine/fieldObjects';
 import { getLocalPlaces, type LocalPlace } from '../engine/localMap';
 import { getKnownLocations } from '../world/chunkQueries';
-import { CRAFTING_RECIPES, getCraftingAvailability, getCraftingMaterialCount, isRecipeUnlocked, type CraftingRecipe } from '../engine/crafting';
+import { CRAFTING_RECIPES, getCraftingAvailability, getCraftingMaterialCount, getCraftingRecipesForState, getRecipeById, isRecipeUnlocked, type CraftingRecipe } from '../engine/crafting';
 import { filterAndSortInventory, INVENTORY_CATEGORIES, RESOURCE_SUBCATEGORIES, resourceSubcategoryOf, type InventoryCategory, type InventorySort, type ResourceSubcategory } from './inventoryFilters';
 import { RESEARCH_DOMAINS, RESEARCH_METHODS, getBlueprintRecipeIds, getFieldResearchSources, getResearchOpportunities, getResearchPreview, isBlueprintCompleted } from '../engine/research';
 import { advanceLocalWorldClock, clearLocalWorldClock, resetLocalWorldClock } from '../persistence/localWorldClock';
@@ -774,14 +774,15 @@ const CRAFT_FILTERS: ReadonlyArray<{ id: 'all' | 'estructura' | ItemCategory; la
 function CraftingPanel({ state, act }: { state: GameState; act: (action: GameAction) => void }) {
   const location = state.locations.find((entry) => entry.id === state.currentLocationId);
   const [filter, setFilter] = useState<'all' | 'estructura' | ItemCategory>('all');
-  const filtered = CRAFTING_RECIPES.filter((recipe) => filter === 'all' || (filter === 'estructura' ? recipe.output.kind === 'building' : recipe.output.kind === 'item' && recipe.output.category === filter));
+  const recipes = getCraftingRecipesForState(state.unlockedRecipeIds);
+  const filtered = recipes.filter((recipe) => filter === 'all' || (filter === 'estructura' ? recipe.output.kind === 'building' : recipe.output.kind === 'item' && recipe.output.category === filter));
   const groups = new Map<string, CraftingRecipe[]>();
   for (const recipe of filtered) {
     const group = recipe.output.kind === 'building' ? 'Estructuras' : recipe.output.category.toUpperCase();
     groups.set(group, [...(groups.get(group) ?? []), recipe]);
   }
   return <div className="content-panel">
-    <div className="section-intro"><div><h2>Fabricación y construcción</h2><p>Convierte recursos en equipo, suministros y estructuras. Los planos avanzados se habilitan mediante Investigación.</p></div><Badge tone="teal">{filtered.length} / {CRAFTING_RECIPES.length} planos</Badge></div>
+    <div className="section-intro"><div><h2>Fabricación y construcción</h2><p>Convierte recursos en equipo, suministros y estructuras. Los planos avanzados se habilitan mediante Investigación.</p></div><Badge tone="teal">{filtered.length} / {recipes.length} planos</Badge></div>
     <div className="inventory-filters" role="group" aria-label="Categorías de fabricación">
       {CRAFT_FILTERS.map((entry) => <button key={entry.id} type="button" className={`inventory-filter ${filter === entry.id ? 'active' : ''}`} aria-pressed={filter === entry.id} onClick={() => setFilter(entry.id)}>{entry.label}</button>)}
     </div>
@@ -848,7 +849,7 @@ function ResearchPanel({ state, act }: { state: GameState; act: (action: GameAct
         const elapsed = Math.min(project.elapsedHours, project.requiredHours);
         const remaining = Math.max(0, project.requiredHours - elapsed);
         const method = RESEARCH_METHODS.find((entry) => entry.id === project.method)?.name ?? 'Investigación';
-        const recipeNames = getBlueprintRecipeIds(project.blueprintId).map((recipeId) => CRAFTING_RECIPES.find((recipe) => recipe.id === recipeId)?.name).filter(Boolean);
+        const recipeNames = getBlueprintRecipeIds(project.blueprintId).map((recipeId) => getRecipeById(recipeId)?.name).filter(Boolean);
         return <article className="research-project-row" key={project.id}>
           <div className="research-project-copy">
             <div className="item-title"><h3>{project.title}</h3><Badge tone="amber">{method}</Badge>{project.compromised && <Badge tone="pink">EXPUESTO</Badge>}</div>
@@ -892,7 +893,7 @@ function ResearchPanel({ state, act }: { state: GameState; act: (action: GameAct
     {completedProjects.length > 0 && <section className="research-method-section completed-research">
       <div className="research-method-heading"><h3>Investigaciones concluidas</h3><p>{completedCount} proyectos completados. Los planos desbloqueados se fabrican desde el panel de Fabricación.</p></div>
       <div className="research-source-list scroll-region">{completedProjects.map((project) => {
-        const recipeNames = getBlueprintRecipeIds(project.blueprintId).map((recipeId) => CRAFTING_RECIPES.find((recipe) => recipe.id === recipeId)?.name).filter(Boolean);
+        const recipeNames = getBlueprintRecipeIds(project.blueprintId).map((recipeId) => getRecipeById(recipeId)?.name).filter(Boolean);
         return <div className="research-source-row" key={project.id}><div><b>{project.title}</b><span>{recipeNames.join(' · ')} · {project.requiredHours} h de mundo</span></div><Badge tone="teal">COMPLETADO</Badge></div>;
       })}</div>
     </section>}

@@ -2,7 +2,7 @@ import type { ActionOutcome, AttributeKey, AttributeTrainingMethod, BloodlineTie
 import { MAX_BEAST_POWERS } from './types';
 import { ATTRIBUTE_LABELS, MAX_ATTRIBUTE_VALUE, awardAttributeExperience, getAttributeTrainingCost, getBondedCreatureCapacity, isAttributeKey, isAttributeTrainingMethod } from './attributes';
 import { findWorldMentalSkillOffer, getMentalSkillRollBonus, getMentalSkillXpThreshold, getWorldMentalSkillOffers } from './mentalSkills';
-import { buildCraftedBuilding, consumeCraftingMaterials, CRAFTING_RECIPES, getCraftingAvailability, getRecipeById, isRecipeUnlocked } from './crafting';
+import { buildCraftedBuilding, consumeCraftingMaterialsDetailed, CRAFTING_RECIPES, getCraftingAvailability, getCraftingVariation, getRecipeById, isRecipeUnlocked } from './crafting';
 import { buildResearchBlueprint, getBlueprintRecipeNames, getMethodName, getResearchDomainForFaction, getResearchDomainForItem, getResearchDomainForRecipe, getResearchMethodAttribute, getResearchMethodSkillTerms, getResearchRecipeIdFromBlueprint, isBlueprintCompleted, isResearchDomain, isResearchMethod, methodRequiresExterior, resolveFieldResearchSource, selectResearchRecipeForAction } from './research';
 import type { FieldActionPorts } from './fieldActionPorts';
 import { createRng, forkSeed, intBetween } from './random';
@@ -17,6 +17,7 @@ import { normalizeCommandText, parseCommandIntent } from './commandIntents';
 import { addFieldCorpse, corpsesInSector, createBeastCorpse, dismantleCorpseItem } from './fieldObjects';
 import { isShipBuilding } from './localMap';
 import { formatRepeatDuration, getRepeatActionKey, getRepeatCommandKey, getRepeatCooldownMs, getRepeatCooldownRemaining, MAX_REPEAT_QUANTITY, parseRepeatCommand } from './repeat';
+import { MAX_RESOURCE_BATCH_UNITS, resourceSubcategoryOf, type ResourceKind } from './resourceCategories';
 
 export type ActionBase =
   | { type: 'wait' }
@@ -39,14 +40,14 @@ export type ActionBase =
   | { type: 'collectCorpses' }
   | { type: 'buy'; itemKey: string; quantity?: number }
   | { type: 'sell'; itemId: string; quantity?: number }
-  | { type: 'sellBatch'; scope?: 'all' | 'material' | 'equipment'; maxUnits?: number }
+  | { type: 'sellBatch'; scope?: 'all' | 'material' | 'equipment'; maxUnits?: number; resourceCategory?: ResourceKind }
   | { type: 'craft'; recipeId: string }
   | { type: 'research'; method: ResearchMethod; domain?: ResearchDomain; targetId?: string; projectId?: string; blueprintId?: string }
   | { type: 'repair'; itemId: string }
   | { type: 'repairBatch' }
   | { type: 'modify'; itemId: string }
-  | { type: 'dismantle'; itemId: string }
-  | { type: 'dismantleBatch'; scope?: 'all' | 'material' | 'unequipped' }
+  | { type: 'dismantle'; itemId: string; quantity?: number }
+  | { type: 'dismantleBatch'; scope?: 'all' | 'material' | 'unequipped'; maxUnits?: number; resourceCategory?: ResourceKind }
   | { type: 'trainBatch' }
   | { type: 'installCyberware'; itemId?: string }
   | { type: 'equip'; itemId: string }
@@ -132,17 +133,21 @@ function sellItemInPlace(state: GameState, item: Item, quantity: number, settlem
   return total;
 }
 
-function dismantleItemInPlace(state: GameState, item: Item, env: Environment, location?: Location, extraSamples = 0): string {
-  state.player.inventory = state.player.inventory.filter((candidate) => candidate.id !== item.id);
+function dismantleItemInPlace(state: GameState, item: Item, env: Environment, location?: Location, extraSamples = 0, requestedQuantity = 1): string {
+  const units = Math.max(1, Math.min(item.quantity, Math.floor(Number.isFinite(requestedQuantity) ? requestedQuantity : 1)));
+  state.player.inventory = state.player.inventory.flatMap((candidate) => candidate.id !== item.id
+    ? [candidate]
+    : candidate.quantity > units ? [{ ...candidate, quantity: candidate.quantity - units }] : []);
   const results = item.category === 'carcasa'
-    ? dismantleCorpseItem(item, extraSamples)
+    ? dismantleCorpseItem(item, extraSamples, units)
     : [(() => {
-        const material = generateResource(actionSeed(state, `dismantle:${item.id}`), env, state.player.level, location?.biomeId);
-        material.quantity = Math.max(1, Math.ceil(item.condition / 40)) + Math.floor(getSkill(state, ['electrónica', 'acceso a sistemas']) / 4) + extraSamples;
+        const material = generateResource(actionSeed(state, `dismantle:${item.id}`), env, state.player.level, location?.biomeId, location?.resources);
+        const perUnitYield = Math.max(1, Math.ceil(item.condition / 40)) + Math.floor(getSkill(state, ['electrónica', 'acceso a sistemas']) / 4) + extraSamples;
+        material.quantity = perUnitYield * units;
         return material;
       })()];
   state.player.inventory = results.reduce(addItem, state.player.inventory);
-  return `Desarmas ${item.name} y recuperas ${results.map((entry) => `${entry.quantity} unidad(es) de ${entry.name}`).join(' y ')}.`;
+  return `Desarmas ${units} unidad(es) de ${item.name} y recuperas ${results.map((entry) => `${entry.quantity} unidad(es) de ${entry.name}`).join(' y ')}.`;
 }
 
 function makeId(state: GameState, salt: string): string {
@@ -215,6 +220,28 @@ function currentEnvironment(state: GameState): Environment {
 
 function normalizeText(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+function commandUnitCount(command: string): number | undefined {
+  const match = command.match(/(?:\bx|×|\bpor\s+)(\d+)\b/);
+  if (!match) return undefined;
+  const parsed = Number.parseInt(match[1]!, 10);
+  return Number.isFinite(parsed) ? Math.min(MAX_RESOURCE_BATCH_UNITS, parsed) : undefined;
+}
+
+function resourceKindFromCommand(command: string): ResourceKind | undefined {
+  const categories: Array<[ResourceKind, RegExp]> = [
+    ['municion', /\b(municion|cartuchos?|balas?|ammo)\b/],
+    ['piezas', /\b(piezas?|componentes?|repuestos?|modulos?)\b/],
+    ['metal', /\b(metal(?:es)?|aleaciones?|acero|cobre|titanio|aluminio|niquel|hierro|cromo|tungsteno|ferrita|chatarra)\b/],
+    ['ceramica', /\b(ceramicas?|vidrios?|porcelana|silice|carburo|cristal|basalto)\b/],
+    ['fibra', /\b(fibras?|tejidos?|aramida|lino|seda|hifa|tela|cuero)\b/],
+    ['bio', /\b(bio|biomateriales?|biofibras?|biologicos?|organos?|quitina|colageno|cartilago|membrana|micelio|muestras?)\b/],
+    ['polimero', /\b(polimeros?|geles?|espumas?|sinteticos?)\b/],
+    ['circuito', /\b(circuitos?|energia|electronica|chips?|datos|sensores?|microbaterias?|conductores?)\b/],
+    ['otro', /\b(otros?|otras?)\b/],
+  ];
+  return categories.find(([, pattern]) => pattern.test(command))?.[0];
 }
 
 function equippedTool(state: GameState): Item | undefined {
@@ -653,17 +680,32 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
   if (/\b(recoger|recolectar)\b/.test(command) && /\b(cuerpos?|restos?|carcasas?)\b/.test(command)) {
     return state.expedition ? { type: 'exploreScar', mode: 'salvage' } : { type: 'collectCorpses' };
   }
-  if (/\b(vender|ofrecer)\b/.test(command) && /\b(todo|todos|todas|lote|objetos|recursos|materiales|equipo|equipamiento)\b/.test(command)) {
+  const requestedUnits = commandUnitCount(command);
+  const resourceCategory = resourceKindFromCommand(command);
+  const resourceScopeMentioned = /\b(recursos?|materiales?)\b/.test(command);
+
+  if (/\b(vender|ofrecer)\b/.test(command) && (/\b(todo|todos|todas|lote|objetos|recursos?|materiales?|equipo|equipamiento)\b/.test(command) || resourceCategory)) {
+    if (requestedUnits === 0) return { type: 'invalidCommand', text };
     const scope = /\b(equipo|equipamiento)\b/.test(command) ? 'equipment'
-      : /\b(recursos|materiales)\b/.test(command) ? 'material' : 'all';
-    return { type: 'sellBatch', scope };
+      : resourceScopeMentioned || resourceCategory ? 'material' : 'all';
+    return {
+      type: 'sellBatch',
+      scope,
+      ...(requestedUnits !== undefined ? { maxUnits: requestedUnits } : {}),
+      ...(resourceCategory && scope === 'material' ? { resourceCategory } : {}),
+    };
   }
-  if (/\b(desmantelar|desmontar)\b/.test(command) && /\b(todo|todos|todas|lote|sin equipar|cuerpos|carcasas)\b/.test(command)) {
-    const named = findNamed(state.player.inventory, (entry) => entry.name);
-    if (!named.entry) {
-      const scope = /\b(cuerpos|carcasas|todo|todos|todas|lote)\b/.test(command) ? 'all' : 'unequipped';
-      return { type: 'dismantleBatch', scope };
-    }
+  if (/\b(desmantelar|desmontar)\b/.test(command) && (/\b(todo|todos|todas|lote|sin equipar|cuerpos|carcasas|recursos?|materiales?)\b/.test(command) || resourceCategory)) {
+    if (requestedUnits === 0) return { type: 'invalidCommand', text };
+    const scope = resourceScopeMentioned || resourceCategory
+      ? 'material'
+      : /\b(cuerpos|carcasas|todo|todos|todas|lote)\b/.test(command) ? 'all' : 'unequipped';
+    return {
+      type: 'dismantleBatch',
+      scope,
+      ...(requestedUnits !== undefined ? { maxUnits: requestedUnits } : {}),
+      ...(resourceCategory && scope === 'material' ? { resourceCategory } : {}),
+    };
   }
   if (/\b(reparar)\b/.test(command) && /\b(todo|todos|todas|piezas|equipo)\b/.test(command)) {
     const named = findNamed(state.player.inventory, (entry) => entry.name);
@@ -700,8 +742,11 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     return listings.length === 1 ? { type: 'buy', itemKey: listings[0]!.itemKey, quantity } : { type: 'invalidCommand', text };
   }
   if (/\b(vender|ofrecer)\b/.test(command)) {
+    if (requestedUnits === 0) return { type: 'invalidCommand', text };
     const item = findNamed(state.player.inventory, (entry) => entry.name);
-    return item.entry ? { type: 'sell', itemId: item.entry.id } : { type: 'invalidCommand', text };
+    return item.entry
+      ? { type: 'sell', itemId: item.entry.id, ...(requestedUnits !== undefined ? { quantity: requestedUnits } : {}) }
+      : { type: 'invalidCommand', text };
   }
   if (/\b(instalar)\b/.test(command)) {
     const implants = state.player.inventory.filter((entry) => entry.category === 'ciberware');
@@ -712,6 +757,7 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
   }
   for (const verb of ['equipar', 'usar', 'reparar', 'modificar', 'desmantelar', 'desmontar']) {
     if (!command.includes(verb)) continue;
+    if ((verb === 'desmantelar' || verb === 'desmontar') && requestedUnits === 0) return { type: 'invalidCommand', text };
     const match = findNamed(state.player.inventory, (entry) => entry.name);
     if (!match.entry) return { type: 'invalidCommand', text };
     const item = match.entry;
@@ -719,7 +765,7 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     if (verb === 'usar') return { type: 'useItem', itemId: item.id };
     if (verb === 'reparar') return { type: 'repair', itemId: item.id };
     if (verb === 'modificar') return { type: 'modify', itemId: item.id };
-    return { type: 'dismantle', itemId: item.id };
+    return { type: 'dismantle', itemId: item.id, ...(requestedUnits !== undefined ? { quantity: requestedUnits } : {}) };
   }
   if (/\b(fabricar|ensamblar)\b/.test(command)) {
     const recipe = CRAFTING_RECIPES.find((entry) => command.includes(entry.id.replace(/_/g, ' ')) || command.includes(entry.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()));
@@ -1402,7 +1448,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         state.player.stamina = Math.max(0, state.player.stamina - 3);
         return advance(state, 'Búsqueda de recursos', 'El terreno no entrega material aprovechable. Pierdes tiempo y energía; el mercado local mantiene sus precios.', withRoll('Supervivencia', roll), 'accion');
       }
-      const material = generateResource(actionSeed(state, 'forage'), env, state.player.level, location?.biomeId);
+      const material = generateResource(actionSeed(state, 'forage'), env, state.player.level, location?.biomeId, location?.resources);
       const surveyBonus = toolHas(state, 'prospeccion') ? 1 : 0;
       material.quantity = intBetween(rng, 1, 3) + surveyBonus;
       state.player.inventory = addItem(state.player.inventory, material);
@@ -1457,7 +1503,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         return advance(state, isForaging ? 'Mascota · búsqueda de recursos' : 'Mascota · rastreo', `${reason} Pierdes 1 de energía por la espera.`, withRoll('Apoyo de fauna', roll), 'descubrimiento');
       }
       if (isForaging) {
-        const material = generateResource(actionSeed(state, `pet-forage:${companion.id}`), env, state.player.level, location.biomeId);
+        const material = generateResource(actionSeed(state, `pet-forage:${companion.id}`), env, state.player.level, location.biomeId, location.resources);
         const loyalBonus = (companion.bond?.loyalty ?? 0) >= 60 ? 1 : 0;
         material.quantity = 1 + loyalBonus + (toolHas(state, 'prospeccion') ? 1 : 0);
         state.player.inventory = addItem(state.player.inventory, material);
@@ -1539,18 +1585,22 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const equipmentCategories: ReadonlySet<Item['category']> = new Set(['arma', 'armadura', 'ciberware', 'herramienta', 'dispositivo', 'reliquia']);
       const candidates = state.player.inventory.filter((item) => {
         if (equippedIds.has(item.id)) return false;
-        if (scope === 'material') return item.category === 'material' || item.category === 'carcasa';
+        if (scope === 'material') {
+          const isResource = item.category === 'material' || item.category === 'carcasa';
+          return isResource && (!action.resourceCategory || resourceSubcategoryOf(item) === action.resourceCategory);
+        }
         if (scope === 'equipment') return equipmentCategories.has(item.category);
         return true;
       });
       if (!candidates.length) return fail(state, 'No hay objetos vendibles para ese alcance en el inventario.');
       const marketLocation = location ?? state.locations[0];
-      const maxUnits = Math.max(1, Math.min(action.maxUnits ?? 20, 40));
+      const requestedUnits = action.maxUnits ?? 20;
+      const maxUnits = Math.max(1, Math.min(MAX_RESOURCE_BATCH_UNITS, Math.floor(Number.isFinite(requestedUnits) ? requestedUnits : 20)));
       let soldStacks = 0;
       let soldUnits = 0;
       let total = 0;
       const soldNames: string[] = [];
-      for (const item of candidates.slice(0, 12)) {
+      for (const item of candidates) {
         if (soldUnits >= maxUnits) break;
         const current = state.player.inventory.find((candidate) => candidate.id === item.id);
         if (!current) continue;
@@ -1575,33 +1625,49 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         if (location.buildings.some((building) => building.type === buildingType)) return fail(state, `Este sector ya cuenta con un edificio de tipo «${buildingType}».`);
       }
 
-      state.player.inventory = consumeCraftingMaterials(state.player.inventory, recipe.materials);
+      const consumedResult = consumeCraftingMaterialsDetailed(state.player.inventory, recipe.materials);
+      state.player.inventory = consumedResult.items;
+      const variation = getCraftingVariation(consumedResult.consumed);
+      const usedMaterialNote = variation.usedLabels.length ? ` Usados: ${variation.usedLabels.slice(0, 3).join(', ')}${variation.usedLabels.length > 3 ? '…' : ''} (familia ${variation.dominantFamily}).` : '';
       if (recipe.output.kind === 'item') {
         const output = recipe.output;
         const crafted = generateItem(actionSeed(state, `craft:${recipe.id}`), output.category, env, state.player.level, location?.biomeId);
         crafted.name = output.name;
         crafted.subtype = output.subtype;
-        crafted.description = output.description;
+        crafted.description = `${output.description}${usedMaterialNote}`;
         crafted.quantity = output.quantity ?? 1;
         if (output.slot) crafted.slot = output.slot;
         if (output.stats) crafted.stats = { ...crafted.stats, ...output.stats };
         if (output.properties) crafted.properties = Array.from(new Set([...crafted.properties, ...output.properties]));
         crafted.properties = Array.from(new Set([...crafted.properties, 'fabricado']));
+        if (recipe.procedural && variation.statBonus > 0) {
+          const statKeys = Object.keys(crafted.stats);
+          for (const key of statKeys) {
+            if (typeof crafted.stats[key] === 'number' && !['usos', 'capacity', 'capacidad'].includes(key)) {
+              crafted.stats[key] = crafted.stats[key]! + variation.statBonus;
+            }
+          }
+        }
+        if (variation.dominantFamily !== 'mixto') crafted.properties = Array.from(new Set([...crafted.properties, `material:${variation.dominantFamily}`]));
         const workshopFabrication = locationHasService(location, 'fabricación');
         if (workshopFabrication) crafted.condition = Math.min(100, crafted.condition + 10);
+        crafted.condition = Math.min(100, crafted.condition + variation.conditionBonus);
+        crafted.value = Math.max(1, Math.round(crafted.value * variation.valueMultiplier));
         state.player.inventory = addItem(state.player.inventory, crafted);
         awardSkillExperience(state, ['artesanía', 'ingeniería', 'mecánica', 'electrónica'], 4);
         const workshopNote = workshopFabrication ? ' El taller modular mejora el acabado (+10 de condición inicial).' : '';
-        return advance(state, `Fabricación · ${recipe.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y produces ${crafted.quantity} ${crafted.name}.${workshopNote}`, undefined, 'accion');
+        const variationNote = variation.statBonus > 0 ? ` La calidad de los materiales aporta +${variation.statBonus} a las estadísticas del resultado.` : '';
+        return advance(state, `Fabricación · ${recipe.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y produces ${crafted.quantity} ${crafted.name}.${usedMaterialNote}${variationNote}${workshopNote}`, undefined, 'accion');
       }
 
       if (!location) return fail(state, 'No se encuentra el sector donde construir.');
       const output = recipe.output;
       const buildingSeed = actionSeed(state, `craft:${recipe.id}`);
       const building = buildCraftedBuilding(buildingSeed, output);
+      building.condition = Math.min(100, building.condition + variation.conditionBonus);
       location.buildings.push(building);
       awardSkillExperience(state, ['arquitectura', 'ingeniería', 'mecánica'], 4);
-      return advance(state, `Construcción · ${building.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y construyes ${building.name} en ${location.name}. Servicios: ${building.services.join(', ')}.`, undefined, 'descubrimiento');
+      return advance(state, `Construcción · ${building.name}`, `Consumes ${recipe.materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')} y construyes ${building.name} en ${location.name}. Servicios: ${building.services.join(', ')}.${usedMaterialNote}`, undefined, 'descubrimiento');
     }
     case 'research': {
       const exteriorMessage = (method: ResearchMethod) => method === 'information_theft'
@@ -1759,7 +1825,8 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);
       if (!item) return fail(state, 'El objeto ya no está disponible para desmontar.');
       if (Object.values(state.player.equipped).includes(item.id)) return fail(state, 'No puedes desmontar una pieza que llevas equipada.');
-      const detail = dismantleItemInPlace(state, item, env, location, item.category === 'carcasa' ? Math.floor(getSkill(state, ['electrónica', 'ingeniería', 'medicina']) / 4) : 0);
+      const quantity = Math.min(item.quantity, Math.max(1, Math.floor(action.quantity ?? 1)));
+      const detail = dismantleItemInPlace(state, item, env, location, item.category === 'carcasa' ? Math.floor(getSkill(state, ['electrónica', 'ingeniería', 'medicina']) / 4) : 0, quantity);
       return advance(state, `Desmantelamiento · ${item.name}`, detail);
     }
     case 'repairBatch': {
@@ -1778,20 +1845,30 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       return advance(state, `Reparación en lote · ${repaired} piezas`, `Reparas ${repaired} pieza(s) con una unidad de chatarra metálica cada una y recuperas hasta ${repairAmount} puntos de condición por pieza.`);
     }
     case 'dismantleBatch': {
-      const scope = action.scope ?? 'unequipped';
+      const scope = action.scope ?? (action.resourceCategory ? 'material' : 'unequipped');
       const equippedIds = new Set(Object.values(state.player.equipped));
       const candidates = state.player.inventory.filter((item) => {
         if (equippedIds.has(item.id)) return false;
-        if (scope === 'material') return item.category === 'material' || item.category === 'carcasa';
+        if (scope === 'material') {
+          const isResource = item.category === 'material' || item.category === 'carcasa';
+          return isResource && (!action.resourceCategory || resourceSubcategoryOf(item) === action.resourceCategory);
+        }
+        if (action.resourceCategory) return false;
         if (scope === 'unequipped') return item.category !== 'material';
         return true;
       });
-      if (!candidates.length) return fail(state, 'No hay objetos desmantelables para ese alcance.');
+      if (!candidates.length) return fail(state, 'No hay objetos desmantelables para ese alcance o categoría.');
       const notes: string[] = [];
-      for (const item of candidates.slice(0, 8)) {
-        notes.push(dismantleItemInPlace(state, item, env, location, item.category === 'carcasa' ? Math.floor(getSkill(state, ['electrónica', 'ingeniería', 'medicina']) / 4) : 0));
+      const requestedUnits = action.maxUnits ?? 8;
+      const maxUnits = Math.max(1, Math.min(MAX_RESOURCE_BATCH_UNITS, Math.floor(Number.isFinite(requestedUnits) ? requestedUnits : 8)));
+      let dismantledUnits = 0;
+      for (const item of candidates) {
+        if (dismantledUnits >= maxUnits) break;
+        const units = Math.min(item.quantity, maxUnits - dismantledUnits);
+        notes.push(dismantleItemInPlace(state, item, env, location, item.category === 'carcasa' ? Math.floor(getSkill(state, ['electrónica', 'ingeniería', 'medicina']) / 4) : 0, units));
+        dismantledUnits += units;
       }
-      return advance(state, `Desmantelamiento en lote · ${notes.length} piezas`, `Desmóntas ${notes.length} objeto(s): ${notes.join(' ')}`);
+      return advance(state, `Desmantelamiento en lote · ${dismantledUnits} unidades`, `Desmantelas ${dismantledUnits} unidad(es) en ${notes.length} referencia(s): ${notes.join(' ')}`);
     }
     case 'installCyberware': {
       const implant = state.player.inventory.find((candidate) => candidate.category === 'ciberware' && (!action.itemId || candidate.id === action.itemId));

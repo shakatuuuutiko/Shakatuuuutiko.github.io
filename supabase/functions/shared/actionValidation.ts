@@ -1,7 +1,8 @@
 import type { ActionBase, GameAction } from '../../../src/engine/actions.ts';
-import { CRAFTING_RECIPES } from '../../../src/engine/crafting.ts';
-import { RESEARCH_DOMAINS, RESEARCH_METHODS, getResearchRecipeIdFromBlueprint } from '../../../src/engine/research.ts';
+import { getRecipeById } from '../../../src/engine/crafting.ts';
+import { RESEARCH_DOMAINS, RESEARCH_METHODS, getResearchDomainForRecipe, getResearchRecipeIdFromBlueprint } from '../../../src/engine/research.ts';
 import { MAX_REPEAT_QUANTITY } from '../../../src/engine/repeat.ts';
+import { MAX_RESOURCE_BATCH_UNITS, RESOURCE_KINDS } from '../../../src/engine/resourceCategories.ts';
 
 type JsonRecord = Record<string, unknown>;
 type FieldType = 'string' | 'number';
@@ -50,14 +51,14 @@ const ACTION_SCHEMAS: Record<string, ActionSchema> = {
   collectCorpses: { required: {}, optional: {} },
   buy: { required: { itemKey: 'string' }, optional: { quantity: 'number' } },
   sell: { required: { itemId: 'string' }, optional: { quantity: 'number' } },
-  sellBatch: { required: {}, optional: { scope: 'string', maxUnits: 'number' } },
+  sellBatch: { required: {}, optional: { scope: 'string', maxUnits: 'number', resourceCategory: 'string' } },
   craft: { required: { recipeId: 'string' }, optional: {} },
   research: { required: { method: 'string' }, optional: { domain: 'string', targetId: 'string', projectId: 'string', blueprintId: 'string' } },
   repair: { required: { itemId: 'string' }, optional: {} },
   repairBatch: { required: {}, optional: {} },
   modify: { required: { itemId: 'string' }, optional: {} },
-  dismantle: { required: { itemId: 'string' }, optional: {} },
-  dismantleBatch: { required: {}, optional: { scope: 'string' } },
+  dismantle: { required: { itemId: 'string' }, optional: { quantity: 'number' } },
+  dismantleBatch: { required: {}, optional: { scope: 'string', maxUnits: 'number', resourceCategory: 'string' } },
   trainBatch: { required: {}, optional: {} },
   installCyberware: { required: {}, optional: { itemId: 'string' } },
   equip: { required: { itemId: 'string' }, optional: {} },
@@ -94,13 +95,18 @@ export function parseAction(value: unknown, depth = 0): GameAction {
   if (!schema) throw new ActionRequestError('Ese tipo de acción no está permitido.', 400);
 
   const clean: JsonRecord = { type: value.type };
+  const fieldMax = (key: string) => value.type === 'repeat' && key === 'quantity'
+    ? MAX_REPEAT_QUANTITY
+    : (key === 'maxUnits' || ((value.type === 'sell' || value.type === 'dismantle') && key === 'quantity'))
+      ? MAX_RESOURCE_BATCH_UNITS
+      : undefined;
   for (const [key, type] of Object.entries(schema.required)) {
-    validateField(key, value[key], type, value.type === 'repeat' && key === 'quantity' ? MAX_REPEAT_QUANTITY : undefined);
+    validateField(key, value[key], type, fieldMax(key));
     clean[key] = value[key];
   }
   for (const [key, type] of Object.entries(schema.optional)) {
     if (value[key] === undefined) continue;
-    validateField(key, value[key], type, value.type === 'repeat' && key === 'quantity' ? MAX_REPEAT_QUANTITY : undefined);
+    validateField(key, value[key], type, fieldMax(key));
     clean[key] = value[key];
   }
 
@@ -121,7 +127,7 @@ export function parseAction(value: unknown, depth = 0): GameAction {
   if (value.type === 'attack' && clean.style !== undefined && !['auto', 'ranged', 'melee'].includes(String(clean.style))) {
     throw new ActionRequestError('El estilo de combate no es válido.', 400);
   }
-  if (value.type === 'craft' && !CRAFTING_RECIPES.some((recipe) => recipe.id === clean.recipeId)) {
+  if (value.type === 'craft' && !getRecipeById(String(clean.recipeId))) {
     throw new ActionRequestError('La receta no es válida.', 400);
   }
   if (value.type === 'research') {
@@ -131,7 +137,7 @@ export function parseAction(value: unknown, depth = 0): GameAction {
     }
     if (clean.blueprintId !== undefined) {
       const recipeId = getResearchRecipeIdFromBlueprint(String(clean.blueprintId));
-      if (!recipeId || !CRAFTING_RECIPES.some((recipe) => recipe.id === recipeId && recipe.researchId !== undefined)) {
+      if (!recipeId || !getRecipeById(recipeId) || !getResearchDomainForRecipe(recipeId)) {
         throw new ActionRequestError('El plano de investigación no es válido.', 400);
       }
     }
@@ -157,6 +163,14 @@ export function parseAction(value: unknown, depth = 0): GameAction {
   }
   if (value.type === 'dismantleBatch' && clean.scope !== undefined && !['all', 'material', 'unequipped'].includes(String(clean.scope))) {
     throw new ActionRequestError('El alcance del desmantelamiento no es válido.', 400);
+  }
+  if ((value.type === 'sellBatch' || value.type === 'dismantleBatch') && clean.resourceCategory !== undefined) {
+    if (!RESOURCE_KINDS.includes(String(clean.resourceCategory) as (typeof RESOURCE_KINDS)[number])) {
+      throw new ActionRequestError('La categoría del recurso no es válida.', 400);
+    }
+    if (clean.scope !== undefined && clean.scope !== 'material') {
+      throw new ActionRequestError('Una categoría de recurso requiere alcance material.', 400);
+    }
   }
   return clean as unknown as GameAction;
 }

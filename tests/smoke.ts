@@ -6,7 +6,7 @@ import type { FieldActionPorts } from '../src/engine/fieldActionPorts';
 import { performGameAction, productionFieldActionPorts } from '../src/application/actions';
 import { advanceProductionWorld, productionWorldSimulationPorts } from '../src/application/world';
 import { isScarAccessible } from '../src/engine/scars';
-import { createInitialWorld, generateCreature, generateCreatureVariant, generateEncounter, generateItem, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldChunk, generateWorldEvent } from '../src/generation/generators';
+import { createInitialWorld, generateCreature, generateCreatureVariant, generateEncounter, generateItem, generateLocalFauna, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldChunk, generateWorldEvent } from '../src/generation/generators';
 import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
 import { getBiomeEnvironmentById, getBiomeIndexIds } from '../src/generation/biome-index';
 import { ANATOMY_PART_CATALOG, ANATOMY_SUBPART_CATALOG } from '../src/generation/catalog-fragments/anatomy';
@@ -23,7 +23,8 @@ import { isGroundedNarrativeExcerpt, isSafeNarrativeFlavor } from '../src/narrat
 import { migrateGameState } from '../src/persistence/save';
 import { parsePanelNavigation } from '../src/ui/commands';
 import { restoreLegacyPresentation } from '../src/ui/preferences';
-import { CRAFTING_RECIPES, getCraftingMaterialCount, getRecipeById } from '../src/engine/crafting';
+import { CRAFTING_RECIPES, getCraftingAvailability, getCraftingMaterialCount, getProceduralRecipe, getRecipeById, isProceduralRecipeId } from '../src/engine/crafting';
+import { createBeastCorpse, dismantleCorpseItem } from '../src/engine/fieldObjects';
 import { RESEARCH_DOMAINS, RESEARCH_METHODS, getBlueprintIdForRecipe, getBlueprintRecipeIds, getFieldResearchSources, getLegacyResearchRecipeIds, getResearchDomainForCreature, getResearchDomainForFaction, getResearchDomainForPlace, getResearchDomainForRecipe, getResearchOpportunities, getResearchPreview, getResearchRecipeIdFromBlueprint, getResearchRecipeIds, isBlueprintCompleted, resolveFieldResearchSource } from '../src/engine/research';
 import { filterAndSortInventory, resourceSubcategoryOf } from '../src/ui/inventoryFilters';
 import { GAME_SCHEMA_VERSION } from '../src/engine/types';
@@ -311,7 +312,12 @@ assert(emptyWorldComposeRejected, 'composing a world without chunks or legacy en
 const opportunityState = createInitialWorld('research-opportunity-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'research-opportunity-seed'));
 const gatedRecipes = CRAFTING_RECIPES.filter((recipe) => recipe.researchId !== undefined);
 const researchOpportunities = getResearchOpportunities(opportunityState, 'procedural');
-assert(researchOpportunities.length === gatedRecipes.length && new Set(researchOpportunities.map((blueprint) => blueprint.id)).size === researchOpportunities.length, 'procedural research must offer a unique blueprint for every gated recipe');
+assert(
+  researchOpportunities.length > gatedRecipes.length
+  && gatedRecipes.every((recipe) => researchOpportunities.some((blueprint) => blueprint.recipeIds.includes(recipe.id)))
+  && new Set(researchOpportunities.map((blueprint) => blueprint.id)).size === researchOpportunities.length,
+  'procedural research must offer a unique blueprint for every gated recipe plus fresh procedural blueprints',
+);
 assert(researchOpportunities.every((blueprint) => {
   const recipeId = blueprint.recipeIds[0];
   const recipe = recipeId ? getRecipeById(recipeId) : undefined;
@@ -2360,5 +2366,135 @@ malformedMedicineWorld.player.inventory.find((entry) => entry.id === fieldMedici
 const malformedMedicine = performAction(malformedMedicineWorld, { type: 'useItem', itemId: fieldMedicine.id });
 assert(malformedMedicine.state.player.health === 20 && malformedMedicine.state.player.inventory.find((entry) => entry.id === fieldMedicine.id)?.quantity === fieldMedicine.quantity, 'malformed negative medicine stats must not damage the player or consume the item');
 assert(parseAction({ type: 'useItem', itemId: fieldMedicine.id, targetId: careCreature.id }).type === 'useItem', 'multiplayer action validation must accept a medicine target creature');
+
+// Las órdenes de lote respetan cantidades exactas y clasifican recursos por categoría compartida con el inventario.
+const batchWorld = createInitialWorld('quantity-batch-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'quantity-batch-seed'));
+const batchLocation = batchWorld.locations.find((entry) => entry.id === batchWorld.currentLocationId)!;
+let batchSettlement = batchWorld.settlements.find((entry) => entry.locationId === batchLocation.id);
+if (!batchSettlement) {
+  batchSettlement = generateSettlement('quantity-batch-settlement', batchLocation.id, batchWorld.factions, batchLocation.biomeId);
+  batchWorld.settlements.push(batchSettlement);
+}
+batchLocation.settlementId = batchSettlement.id;
+batchWorld.player.inventory = batchWorld.player.inventory.filter((item) => item.category !== 'material' && item.category !== 'carcasa');
+const batchResource = (id: string, name: string, subtype: string, material: string, quantity: number): Item => ({
+  id, seed: id, name, category: 'material', subtype, rarity: 'comun', quality: 'estandar', condition: 100, quantity, value: 2, weight: 0.1,
+  stats: {}, properties: [], material, description: `${name} para pruebas de lote.`,
+});
+batchWorld.player.inventory.push(batchResource('batch-metal', 'Chatarra de metal', 'metal', 'metal', 1_000));
+batchWorld.player.inventory.push(batchResource('batch-bio', 'Biomaterial de micelio', 'biomaterial', 'biomaterial', 500));
+const sellAction100 = resolveCommand(batchWorld, 'vender recursos x100');
+assert(sellAction100.type === 'sellBatch' && sellAction100.scope === 'material' && sellAction100.maxUnits === 100, 'selling resources x100 must resolve to an exact 100-unit material batch');
+const soldHundred = performAction(batchWorld, sellAction100);
+assert(soldHundred.state.player.inventory.find((item) => item.id === 'batch-metal')?.quantity === 900 && soldHundred.state.player.inventory.find((item) => item.id === 'batch-bio')?.quantity === 500, 'selling resources x100 must leave the rest of each stack untouched');
+const metalAction = resolveCommand(soldHundred.state, 'vender metal x75');
+assert(metalAction.type === 'sellBatch' && metalAction.scope === 'material' && metalAction.resourceCategory === 'metal' && metalAction.maxUnits === 75, 'selling a resource category x75 must resolve only that category and quantity');
+const soldMetal = performAction(soldHundred.state, metalAction);
+assert(soldMetal.state.player.inventory.find((item) => item.id === 'batch-metal')?.quantity === 825 && soldMetal.state.player.inventory.find((item) => item.id === 'batch-bio')?.quantity === 500, 'category sales must not take resources from other categories');
+const creditsBeforeDismantle = soldMetal.state.player.credits;
+const dismantleAction = resolveCommand(soldMetal.state, 'desmantelar biomateriales x120');
+assert(dismantleAction.type === 'dismantleBatch' && dismantleAction.scope === 'material' && dismantleAction.resourceCategory === 'bio' && dismantleAction.maxUnits === 120, 'dismantling a resource category x120 must resolve to a dismantle action with exact quantity');
+const dismantledBio = performAction(soldMetal.state, dismantleAction);
+assert(dismantledBio.heading.includes('Desmantelamiento') && dismantledBio.state.player.credits === creditsBeforeDismantle, 'dismantling resources must remain dismantling and must not credit a sale');
+assert(dismantledBio.state.player.inventory.find((item) => item.id === 'batch-bio')?.quantity === 380 && dismantledBio.state.player.inventory.find((item) => item.id === 'batch-metal')?.quantity === 825, 'dismantling a category must consume only the requested units from that category');
+const validatedLargeBatch = parseAction({ type: 'sellBatch', scope: 'material', resourceCategory: 'metal', maxUnits: 1_000 });
+assert(validatedLargeBatch.type === 'sellBatch' && validatedLargeBatch.maxUnits === 1_000, 'multiplayer validation must allow explicit batch counts above the old 40-unit limit');
+let invalidResourceCategoryRejected = false;
+try { parseAction({ type: 'dismantleBatch', scope: 'material', resourceCategory: 'unknown', maxUnits: 100 }); } catch (error) { invalidResourceCategoryRejected = error instanceof ActionRequestError; }
+assert(invalidResourceCategoryRejected, 'multiplayer validation must reject unknown resource categories');
+
+// Integración procedural: fabricación por familia de material, variación por calidad y resultados dependientes de materiales.
+const genericMetalWorld = createInitialWorld('generic-metal-craft-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'generic-metal-craft-seed'));
+genericMetalWorld.player.inventory = genericMetalWorld.player.inventory.filter((item) => item.category !== 'material');
+const genericMetal: Item = {
+  id: 'generic-metal-stack', seed: 'generic-metal-stack', name: 'Aleación recuperada de vigas', category: 'material', subtype: 'aleacion_recuperada',
+  rarity: 'raro', quality: 'refinada', condition: 100, quantity: 2, value: 12, weight: 0.4, stats: {},
+  properties: ['familia:metal', 'aleación de vigas'], material: 'aleación de vigas', description: 'Metal genérico de prueba.',
+};
+genericMetalWorld.player.inventory.push(genericMetal);
+assert(getCraftingMaterialCount(genericMetalWorld.player.inventory, 'metal') === 2 && getCraftingAvailability(getRecipeById('ammo_pack')!, genericMetalWorld.player.inventory).available, 'crafting must accept any metal-family material for generic metal recipes');
+const genericMetalCraft = performAction(genericMetalWorld, { type: 'craft', recipeId: 'ammo_pack' });
+assert(genericMetalCraft.state.player.inventory.some((item) => item.subtype === 'municion_recuperada') && !genericMetalCraft.state.player.inventory.some((item) => item.id === genericMetal.id), 'generic metal crafting must consume the substituted material and produce the recipe output');
+
+const variationBase = createInitialWorld('crafting-variation-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'crafting-variation-seed'));
+variationBase.player.inventory = variationBase.player.inventory.filter((item) => item.category !== 'material');
+variationBase.unlockedRecipeIds = Array.from(new Set([...variationBase.unlockedRecipeIds, 'field_patch']));
+const makeFibreStack = (id: string, rarity: Item['rarity'], quality: Item['quality']): Item => ({
+  id, seed: id, name: `Fibra ${quality}`, category: 'material', subtype: 'fibra_prueba', rarity, quality, condition: 100, quantity: 2,
+  value: 5, weight: 0.2, stats: {}, properties: ['familia:fibra'], material: 'fibra vegetal', description: 'Fibra de prueba.',
+});
+const lowVariationWorld = structuredClone(variationBase);
+lowVariationWorld.player.inventory.push(makeFibreStack('low-fibre', 'comun', 'improvisada'));
+const highVariationWorld = structuredClone(variationBase);
+highVariationWorld.player.inventory.push(makeFibreStack('high-fibre', 'epico', 'refinada'));
+const lowCraft = performAction(lowVariationWorld, { type: 'craft', recipeId: 'field_patch' });
+const highCraft = performAction(highVariationWorld, { type: 'craft', recipeId: 'field_patch' });
+const lowPatch = lowCraft.state.player.inventory.find((item) => item.subtype === 'parche_campo');
+const highPatch = highCraft.state.player.inventory.find((item) => item.subtype === 'parche_campo');
+assert(lowPatch && highPatch && highPatch.value > lowPatch.value && highPatch.condition >= lowPatch.condition, 'crafted outcomes must vary with the rarity and quality of the actual materials consumed');
+assert(highPatch.description.includes('Usados:') && highPatch.properties.includes('material:fibra'), 'crafted outcomes must record the materials and dominant family used');
+
+const infiniteResearchWorld = createInitialWorld('infinite-procedural-research-seed', createCharacter('Nara Voss', 'Técnico de ruinas', 'infinite-procedural-research-seed'));
+const firstProceduralOpportunity = getResearchOpportunities(infiniteResearchWorld, 'procedural', 'herramientas').find((blueprint) => isProceduralRecipeId(blueprint.recipeIds[0] ?? ''));
+assert(firstProceduralOpportunity, 'procedural research must expose generated blueprints before the base catalog is exhausted');
+const firstProceduralId = firstProceduralOpportunity.recipeIds[0]!;
+const firstProceduralRecipe = getProceduralRecipe(firstProceduralId);
+assert(firstProceduralRecipe && firstProceduralRecipe.procedural === true, 'procedural recipe ids must resolve deterministically to craftable recipes');
+const firstProceduralStart = performAction(infiniteResearchWorld, { type: 'research', method: 'procedural', domain: 'herramientas', blueprintId: firstProceduralOpportunity.id });
+assert(firstProceduralStart.state.researchProjects.some((project) => project.blueprintId === firstProceduralOpportunity.id && project.status === 'active'), 'generated procedural blueprints must start timed research projects');
+const unlockedProceduralWorld = structuredClone(firstProceduralStart.state);
+unlockedProceduralWorld.unlockedRecipeIds = Array.from(new Set([...unlockedProceduralWorld.unlockedRecipeIds, firstProceduralId]));
+unlockedProceduralWorld.researchProjects = unlockedProceduralWorld.researchProjects.filter((project) => project.blueprintId !== firstProceduralOpportunity.id);
+const secondProceduralOpportunity = getResearchOpportunities(unlockedProceduralWorld, 'procedural', 'herramientas').find((blueprint) => isProceduralRecipeId(blueprint.recipeIds[0] ?? '') && blueprint.recipeIds[0] !== firstProceduralId);
+assert(secondProceduralOpportunity && getRecipeById(secondProceduralOpportunity.recipeIds[0]!)?.procedural === true, 'unlocking one procedural blueprint must expose a new distinct procedural blueprint for endless research');
+const requiredMaterials: Record<string, number> = {};
+for (const material of firstProceduralRecipe.materials) requiredMaterials[material.key] = (requiredMaterials[material.key] ?? 0) + material.amount;
+setCraftingMaterials(unlockedProceduralWorld, requiredMaterials);
+const proceduralCraftOutcome = performAction(unlockedProceduralWorld, { type: 'craft', recipeId: firstProceduralId });
+const proceduralCrafted = proceduralCraftOutcome.state.player.inventory.find((item) => item.properties.includes('fabricado') && item.subtype.startsWith('proc_'));
+assert(proceduralCrafted, 'unlocked procedural recipes must craft their generated output through the normal crafting action');
+assert(proceduralCrafted.description.includes('Usados:') && proceduralCrafted.properties.some((property) => property.startsWith('material:')), 'procedural crafted items must carry material-aware variation data');
+
+// Botín anatómico: los restos de una criatura producen partes coherentes con su anatomía y utilizables como materiales.
+let anatomicalCreature = generateCreature('anatomy-loot-probe-0', 'neon', 'anatomy-location', undefined);
+for (let attempt = 1; attempt < 80; attempt += 1) {
+  const candidate = generateCreature(`anatomy-loot-probe-${attempt}`, 'neon', 'anatomy-location', undefined);
+  const candidateAnatomyText = JSON.stringify(candidate.anatomy ?? []).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  if (/(garra|ala|caparaz|colmillo|placas|piel)/.test(candidateAnatomyText)) { anatomicalCreature = candidate; break; }
+}
+const anatomicalCorpse = createBeastCorpse(anatomicalCreature, 'anatomy-corpse-seed', 'anatomy-location', 'Sector anatómico');
+const anatomicalPartTags = anatomicalCorpse.properties.filter((property) => property.startsWith('parte:'));
+assert(anatomicalPartTags.length > 0, 'beast corpses must record anatomy-derived loot tags');
+const anatomicalLoot = dismantleCorpseItem(anatomicalCorpse, 0, 1);
+const anatomicalParts = anatomicalLoot.filter((item) => item.properties.includes('parte anatomica'));
+assert(anatomicalParts.length >= anatomicalPartTags.length && anatomicalParts.some((item) => item.name.startsWith('Garras de ') || item.name.startsWith('Alas de ') || item.name.startsWith('Caparazón de ') || item.name.startsWith('Colmillos de ') || item.name.startsWith('Placas de ') || item.name.startsWith('Piel de ')), 'dismantled corpses must yield body parts named after the creature anatomy');
+for (const part of anatomicalParts) {
+  assert(part.properties.some((property) => property.startsWith('familia:')), 'anatomy loot must carry an explicit craftable material family');
+  const family = part.properties.find((property) => property.startsWith('familia:'))!.slice('familia:'.length);
+  assert(getCraftingMaterialCount([part], family) >= part.quantity, 'anatomy loot must be usable as generic material of its family');
+}
+assert(anatomicalLoot.some((item) => item.subtype === 'muestra_bestia'), 'corpse dismantling must keep the biological tissue output');
+
+// Lugares procedurales: recursos locales generados por sitio que alimentan la recolección y el crafteo.
+const proceduralSite = generateLocation('procedural-site-resource-seed');
+assert(proceduralSite.resources.some((resource) => resource.endsWith(`de ${proceduralSite.biomeName}`)), 'generated locations must include procedural site resource nodes tied to their biome');
+const siteMaterial = generateResource('site-resource-probe', proceduralSite.environment, 1, proceduralSite.biomeId, proceduralSite.resources);
+assert(proceduralSite.resources.includes(siteMaterial.material) && siteMaterial.properties.some((property) => property.startsWith('familia:')), 'site gathering must draw from local resources and expose a material family');
+const forageSiteWorld = createInitialWorld('site-forage-seed', createCharacter('Nara Voss', 'Cazador de Cicatrices', 'site-forage-seed'));
+const forageSiteLocation = forageSiteWorld.locations.find((location) => location.id === forageSiteWorld.currentLocationId)!;
+forageSiteWorld.player.attributes.ingenio = 1_000;
+for (const skill of forageSiteWorld.player.skills) skill.rank = 20;
+const forageBeforeIds = new Set(forageSiteWorld.player.inventory.map((item) => item.id));
+const forageSiteOutcome = performAction(forageSiteWorld, { type: 'forage' });
+const forageSiteMaterial = forageSiteOutcome.state.player.inventory.find((item) => !forageBeforeIds.has(item.id));
+assert(!forageSiteMaterial || (forageSiteMaterial.category === 'material' && forageSiteMaterial.properties.includes('recurso contextual') && forageSiteLocation.resources.includes(forageSiteMaterial.material)), 'foraging in a sector must recover material tied to that location resources when successful');
+const faunaA = generateLocalFauna('local-variety-seed-a', 'neon', 'local-variety-location', 0);
+const faunaB = generateLocalFauna('local-variety-seed-a', 'neon', 'local-variety-location', 0);
+assert(JSON.stringify(faunaA) === JSON.stringify(faunaB), 'local fauna generation with individual variants must remain deterministic');
+let variedLocalFauna = false;
+for (let attempt = 0; attempt < 40 && !variedLocalFauna; attempt += 1) {
+  variedLocalFauna = generateLocalFauna(`local-variety-probe-${attempt}`, 'neon', 'local-variety-location', 0).some((creature) => creature.variant !== 'fenotipo basal');
+}
+assert(variedLocalFauna, 'local fauna populations must include procedural individual variants within the same zone');
 
 console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation; base and outpost system; vehicle use/repair/appropriate/investigate/recycle; local-map action wiring; v12→v13 schema migration.');

@@ -1,4 +1,6 @@
-import type { Building, Item, ItemCategory } from './types';
+import type { Building, Item, ItemCategory, ResearchDomain } from './types';
+import { createRng, hashSeed, intBetween, pick } from './random';
+import { resourceSubcategoryOf, type ResourceKind } from './resourceCategories';
 
 export interface CraftingMaterial {
   key: string;
@@ -32,6 +34,10 @@ export interface CraftingRecipe {
   materials: CraftingMaterial[];
   output: ItemRecipeOutput | BuildingRecipeOutput;
   researchId?: string;
+  /** True when the recipe and its blueprint are generated procedurally from its id. */
+  procedural?: boolean;
+  /** Relative power tier of a procedural recipe. */
+  tier?: number;
 }
 
 export const CRAFTING_RECIPES: readonly CraftingRecipe[] = [
@@ -226,13 +232,51 @@ function normalize(value: string): string {
   return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 }
 
-export function getCraftingMaterialCount(items: readonly Item[], key: string): number {
+const MATERIAL_KEY_KINDS: Readonly<Record<string, ResourceKind>> = {
+  metal: 'metal',
+  metales: 'metal',
+  ceramica: 'ceramica',
+  fibra: 'fibra',
+  fibras: 'fibra',
+  bio: 'bio',
+  biomaterial: 'bio',
+  biomateriales: 'bio',
+  polimero: 'polimero',
+  polimeros: 'polimero',
+  circuito: 'circuito',
+  circuitos: 'circuito',
+  municion: 'municion',
+  piezas: 'piezas',
+  reactivo: 'bio',
+  reactivos: 'bio',
+};
+
+const ANATOMY_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  colmillo: ['colmillo', 'garra', 'cuerno', 'aguijon', 'diente', 'parte anatomica', 'muestra de bestia'],
+  garra: ['garra', 'colmillo', 'uña', 'pinza', 'parte anatomica', 'muestra de bestia'],
+  caparazon: ['caparazon', 'placas', 'coraza', 'escama', 'blindaje', 'parte anatomica', 'muestra de bestia'],
+  ala: ['ala', 'elitro', 'pluma', 'membrana de vuelo', 'parte anatomica', 'muestra de bestia'],
+  muestra: ['muestra de bestia', 'parte anatomica', 'bio'],
+};
+
+/** Resolves whether an item can satisfy a crafting material key, including generic material families. */
+export function itemMatchesCraftingMaterial(item: Item, key: string): boolean {
+  if (item.category !== 'material') return false;
   const normalizedKey = normalize(key);
-  return items.reduce((total, item) => {
-    if (item.category !== 'material') return total;
-    const searchable = normalize(`${item.name} ${item.subtype} ${item.material} ${item.properties.join(' ')}`);
-    return searchable.includes(normalizedKey) ? total + item.quantity : total;
-  }, 0);
+  const searchable = normalize(`${item.name} ${item.subtype} ${item.material} ${item.properties.join(' ')}`);
+  if (searchable.includes(normalizedKey)) return true;
+  const kind = MATERIAL_KEY_KINDS[normalizedKey];
+  if (kind && resourceSubcategoryOf(item) === kind) return true;
+  const aliases = ANATOMY_ALIASES[normalizedKey];
+  if (aliases) {
+    const kind = resourceSubcategoryOf(item);
+    if (kind === 'bio' && aliases.some((alias) => searchable.includes(normalize(alias)))) return true;
+  }
+  return false;
+}
+
+export function getCraftingMaterialCount(items: readonly Item[], key: string): number {
+  return items.reduce((total, item) => itemMatchesCraftingMaterial(item, key) ? total + item.quantity : total, 0);
 }
 
 export function getCraftingAvailability(recipe: CraftingRecipe, items: readonly Item[]): { available: boolean; missing: CraftingMaterial[] } {
@@ -241,19 +285,235 @@ export function getCraftingAvailability(recipe: CraftingRecipe, items: readonly 
 }
 
 export function consumeCraftingMaterials(items: Item[], materials: readonly CraftingMaterial[]): Item[] {
+  return consumeCraftingMaterialsDetailed(items, materials).items;
+}
+
+export interface ConsumedCraftingEntry {
+  item: Item;
+  amount: number;
+}
+
+/** Consumes recipe inputs and returns which objects were used, enabling material-aware crafted outcomes. */
+export function consumeCraftingMaterialsDetailed(
+  items: Item[],
+  materials: readonly CraftingMaterial[],
+): { items: Item[]; consumed: ConsumedCraftingEntry[] } {
   let remainingItems = items;
+  const consumed: ConsumedCraftingEntry[] = [];
   for (const material of materials) {
     let remaining = material.amount;
     remainingItems = remainingItems.flatMap((item) => {
-      if (remaining <= 0 || item.category !== 'material') return [item];
-      const searchable = normalize(`${item.name} ${item.subtype} ${item.material} ${item.properties.join(' ')}`);
-      if (!searchable.includes(normalize(material.key))) return [item];
-      const consumed = Math.min(item.quantity, remaining);
-      remaining -= consumed;
-      return item.quantity > consumed ? [{ ...item, quantity: item.quantity - consumed }] : [];
+      if (remaining <= 0 || !itemMatchesCraftingMaterial(item, material.key)) return [item];
+      const used = Math.min(item.quantity, remaining);
+      remaining -= used;
+      consumed.push({ item, amount: used });
+      return item.quantity > used ? [{ ...item, quantity: item.quantity - used }] : [];
     });
   }
-  return remainingItems;
+  return { items: remainingItems, consumed };
+}
+
+const RARITY_SCORE: Readonly<Record<string, number>> = {
+  comun: 0,
+  poco_comun: 1,
+  raro: 2,
+  epico: 3,
+  anomalo: 4,
+  reliquia: 5,
+};
+
+const QUALITY_SCORE: Readonly<Record<string, number>> = {
+  improvisada: 0,
+  estandar: 1,
+  refinada: 2,
+  experimental: 3,
+};
+
+export interface CraftVariation {
+  statBonus: number;
+  conditionBonus: number;
+  valueMultiplier: number;
+  usedLabels: string[];
+  dominantFamily: ResourceKind | 'mixto';
+}
+
+/** Derives deterministic-ish crafting variation from the quality, rarity and families of consumed objects. */
+export function getCraftingVariation(consumed: readonly ConsumedCraftingEntry[]): CraftVariation {
+  if (!consumed.length) return { statBonus: 0, conditionBonus: 0, valueMultiplier: 1, usedLabels: [], dominantFamily: 'mixto' };
+  const counts = new Map<ResourceKind, number>();
+  let rarityTotal = 0;
+  let qualityTotal = 0;
+  let weight = 0;
+  for (const entry of consumed) {
+    const family = resourceSubcategoryOf(entry.item);
+    counts.set(family, (counts.get(family) ?? 0) + entry.amount);
+    rarityTotal += (RARITY_SCORE[entry.item.rarity] ?? 0) * entry.amount;
+    qualityTotal += (QUALITY_SCORE[entry.item.quality] ?? 1) * entry.amount;
+    weight += entry.amount;
+  }
+  const dominantFamily = [...counts.entries()].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))[0]?.[0] ?? 'mixto';
+  const varieties = counts.size;
+  const statBonus = Math.max(0, Math.min(4, Math.round(rarityTotal / Math.max(1, weight) + (varieties > 1 ? 1 : 0))));
+  const conditionBonus = Math.max(0, Math.min(15, Math.round(4 + qualityTotal / Math.max(1, weight) * 4)));
+  const valueMultiplier = 1 + statBonus * 0.08;
+  const usedLabels = [...new Set(consumed.map((entry) => entry.item.name))];
+  return { statBonus, conditionBonus, valueMultiplier, usedLabels, dominantFamily };
+}
+
+const PROCEDURAL_RECIPE_PATTERN = /^proc-(armamento|proteccion|herramientas|ciberware|arquitectura|medicina)-(\d+)-([a-z0-9]+)$/;
+
+export function isProceduralRecipeId(recipeId: string): boolean {
+  return PROCEDURAL_RECIPE_PATTERN.test(recipeId);
+}
+
+/** Returns the domain encoded in a procedural recipe id. */
+export function getProceduralRecipeDomain(recipeId: string): ResearchDomain | undefined {
+  const match = PROCEDURAL_RECIPE_PATTERN.exec(recipeId);
+  return match ? (match[1] as ResearchDomain) : undefined;
+}
+
+/** Builds a deterministic unique procedural recipe id for a world seed, domain and discovery index. */
+export function nextProceduralRecipeId(seed: string | number, domain: ResearchDomain, index: number): string {
+  const safeIndex = Math.max(0, Math.floor(index));
+  const tag = hashSeed(`${String(seed)}:${domain}:${safeIndex}`).toString(36).padStart(7, '0').slice(0, 7);
+  return `proc-${domain}-${safeIndex}-${tag}`;
+}
+
+const PROCEDURAL_NOUNS: Readonly<Record<ResearchDomain, readonly string[]>> = {
+  armamento: ['Filo', 'Cuchilla', 'Lanza', 'Martillo', 'Hacha', 'Estoque', 'Maza', 'Guadaña'],
+  proteccion: ['Coraza', 'Arnés', 'Malla', 'Casco', 'Escudo', 'Caparazón', 'Chaleco', 'Greba'],
+  herramientas: ['Sonda', 'Llave', 'Kit', 'Analizador', 'Baliza', 'Faro', 'Bastón', 'Módulo'],
+  ciberware: ['Interfaz', 'Implante', 'Puerto', 'Regulador', 'Nervio', 'Óptica', 'Núcleo', 'Filtro'],
+  arquitectura: ['Refugio', 'Taller', 'Módulo', 'Pabellón', 'Búnker', 'Estación', 'Anclaje', 'Cúpula'],
+  medicina: ['Sérum', 'Parche', 'Sellador', 'Bálsamo', 'Cápsula', 'Suero', 'Inyección', 'Emulsión'],
+};
+
+const PROCEDURAL_MATERIALS: Readonly<Record<ResearchDomain, readonly ResourceKind[]>> = {
+  armamento: ['metal', 'ceramica', 'fibra', 'piezas', 'circuito'],
+  proteccion: ['metal', 'ceramica', 'fibra', 'polimero', 'bio'],
+  herramientas: ['metal', 'circuito', 'piezas', 'polimero'],
+  ciberware: ['circuito', 'metal', 'polimero', 'bio'],
+  arquitectura: ['metal', 'fibra', 'ceramica', 'polimero', 'piezas'],
+  medicina: ['bio', 'fibra', 'polimero', 'ceramica'],
+};
+
+const PROCEDURAL_TRAITS: readonly string[] = [
+  'de aleación resonante', 'de fibra trenzada', 'de cerámica reactiva', 'de biomaterial estabilizado',
+  'de circuito adaptativo', 'de polímero conductor', 'de piezas recicladas', 'de matriz compuesta',
+  'de fase templada', 'de núcleo reciclado', 'de membrana viva', 'de anclaje reforzado',
+];
+
+const PROCEDURAL_SUFFIXES: readonly string[] = [
+  'de campo', 'de asalto', 'de prospección', 'de contención', 'de umbral', 'de rescate',
+  'de campaña', 'de taller', 'de emergencia', 'de extracción', 'de frontera', 'de precisión',
+];
+
+/** Generates a fully deterministic procedural recipe from its id; unknown ids return undefined. */
+export function getProceduralRecipe(recipeId: string): CraftingRecipe | undefined {
+  const match = PROCEDURAL_RECIPE_PATTERN.exec(recipeId);
+  if (!match) return undefined;
+  const domain = match[1] as ResearchDomain;
+  const index = Math.max(0, Number.parseInt(match[2]!, 10) || 0);
+  const rng = createRng(recipeId);
+  const tier = 1 + Math.min(9, Math.floor(index / 4));
+  const nouns = PROCEDURAL_NOUNS[domain];
+  const noun = pick(rng, nouns);
+  const trait = pick(rng, PROCEDURAL_TRAITS);
+  const suffix = pick(rng, PROCEDURAL_SUFFIXES);
+  const name = `${noun} ${trait} ${suffix}`;
+  const familyPool = PROCEDURAL_MATERIALS[domain];
+  const primary = pick(rng, familyPool);
+  const secondaryPool = familyPool.filter((entry) => entry !== primary);
+  const secondary = pick(rng, secondaryPool.length ? secondaryPool : familyPool);
+  const tertiaryPool = familyPool.filter((entry) => entry !== primary && entry !== secondary);
+  const tertiary = tier >= 3 && tertiaryPool.length && rng() < 0.6 ? pick(rng, tertiaryPool) : undefined;
+  const materials: CraftingMaterial[] = [
+    { key: primary, amount: 2 + Math.min(4, Math.floor(tier / 2)) },
+    { key: secondary, amount: 1 + Math.floor(tier / 3) },
+    ...(tertiary ? [{ key: tertiary, amount: 1 }] : []),
+  ];
+  const tierLabel = tier >= 7 ? 'prototipo de umbral' : tier >= 4 ? 'diseño avanzado' : 'diseño de campo';
+  const description = `${tierLabel} generado a partir de ${primary}${tertiary ? `, ${secondary} y ${tertiary}` : ` y ${secondary}`}; combina principios de ${domain} en una variante ${trait.replace(/^de /, '')}.`;
+  if (domain === 'arquitectura' && rng() < 0.45) {
+    const services = [pick(rng, ['descanso', 'refugio', 'almacenamiento']), pick(rng, ['taller', 'fabricación', 'reparación', 'análisis'])];
+    return {
+      id: recipeId, name, description, materials, researchId: `proc-${domain}`, procedural: true, tier,
+      output: {
+        kind: 'building',
+        type: `proc_${hashSeed(recipeId).toString(36)}`,
+        name,
+        description: `${description} Estructura desplegable con servicios de ${services.join(' y ')}.`,
+        services: [...new Set(services)],
+      },
+    };
+  }
+  let category: ItemCategory = 'herramienta';
+  let slot: Item['slot'] | undefined = 'herramienta';
+  const stats: Record<string, number> = {};
+  const properties: string[] = [domain, tierLabel.replace(/\s+/g, '_')];
+  if (domain === 'armamento') {
+    category = 'arma';
+    slot = 'arma';
+    stats.damage = 2 + tier + intBetween(rng, 0, 1);
+    stats.precision = 1 + Math.floor(tier / 2);
+    properties.push('cuerpo a cuerpo', 'corte cinético', `familia ${primary}`);
+  } else if (domain === 'proteccion') {
+    category = 'armadura';
+    slot = noun === 'Casco' || noun === 'Escudo' ? 'cabeza' : 'torso';
+    stats.defense = 2 + tier + intBetween(rng, 0, 1);
+    stats.resistencia = 1 + Math.floor(tier / 2);
+    properties.push('protección modular', `familia ${primary}`);
+  } else if (domain === 'herramientas') {
+    category = rng() < 0.35 ? 'dispositivo' : 'herramienta';
+    slot = category === 'herramienta' ? 'herramienta' : undefined;
+    stats.ingenio = 1 + Math.floor(tier / 2);
+    if (category === 'herramienta') stats.utilidad = 1 + tier;
+    properties.push('reparable', 'prospección', `familia ${primary}`);
+  } else if (domain === 'ciberware') {
+    category = 'ciberware';
+    slot = 'implante';
+    stats.carga_cibernetica = 1 + Math.floor(tier / 4);
+    stats[primary === 'bio' ? 'sintonia' : 'ingenio'] = 1 + Math.floor(tier / 3);
+    properties.push('neural', 'modular', `familia ${primary}`);
+  } else {
+    category = 'consumible';
+    slot = undefined;
+    stats.heal = 10 + tier * 5 + intBetween(rng, 0, 4);
+    stats.usos = 1;
+    properties.push('primeros auxilios', 'biofibras', `familia ${primary}`);
+  }
+  const quantity = category === 'consumible' ? 1 + Math.floor(tier / 3) : 1;
+  return {
+    id: recipeId,
+    name,
+    description,
+    materials,
+    researchId: `proc-${domain}`,
+    procedural: true,
+    tier,
+    output: {
+      kind: 'item',
+      category,
+      name,
+      subtype: `proc_${domain}_${hashSeed(recipeId).toString(36)}`,
+      description: `${description} Fabricado con ${materials.map((entry) => `${entry.amount} ${entry.key}`).join(', ')}.`,
+      quantity,
+      ...(slot ? { slot } : {}),
+      stats,
+      properties,
+    },
+  };
+}
+
+/** Static catalog plus the procedural recipes the character has unlocked. */
+export function getCraftingRecipesForState(unlockedRecipeIds: readonly string[] = []): CraftingRecipe[] {
+  const recipes = [...CRAFTING_RECIPES];
+  for (const id of new Set(unlockedRecipeIds)) {
+    if (!isProceduralRecipeId(id)) continue;
+    const recipe = getProceduralRecipe(id);
+    if (recipe) recipes.push(recipe);
+  }
+  return recipes;
 }
 
 export function isRecipeUnlocked(recipe: CraftingRecipe, unlockedRecipeIds: readonly string[]): boolean {
@@ -261,7 +521,9 @@ export function isRecipeUnlocked(recipe: CraftingRecipe, unlockedRecipeIds: read
 }
 
 export function getRecipeById(recipeId: string): CraftingRecipe | undefined {
-  return CRAFTING_RECIPES.find((recipe) => recipe.id === recipeId);
+  const catalogRecipe = CRAFTING_RECIPES.find((recipe) => recipe.id === recipeId);
+  if (catalogRecipe) return catalogRecipe;
+  return isProceduralRecipeId(recipeId) ? getProceduralRecipe(recipeId) : undefined;
 }
 
 export function getRecipeBuildingOutput(recipe: CraftingRecipe): BuildingRecipeOutput | undefined {
