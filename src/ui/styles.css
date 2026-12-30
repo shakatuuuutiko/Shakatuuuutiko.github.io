@@ -1254,3 +1254,444 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   .nexo-orbit, .nexo-prism, .nexo-stargate { right: -38%; }
   .nav-item:hover { transform: none; }
 }
+
+/* ==========================================================================
+   Visual experience v2 — signal console polish
+   Ambient depth, fluid motion, interactive sliders and comfortable density.
+   ========================================================================== */
+:root {
+  --ease-out: cubic-bezier(.22, .8, .3, 1);
+  --ease-spring: cubic-bezier(.34, 1.4, .64, 1);
+  --shadow-soft: 0 8px 26px rgba(0, 0, 0, .28);
+  --shadow-deep: 0 26px 80px rgba(0, 0, 0, .5);
+  --density: 1;
+  --fx: .7;
+}
+
+body { background: radial-gradient(ellipse at 50% -10%, #0d1f28 0%, #080d13 46%, #060a0f 100%); }
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(ellipse at 78% 12%, rgba(71, 232, 193, .055), transparent 46%),
+    radial-gradient(ellipse at 12% 82%, rgba(226, 72, 155, .045), transparent 44%),
+    linear-gradient(rgba(150, 194, 205, .028) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(150, 194, 205, .028) 1px, transparent 1px);
+  background-size: auto, auto, 48px 48px, 48px 48px;
+  mask-image: radial-gradient(ellipse at 50% 40%, #000 25%, transparent 85%);
+}
+#root { position: relative; z-index: 1; }
+
+/* Ambient scanline + vignette driven by the signal intensity preference */
+.game-shell { position: relative; isolation: isolate; }
+.game-shell::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 50% 50%, transparent 58%, rgba(0, 0, 0, .32) 100%),
+    repeating-linear-gradient(180deg, rgba(170, 230, 225, .045) 0 1px, transparent 1px 4px);
+  opacity: calc(var(--fx, .7) * .65);
+  animation: scan-drift 14s linear infinite;
+}
+@keyframes scan-drift {
+  from { background-position: 0 0, 0 0; }
+  to { background-position: 0 0, 0 16px; }
+}
+
+/* Typography and legibility */
+.main-heading h1 {
+  background: linear-gradient(100deg, #f4fbf9 10%, #a9d8d0 95%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  letter-spacing: .02em;
+}
+.section-intro p { font-size: 13px; line-height: 1.78; color: #8fa2a5; }
+.item-info > p { font-size: 13px; line-height: 1.6; color: #98a9ac; }
+.journal-body p { font-size: 14px; line-height: 1.78; }
+.mission-card > p { font-size: 13px; line-height: 1.72; }
+.craft-recipe-copy > p { font-size: 13px; line-height: 1.62; }
+.item-attrs, .creature-details, .faction-stats, .scar-details { line-height: 1.5; }
+.badge, .price-cell, .sell-row b, .progression-level, .expedition-data b, .quick-stats b, .stat-bar-label b,
+.batch-count, .slider-control label b, .research-project-status b, .last-roll b, .command-cooldown-row b {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Topbar and rails: depth, blur and soft separation */
+.topbar {
+  background: linear-gradient(180deg, rgba(11, 19, 27, .95), rgba(8, 13, 19, .88));
+  border-bottom-color: rgba(150, 194, 205, .16);
+  box-shadow: 0 10px 34px rgba(0, 0, 0, .3);
+  backdrop-filter: blur(18px) saturate(120%);
+}
+.left-rail { background: linear-gradient(180deg, rgba(11, 19, 27, .55), transparent 28%); }
+.right-rail { background: linear-gradient(180deg, rgba(11, 19, 27, .4), transparent 30%); }
+.panel-card {
+  border-radius: 2px;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, .025) inset, var(--shadow-soft);
+  transition: border-color .2s var(--ease-out), box-shadow .22s var(--ease-out), transform .2s var(--ease-out);
+}
+.panel-card:hover { border-color: rgba(155, 207, 213, .22); }
+
+/* Navigation microinteractions */
+.nav-item { border-radius: 2px; }
+.nav-item:hover { background: linear-gradient(90deg, rgba(71, 232, 193, .07), transparent); }
+.nav-item.active {
+  background: linear-gradient(90deg, rgba(71, 232, 193, .14), rgba(71, 232, 193, .02) 70%, transparent);
+  box-shadow: inset 0 0 18px rgba(71, 232, 193, .04);
+}
+.nav-item:active { transform: translateX(1px) scale(.995); }
+.nav-item.active svg { filter: drop-shadow(0 0 6px rgba(71, 232, 193, .55)); }
+
+/* Buttons: press feedback, sheen sweep, hover lift */
+.action-button, .secondary-button, .inventory-filter, .batch-actions button, .place-list-action,
+.buy-button, .sell-row button, .quick-actions button, .base-card button, .map-scope-switch button,
+.mobile-bottom-nav button, .icon-button, .text-link, .chip, .creature-support, .toggle-row i {
+  transition: color .16s ease, background .18s var(--ease-out), border-color .18s var(--ease-out),
+    transform .16s var(--ease-out), box-shadow .2s var(--ease-out), opacity .16s ease;
+}
+.action-button, .secondary-button, .batch-actions button, .primary-cta, .buy-button, .base-card button, .place-list-action {
+  position: relative;
+  overflow: hidden;
+}
+.action-button::after, .secondary-button::after, .batch-actions button::after,
+.primary-cta::after, .buy-button::after, .base-card button::after, .place-list-action::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(115deg, transparent 32%, rgba(255, 255, 255, .16) 50%, transparent 68%);
+  transform: translateX(-130%);
+  transition: transform .55s var(--ease-out);
+}
+.action-button:hover:not(:disabled)::after, .secondary-button:hover::after, .batch-actions button:hover:not(:disabled)::after,
+.primary-cta:hover:not(:disabled)::after, .buy-button:hover:not(:disabled)::after,
+.base-card button:hover::after, .place-list-action:hover:not(:disabled)::after {
+  transform: translateX(130%);
+}
+.action-button:hover:not(:disabled), .secondary-button:hover, .batch-actions button:hover:not(:disabled),
+.place-list-action:hover:not(:disabled), .base-card button:hover, .quick-actions button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .24);
+}
+.action-button:active:not(:disabled), .secondary-button:active, .batch-actions button:active:not(:disabled),
+.place-list-action:active:not(:disabled), .base-card button:active, .quick-actions button:active,
+.buy-button:active:not(:disabled), .sell-row button:active, .icon-button:active, .inventory-filter:active {
+  transform: translateY(0) scale(.96);
+}
+.primary-cta:active:not(:disabled) { transform: translateY(1px) scale(.99); }
+.icon-button:hover { transform: translateY(-1px); box-shadow: 0 0 16px rgba(71, 232, 193, .16); }
+.inventory-filter { border-radius: 1px; }
+.inventory-filter:hover { transform: translateY(-1px); background: rgba(71, 232, 193, .06); }
+.inventory-filter.active {
+  box-shadow: inset 0 -2px 0 var(--teal), 0 0 16px rgba(71, 232, 193, .1);
+}
+.action-button { min-height: 32px; }
+.quick-actions button:hover { background: rgba(71, 232, 193, .08); }
+
+/* Inventory and crafting cards: entrance, accent edge and hover feedback */
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(7px) scale(.995); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.item-card, .creature-card, .craft-recipe-row, .mission-card, .faction-card, .scar-card,
+.location-row, .research-source-row, .beast-power-row, .structure-card, .outpost-row, .nexo-world-card {
+  animation: card-in .34s var(--ease-out) backwards;
+}
+:is(.item-card, .creature-card, .craft-recipe-row, .mission-card, .faction-card, .scar-card,
+  .location-row, .research-source-row, .beast-power-row, .structure-card, .outpost-row):nth-child(2) { animation-delay: 30ms; }
+:is(.item-card, .creature-card, .craft-recipe-row, .mission-card, .faction-card, .scar-card,
+  .location-row, .research-source-row, .beast-power-row, .structure-card, .outpost-row):nth-child(3) { animation-delay: 60ms; }
+:is(.item-card, .creature-card, .craft-recipe-row, .mission-card, .faction-card, .scar-card,
+  .location-row, .research-source-row, .beast-power-row, .structure-card, .outpost-row):nth-child(4) { animation-delay: 90ms; }
+:is(.item-card, .creature-card, .craft-recipe-row, .mission-card, .faction-card, .scar-card,
+  .location-row, .research-source-row, .beast-power-row, .structure-card, .outpost-row):nth-child(5) { animation-delay: 120ms; }
+:is(.item-card, .creature-card, .craft-recipe-row, .mission-card, .faction-card, .scar-card,
+  .location-row, .research-source-row, .beast-power-row, .structure-card, .outpost-row):nth-child(n+6) { animation-delay: 150ms; }
+.item-card, .creature-card, .craft-recipe-row, .mission-card, .faction-card, .scar-card,
+.location-row, .research-source-row, .beast-power-row, .structure-card, .outpost-row {
+  position: relative;
+  transition: transform .18s var(--ease-out), border-color .18s var(--ease-out),
+    background .2s var(--ease-out), box-shadow .2s var(--ease-out);
+}
+.item-card::before, .craft-recipe-row::before, .creature-card::before, .mission-card::before,
+.faction-card::before, .scar-card::before, .location-row::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: linear-gradient(180deg, var(--teal), rgba(71, 232, 193, 0));
+  transform: scaleY(0);
+  transform-origin: top;
+  transition: transform .22s var(--ease-out);
+  pointer-events: none;
+}
+.item-card:hover, .creature-card:hover, .craft-recipe-row:hover, .mission-card:hover,
+.faction-card:hover, .scar-card:hover, .location-row:hover, .research-source-row:hover,
+.beast-power-row:hover, .structure-card:hover, .outpost-row:hover {
+  transform: translateX(3px);
+  border-color: rgba(71, 232, 193, .34);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .26);
+}
+.item-card:hover { background: linear-gradient(115deg, rgba(22, 38, 48, .78), rgba(10, 17, 24, .7)); }
+.item-card:hover::before, .craft-recipe-row:hover::before, .creature-card:hover::before,
+.mission-card:hover::before, .faction-card:hover::before, .scar-card:hover::before,
+.location-row:hover::before { transform: scaleY(1); }
+.item-icon { transition: transform .2s var(--ease-spring), box-shadow .2s ease, background .2s ease; }
+.item-card:hover .item-icon { transform: rotate(-4deg) scale(1.06); box-shadow: 0 0 20px rgba(71, 232, 193, .18); }
+.craft-recipe-row.locked { opacity: .72; }
+.craft-recipe-row.locked:hover { opacity: .9; }
+.creature-glyph { transition: transform .22s var(--ease-spring), box-shadow .22s ease; }
+.creature-card:hover .creature-glyph { transform: scale(1.05); box-shadow: 0 0 22px rgba(226, 72, 155, .18); }
+.equipment-slot { transition: border-color .18s ease, background .18s ease, transform .18s var(--ease-out); }
+.equipment-slot:hover { border-color: rgba(71, 232, 193, .28); background: rgba(71, 232, 193, .04); transform: translateY(-1px); }
+.mission-card:hover, .faction-card:hover { background: rgba(16, 28, 37, .86); }
+
+/* Stat and progress bars: segmented texture and glow */
+.stat-bar { position: relative; border-radius: 999px; }
+.stat-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(90deg, transparent 0 7px, rgba(8, 13, 19, .5) 7px 8px);
+}
+.stat-bar span { transition: transform .5s var(--ease-spring); border-radius: 999px; }
+.research-progress-track, .creature-vitality-track, .mission-progress > i, .progression-level > i, .instability-meter, .mini-meter {
+  border-radius: 999px;
+  overflow: hidden;
+}
+.mission-progress > i > span, .instability-meter span, .progression-level > i > b,
+.research-progress-track > span, .creature-vitality-track > span {
+  transition: transform .5s var(--ease-spring);
+}
+
+/* Map: subtle scan drift and hover response */
+.map-scanline { animation: scan-drift 9s linear infinite; opacity: calc(.45 + var(--fx, .7) * .45); }
+.map-grid { transition: opacity .3s ease; }
+.sector-map:hover .map-grid { opacity: .8; }
+.map-node { transition: transform .18s var(--ease-out), opacity .18s ease; }
+.map-node:hover:not(:disabled) { transform: translate(-10px, -50%) scale(1.04); }
+.map-node .node-point { transition: transform .2s var(--ease-spring), box-shadow .2s ease, background .2s ease; }
+.map-node:hover:not(:disabled) .node-point { transform: scale(1.25); }
+.local-place { transition: transform .18s var(--ease-out); }
+.local-place:hover { transform: translateY(-2px); }
+.place-label { transition: color .16s ease, border-color .16s ease, background .16s ease, box-shadow .2s ease; }
+.local-place:hover .place-label { background: rgba(10, 20, 27, .94); box-shadow: 0 6px 18px rgba(0, 0, 0, .35); }
+
+/* Sliders: quantity controls and preference ranges */
+.batch-sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px 20px;
+  margin: 0 0 12px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: linear-gradient(125deg, rgba(17, 31, 40, .78), rgba(8, 14, 20, .55));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .025);
+  animation: card-in .28s var(--ease-out) backwards;
+}
+.settings-sliders { display: grid; gap: 14px; margin-top: 12px; }
+.slider-control { display: grid; gap: 4px; min-width: 0; }
+.slider-control label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-soft);
+  font-size: 11px;
+  letter-spacing: .05em;
+}
+.slider-control label span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.slider-control label svg { color: var(--teal); flex: 0 0 auto; }
+.slider-control label b {
+  color: var(--teal);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.slider-ticks {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.batch-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  padding: 1px 5px;
+  margin-left: 2px;
+  color: var(--teal);
+  border: 1px solid rgba(71, 232, 193, .28);
+  background: var(--teal-dim);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.fx-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  accent-color: var(--teal);
+  touch-action: pan-y;
+}
+.fx-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--teal) 0 var(--fill, 50%), rgba(150, 194, 205, .16) var(--fill, 50%) 100%);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .5), 0 0 0 1px rgba(150, 194, 205, .08);
+}
+.fx-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin-top: -6px;
+  border-radius: 50%;
+  border: 2px solid rgba(6, 12, 16, .9);
+  background: radial-gradient(circle at 35% 30%, #f2fffb, var(--teal) 58%, #0c5a50);
+  box-shadow: 0 0 0 4px var(--teal-dim), 0 0 14px rgba(71, 232, 193, .55);
+  transition: transform .16s var(--ease-spring), box-shadow .16s ease;
+}
+.fx-slider:hover::-webkit-slider-thumb { transform: scale(1.12); }
+.fx-slider:active::-webkit-slider-thumb {
+  transform: scale(1.22);
+  box-shadow: 0 0 0 6px rgba(71, 232, 193, .18), 0 0 22px rgba(71, 232, 193, .75);
+}
+.fx-slider:focus-visible { outline: 2px solid var(--teal); outline-offset: 4px; border-radius: 999px; }
+.fx-slider::-moz-range-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(150, 194, 205, .16);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .5);
+}
+.fx-slider::-moz-range-progress {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--teal);
+}
+.fx-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(6, 12, 16, .9);
+  background: radial-gradient(circle at 35% 30%, #f2fffb, var(--teal) 58%, #0c5a50);
+  box-shadow: 0 0 0 4px var(--teal-dim), 0 0 14px rgba(71, 232, 193, .55);
+  transition: transform .16s var(--ease-spring);
+}
+.fx-slider:hover::-moz-range-thumb { transform: scale(1.12); }
+
+/* Modals, toasts and expandable sections: spring entrances */
+@keyframes backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes modal-in {
+  from { opacity: 0; transform: translateY(12px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(14px) scale(.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.modal-backdrop { animation: backdrop-in .2s ease-out; }
+.settings-modal { animation: modal-in .3s var(--ease-spring); border-radius: 3px; box-shadow: var(--shadow-deep); }
+.toast-message { animation: toast-in .34s var(--ease-spring); border-radius: 2px; }
+.settings-section { transition: background .2s ease; }
+.toggle-row i { border-radius: 999px; }
+.toggle-row i::after { border-radius: 50%; transition: left .2s var(--ease-spring), background .16s ease, box-shadow .16s ease; }
+.anatomy-disclosure summary { transition: color .16s ease, transform .16s var(--ease-out); }
+.anatomy-disclosure summary:hover { color: #9bffe6; transform: translateX(2px); }
+.anatomy-disclosure[open] .anatomy-tree { animation: card-in .24s var(--ease-out); }
+.journal-latest { border-radius: 2px; transition: transform .16s var(--ease-out), background .18s ease, box-shadow .2s ease; }
+.journal-latest:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(0, 0, 0, .45); }
+
+/* Scroll regions: slimmer, clearer and smooth */
+.scroll-region { scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: #4f6b70 transparent; }
+.scroll-region::-webkit-scrollbar { width: 9px; height: 9px; }
+.scroll-region::-webkit-scrollbar-track { background: rgba(23, 36, 43, .55); border-radius: 999px; }
+.scroll-region::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background-clip: padding-box; background-color: #5d7c82; }
+.scroll-region::-webkit-scrollbar-thumb:hover { background-color: #8cb0aa; }
+
+/* Focus visibility */
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 4px rgba(71, 232, 193, .14);
+}
+
+/* Density preference: spacing scales from the game shell variable */
+.game-shell .main-column {
+  padding: calc(22px * var(--density)) clamp(18px, 2.4vw, 36px) calc(20px * var(--density));
+}
+.game-shell .left-rail { padding-top: calc(18px * var(--density)); padding-bottom: calc(14px * var(--density)); }
+.game-shell .right-rail { padding-top: calc(18px * var(--density)); padding-bottom: calc(14px * var(--density)); }
+.game-shell .panel-card { padding: calc(13px * var(--density)); }
+.game-shell .player-card { padding: calc(15px * var(--density)) calc(13px * var(--density)); }
+.game-shell .item-card { padding: calc(12px * var(--density)); gap: calc(11px * var(--density)); }
+.game-shell .craft-recipe-row { padding: calc(13px * var(--density)) 10px; }
+.game-shell .creature-card, .game-shell .mission-card, .game-shell .faction-card, .game-shell .scar-card {
+  padding: calc(13px * var(--density));
+}
+.game-shell .main-panel { padding-top: calc(21px * var(--density)); padding-bottom: calc(15px * var(--density)); }
+
+/* Tablet landscape: keep the reading column generous by folding the right rail earlier */
+@media (min-width: 1001px) and (max-width: 1180px) {
+  .game-layout { grid-template-columns: 216px minmax(0, 1fr); }
+  .right-rail { display: none; }
+  .main-column { padding-left: 24px; padding-right: 24px; }
+}
+@media (min-width: 1001px) and (max-width: 1180px) {
+  .game-shell .main-column { padding: calc(22px * var(--density)) 24px calc(20px * var(--density)); }
+}
+
+/* Mobile: comfortable sliders, compact nav and calmer hover effects */
+@media (max-width: 760px) {
+  .game-shell .main-column { padding: calc(17px * var(--density)) 13px calc(13px * var(--density)); }
+  .game-shell .main-panel { padding-top: calc(16px * var(--density)); padding-bottom: calc(13px * var(--density)); }
+  .batch-sliders { grid-template-columns: 1fr; padding: 11px; gap: 10px; }
+  .fx-slider { height: 34px; }
+  .fx-slider::-webkit-slider-runnable-track { height: 8px; }
+  .fx-slider::-webkit-slider-thumb { width: 24px; height: 24px; margin-top: -8px; }
+  .fx-slider::-moz-range-track, .fx-slider::-moz-range-progress { height: 8px; }
+  .fx-slider::-moz-range-thumb { width: 22px; height: 22px; }
+  .item-card:hover, .creature-card:hover, .craft-recipe-row:hover, .mission-card:hover,
+  .faction-card:hover, .scar-card:hover, .location-row:hover, .research-source-row:hover,
+  .beast-power-row:hover, .structure-card:hover, .outpost-row:hover { transform: none; }
+  .nav-item:hover { background: transparent; }
+  .mobile-bottom-nav { scrollbar-width: none; gap: 2px; }
+  .mobile-bottom-nav::-webkit-scrollbar { display: none; }
+  .mobile-bottom-nav button { flex: 0 0 72px; border-radius: 6px; transition: color .18s ease, background .2s ease, transform .18s var(--ease-out); }
+  .mobile-bottom-nav button.active { background: linear-gradient(180deg, rgba(71, 232, 193, .14), rgba(71, 232, 193, .02)); }
+  .mobile-bottom-nav button:active { transform: scale(.94); }
+  .topbar { backdrop-filter: blur(14px) saturate(120%); }
+  .action-button { min-height: 40px; }
+  .journal-body p { font-size: 13px; }
+  .section-intro p { font-size: 12px; }
+  .game-shell::after { opacity: calc(var(--fx, .7) * .45); }
+}
+@media (max-width: 420px) {
+  .batch-sliders { padding: 10px 9px; }
+  .slider-control label { font-size: 10px; }
+  .slider-ticks { font-size: 10px; letter-spacing: .04em; }
+  .mobile-bottom-nav button { flex-basis: 66px; }
+}
+/* Reduced motion: keep functional feedback but drop decorative loops */
+@media (prefers-reduced-motion: reduce) {
+  .game-shell::after, .map-scanline, .nexo-stargate, .nexo-prism, .nexo-orbit, .nexo-grid { animation: none !important; }
+  .scroll-region { scroll-behavior: auto; }
+}

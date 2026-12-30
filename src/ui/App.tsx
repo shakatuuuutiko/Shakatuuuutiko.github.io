@@ -17,7 +17,7 @@ import { NexoScreen, OperatorGate, worldThemeVars, type NexoCreateParams } from 
 import { narrateOutcome } from '../narrative/narrator';
 import { parsePanelNavigation } from './commands';
 import { formatRepeatDuration, getRepeatCommandKey, getRepeatCooldownRemaining, parseRepeatCommand, REPEAT_COOLDOWN_REFERENCE_MS, REPEAT_COOLDOWN_REFERENCE_QUANTITY } from '../engine/repeat';
-import { createDefaultPresentationState, readPresentationPreferences, restoreLegacyPresentation, writePresentationPreferences, type PanelId, type PresentationState } from './preferences';
+import { clampDensity, clampFxIntensity, createDefaultPresentationState, readPresentationPreferences, restoreLegacyPresentation, writePresentationPreferences, type PanelId, type PresentationState } from './preferences';
 import { getMarketPrice, getPlayerMarketRelationship } from '../engine/market';
 import { missionIsReady, missionProgress, missionRequired } from '../engine/missions';
 import { isScarAccessible } from '../engine/scars';
@@ -716,19 +716,36 @@ function InventoryPanel({ state, act }: { state: GameState; act: (action: GameAc
   const [resourceSubcategory, setResourceSubcategory] = useState<ResourceSubcategory>('all');
   const [sort, setSort] = useState<InventorySort>('recent');
   const [equippedOnly, setEquippedOnly] = useState(false);
+  const [sellQuantity, setSellQuantity] = useState(0);
+  const [dismantleQuantity, setDismantleQuantity] = useState(0);
   const visibleItems = filterAndSortInventory(items, { query, category, resourceSubcategory, equippedOnly, equippedIds: equipped, sort });
   const localCorpses = corpsesInSector(state, state.currentLocationId);
   const sellable = items.some((item) => !equipped.has(item.id) && (item.category === 'material' || item.category === 'carcasa'));
   const dismantlable = items.some((item) => !equipped.has(item.id) && item.category !== 'material');
   const repairable = items.some((item) => item.condition < 100);
+  const sellableUnits = items.reduce((sum, item) => sum + (!equipped.has(item.id) && (item.category === 'material' || item.category === 'carcasa') ? item.quantity : 0), 0);
+  const dismantlableUnits = items.reduce((sum, item) => sum + (!equipped.has(item.id) && item.category !== 'material' ? item.quantity : 0), 0);
+  const sellAmount = Math.max(1, Math.min(sellableUnits, sellQuantity <= 0 ? sellableUnits : sellQuantity));
+  const dismantleAmount = Math.max(1, Math.min(dismantlableUnits, dismantleQuantity <= 0 ? dismantlableUnits : dismantleQuantity));
+  const sliderFill = (value: number, max: number) => `${max > 1 ? Math.round(((Math.min(value, max) - 1) / (max - 1)) * 100) : 100}%`;
   return <div className="content-panel">
     <div className="section-intro"><div><div className="eyebrow">INVENTARIO // MASA ESTIMADA {items.reduce((sum, item) => sum + item.weight * item.quantity, 0).toFixed(1)} KG</div><h2>Carga recuperada</h2><p>{items.reduce((sum, item) => sum + item.quantity, 0)} unidades · {player.credits} créditos disponibles</p></div><Badge tone="amber">{visibleItems.length} / {items.length} referencias</Badge></div>
     <div className="batch-actions" role="group" aria-label="Acciones en lote">
       {localCorpses.length > 0 && <button type="button" className="batch-highlight" disabled={Boolean(state.expedition)} onClick={() => act({ type: 'collectCorpses' })}><Skull size={14} /> Recoger {localCorpses.length} cuerpo(s) del sector</button>}
-      <button type="button" disabled={!sellable || Boolean(state.expedition)} onClick={() => act({ type: 'sellBatch', scope: 'material' })}><Coins size={14} /> Vender recursos</button>
-      <button type="button" disabled={!dismantlable} onClick={() => act({ type: 'dismantleBatch', scope: 'unequipped' })}><X size={14} /> Desmantelar lote</button>
+      <button type="button" disabled={!sellable || Boolean(state.expedition)} onClick={() => act({ type: 'sellBatch', scope: 'material', maxUnits: sellAmount })}><Coins size={14} /> Vender recursos <span className="batch-count">{sellAmount}</span></button>
+      <button type="button" disabled={!dismantlable} onClick={() => act({ type: 'dismantleBatch', scope: 'unequipped', maxUnits: dismantleAmount })}><X size={14} /> Desmantelar lote <span className="batch-count">{dismantleAmount}</span></button>
       <button type="button" disabled={!repairable} onClick={() => act({ type: 'repairBatch' })}><Wrench size={14} /> Reparar lote</button>
     </div>
+    {(sellable || dismantlable) && <div className="batch-sliders">
+      {sellable && <div className="slider-control">
+        <label htmlFor="sell-batch-range"><span><Coins size={13} /> Unidades a vender</span><b>{sellAmount} / {sellableUnits}</b></label>
+        <input id="sell-batch-range" className="fx-slider" type="range" min={1} max={Math.max(1, sellableUnits)} step={1} value={sellAmount} style={{ '--fill': sliderFill(sellAmount, sellableUnits) } as CSSProperties} onChange={(event) => setSellQuantity(Number(event.target.value))} aria-valuetext={`${sellAmount} de ${sellableUnits} unidades`} />
+      </div>}
+      {dismantlable && <div className="slider-control">
+        <label htmlFor="dismantle-batch-range"><span><X size={13} /> Unidades a desmantelar</span><b>{dismantleAmount} / {dismantlableUnits}</b></label>
+        <input id="dismantle-batch-range" className="fx-slider" type="range" min={1} max={Math.max(1, dismantlableUnits)} step={1} value={dismantleAmount} style={{ '--fill': sliderFill(dismantleAmount, dismantlableUnits) } as CSSProperties} onChange={(event) => setDismantleQuantity(Number(event.target.value))} aria-valuetext={`${dismantleAmount} de ${dismantlableUnits} unidades`} />
+      </div>}
+    </div>}
     <div className="equipment-slots"><div className="slot-title">PLATAFORMA ACTIVA</div>{(['arma', 'torso', 'cabeza', 'implante', 'herramienta'] as const).map((slot) => {
       const id = slots[slot];
       const item = [...items, ...player.installedCyberware].find((entry) => entry.id === id);
@@ -1222,8 +1239,8 @@ function RightRail({ state, onPanel, act }: { state: GameState; onPanel: (panel:
   </aside>;
 }
 
-function SettingsModal({ state, presentation, onClose, onUpdate, onNew, onExport, onImport }: {
-  state: GameState; presentation: PresentationState; onClose: () => void; onUpdate: (settings: PresentationState['narratorSettings']) => void; onNew: () => void; onExport: () => void; onImport: (file: File) => void;
+function SettingsModal({ state, presentation, onClose, onUpdate, onUpdateExperience, onNew, onExport, onImport }: {
+  state: GameState; presentation: PresentationState; onClose: () => void; onUpdate: (settings: PresentationState['narratorSettings']) => void; onUpdateExperience: (patch: Partial<Pick<PresentationState, 'density' | 'fxIntensity'>>) => void; onNew: () => void; onExport: () => void; onImport: (file: File) => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [testStatus, setTestStatus] = useState('');
@@ -1244,6 +1261,7 @@ function SettingsModal({ state, presentation, onClose, onUpdate, onNew, onExport
   };
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}><section className="settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"><header><div><div className="eyebrow">PREFERENCIAS LOCALES</div><h2 id="settings-title">Enlace de narrador y partida</h2></div><button className="icon-button" onClick={onClose} aria-label="Cerrar configuración"><X size={18} /></button></header>
     <div className="settings-section"><div className="settings-section-title"><Sparkles size={16} /><div><b>Narrador IA (opcional)</b><span>El motor fija el resultado; el modelo añade ambiente sin reemplazarlo.</span></div></div><label className="toggle-row"><span>Narrador LM Studio</span><input type="checkbox" checked={settings.mode === 'lmstudio' && settings.enabled} onChange={(event) => update({ mode: event.target.checked ? 'lmstudio' : 'local', enabled: event.target.checked })} /><i /></label><label className="field-label" htmlFor="lm-url">API compatible local</label><input id="lm-url" value={settings.baseUrl} onChange={(event) => update({ baseUrl: event.target.value })} placeholder="http://localhost:1234/v1" /><label className="field-label" htmlFor="lm-model">Identificador del modelo</label><input id="lm-model" value={settings.model} onChange={(event) => update({ model: event.target.value })} placeholder="modelo-local" /><div className="settings-actions"><button className="secondary-button" onClick={() => void checkEndpoint()}><Radio size={14} /> Probar /models</button>{testStatus && <span className="test-status">{testStatus}</span>}</div><p className="settings-note">El endpoint debe aceptar solicitudes desde este navegador (CORS habilitado). La prosa IA es una coda sensorial: no cambia estadísticas, inventario ni resultados. Sin conexión, el modo local mantiene la partida jugable.</p></div>
+    <div className="settings-section"><div className="settings-section-title"><Sparkles size={16} /><div><b>Experiencia visual</b><span>Ajusta el aire de la consola sin alterar el estado de la partida.</span></div></div><div className="settings-sliders"><div className="slider-control"><label htmlFor="pref-density"><span>Densidad de interfaz</span><b>{Math.round(presentation.density * 100)}%</b></label><input id="pref-density" className="fx-slider" type="range" min={0.85} max={1.15} step={0.01} value={presentation.density} style={{ '--fill': `${Math.round(((presentation.density - 0.85) / 0.3) * 100)}%` } as CSSProperties} onChange={(event) => onUpdateExperience({ density: clampDensity(Number(event.target.value)) })} /><div className="slider-ticks"><span>Compacta</span><span>Equilibrada</span><span>Amplia</span></div></div><div className="slider-control"><label htmlFor="pref-fx"><span>Intensidad de señal</span><b>{Math.round(presentation.fxIntensity * 100)}%</b></label><input id="pref-fx" className="fx-slider" type="range" min={0} max={1} step={0.05} value={presentation.fxIntensity} style={{ '--fill': `${Math.round(presentation.fxIntensity * 100)}%` } as CSSProperties} onChange={(event) => onUpdateExperience({ fxIntensity: clampFxIntensity(Number(event.target.value)) })} /><div className="slider-ticks"><span>Tenue</span><span>Media</span><span>Vívida</span></div></div></div></div>
     <div className="settings-section"><div className="settings-section-title"><Download size={16} /><div><b>Respaldo de partida</b><span>El guardado principal queda en IndexedDB de este navegador.</span></div></div><div className="settings-actions"><button className="secondary-button" onClick={onExport}><Download size={14} /> Exportar JSON</button><button className="secondary-button" onClick={() => fileInput.current?.click()}><Upload size={14} /> Importar JSON</button><input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(event) => { const file = event.target.files?.[0]; if (file) onImport(file); event.currentTarget.value = ''; }} /></div></div>
     <div className="settings-bottom"><span>Semilla · {state.seed} · Día {state.day} · {String(state.hour).padStart(2, '0')}:00 · {state.actionCount} acciones</span><button className="danger-link" onClick={onNew}>Volver al Nexo y abrir otro mundo</button></div>
   </section></div>;
@@ -1499,6 +1517,15 @@ function LocalGameApp({ multiplayer, initialGame, initialLegacyPresentation, onE
     setPresentation((current) => ({ ...current, narratorSettings }));
   }, []);
 
+  const updateExperience = useCallback((patch: Partial<Pick<PresentationState, 'density' | 'fxIntensity'>>) => {
+    presentationStoredRef.current = true;
+    setPresentation((current) => ({
+      ...current,
+      density: patch.density === undefined ? current.density : clampDensity(patch.density),
+      fxIntensity: patch.fxIntensity === undefined ? current.fxIntensity : clampFxIntensity(patch.fxIntensity),
+    }));
+  }, []);
+
   const newGame = useCallback(() => {
     backToNexo();
   }, [backToNexo]);
@@ -1530,7 +1557,7 @@ function LocalGameApp({ multiplayer, initialGame, initialLegacyPresentation, onE
 
   if (game.player.health <= 0) return <>{backupPicker}<div className="death-screen" data-theme={theme.id} style={worldThemeVars(theme)}><img src="/scar-mark.svg" alt="" /><div className="eyebrow">SEÑAL BIOMÉTRICA // SIN RESPUESTA</div><h1>El umbral<br /><em>cobró su precio.</em></h1><p>{game.player.name} llegó a integridad cero. {multiplayer ? 'El personaje quedó archivado en el mundo compartido.' : 'La última acción y el registro de muerte quedaron guardados localmente.'}</p><div className="death-actions"><ActionButton icon={Download} onClick={() => exportGame(game)}>Exportar registro</ActionButton>{!multiplayer && <ActionButton icon={Upload} onClick={openBackupPicker}>Importar respaldo</ActionButton>}<ActionButton icon={Plus} tone="primary" onClick={newGame}>{multiplayer ? 'Volver a personajes' : 'Volver al Nexo'}</ActionButton></div></div></>;
 
-  return <div className="game-shell" data-theme={theme.id} style={worldThemeVars(theme)}>
+  return <div className="game-shell" data-theme={theme.id} style={{ ...worldThemeVars(theme), '--density': presentation.density, '--fx': presentation.fxIntensity } as CSSProperties}>
     <header className="topbar">
       <div className="brand-lockup compact"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE {theme.terms.scars.toUpperCase()}</span></div></div>
       <div className="top-divider" />
@@ -1553,7 +1580,7 @@ function LocalGameApp({ multiplayer, initialGame, initialLegacyPresentation, onE
       </main>
       <RightRail state={game} onPanel={changePanel} act={(action) => void act(action)} />
     </div>
-    {settingsOpen && !multiplayer && <SettingsModal state={game} presentation={presentation} onClose={() => setSettingsOpen(false)} onUpdate={updateNarratorSettings} onNew={newGame} onExport={() => exportGame(game)} onImport={importFile} />}
+    {settingsOpen && !multiplayer && <SettingsModal state={game} presentation={presentation} onClose={() => setSettingsOpen(false)} onUpdate={updateNarratorSettings} onUpdateExperience={updateExperience} onNew={newGame} onExport={() => exportGame(game)} onImport={importFile} />}
     {toast && <div className="toast-message" role="status"><Bell size={15} /><span>{toast}</span><button onClick={() => setToast('')} aria-label="Cerrar aviso"><X size={14} /></button></div>}
     <nav className="mobile-bottom-nav" aria-label="Sistemas del juego">{panels.map(({ id, label, icon: Icon }) => <button key={id} title={label} aria-label={label} aria-current={presentation.selectedPanel === id ? 'page' : undefined} onClick={() => changePanel(id)} className={presentation.selectedPanel === id ? 'active' : ''}><Icon size={17} /><span>{label}</span></button>)}</nav>
   </div>;

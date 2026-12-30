@@ -10,11 +10,17 @@ export type PanelId = typeof PANEL_IDS[number];
 export interface PresentationState {
   selectedPanel: PanelId;
   narratorSettings: NarratorSettings;
+  /** Interface spacing multiplier, 0.85 (compact) to 1.15 (spacious). */
+  density: number;
+  /** Ambient signal glow/scanline intensity, 0 to 1. */
+  fxIntensity: number;
 }
 
 export interface LegacyPresentationSnapshot {
   selectedPanel?: unknown;
   narratorSettings?: unknown;
+  density?: unknown;
+  fxIntensity?: unknown;
 }
 
 export interface PresentationPreferencesRead {
@@ -32,10 +38,22 @@ export function isPanelId(value: unknown): value is PanelId {
   return typeof value === 'string' && (PANEL_IDS as readonly string[]).includes(value);
 }
 
+export function clampDensity(value: unknown): number {
+  const parsed = typeof value === 'number' && Number.isFinite(value) ? value : 1;
+  return Math.round(Math.min(1.15, Math.max(0.85, parsed)) * 100) / 100;
+}
+
+export function clampFxIntensity(value: unknown): number {
+  const parsed = typeof value === 'number' && Number.isFinite(value) ? value : 0.7;
+  return Math.round(Math.min(1, Math.max(0, parsed)) * 100) / 100;
+}
+
 export function createDefaultPresentationState(): PresentationState {
   return {
     selectedPanel: 'mundo',
     narratorSettings: { ...DEFAULT_NARRATOR_SETTINGS },
+    density: 1,
+    fxIntensity: 0.7,
   };
 }
 
@@ -55,6 +73,8 @@ export function restoreLegacyPresentation(snapshot: LegacyPresentationSnapshot |
   return {
     selectedPanel: isPanelId(source.selectedPanel) ? source.selectedPanel : 'mundo',
     narratorSettings: settings,
+    density: clampDensity(source.density),
+    fxIntensity: clampFxIntensity(source.fxIntensity),
   };
 }
 
