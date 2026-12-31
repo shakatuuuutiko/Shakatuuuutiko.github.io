@@ -3,7 +3,8 @@ import {
   Activity, ArrowRight, Download, Globe2, KeyRound, LogOut, Orbit,
   Shield, Sparkles, Trash2, Upload, UserRound,
 } from 'lucide-react';
-import { professions } from '../engine/character';
+import { getProfessionProfile, professions } from '../engine/character';
+import { ATTRIBUTE_KEYS, ATTRIBUTE_LABELS } from '../engine/attributes';
 import {
   DEFAULT_WORLD_THEME_ID, WORLD_THEMES, getWorldTheme, worldProfessionLabel,
   type WorldTheme, type WorldThemeId,
@@ -23,6 +24,7 @@ interface NexoScreenProps {
   worlds: LocalWorldSummary[];
   loadingWorlds: boolean;
   error: string;
+  importError?: string;
   creating: boolean;
   onChangeOperator: () => void;
   onCreate: (params: NexoCreateParams) => void;
@@ -122,11 +124,11 @@ export function OperatorGate({ onSubmit, error }: { onSubmit: (operator: string)
 function freshSeed(): string {
   const values = new Uint32Array(1);
   crypto.getRandomValues(values);
-  return `cicatriz-${values[0].toString(16).toUpperCase()}`;
+  return `mundo-${values[0].toString(16).toUpperCase()}`;
 }
 
 export function NexoScreen({
-  operator, worlds, loadingWorlds, error, creating, onChangeOperator, onCreate, onOpen, onDelete, onExport, onImport, onMultiplayer, multiplayerConfigured,
+  operator, worlds, loadingWorlds, error, importError, creating, onChangeOperator, onCreate, onOpen, onDelete, onExport, onImport, onMultiplayer, multiplayerConfigured,
 }: NexoScreenProps) {
   const [themeId, setThemeId] = useState<WorldThemeId>(DEFAULT_WORLD_THEME_ID);
   const [worldName, setWorldName] = useState('');
@@ -135,6 +137,11 @@ export function NexoScreen({
   const [seed, setSeed] = useState(freshSeed);
   const [importOpen, setImportOpen] = useState(false);
   const theme = getWorldTheme(themeId);
+  const profile = getProfessionProfile(profession);
+  const strongAttributes = ATTRIBUTE_KEYS
+    .map((key, index) => ({ label: ATTRIBUTE_LABELS[key], value: profile.stats[index] ?? 0 }))
+    .sort((left, right) => right.value - left.value)
+    .slice(0, 3);
 
   const selectTheme = (next: WorldThemeId) => {
     const previous = getWorldTheme(themeId);
@@ -152,7 +159,7 @@ export function NexoScreen({
     <NexoBackdrop />
     <header className="nexo-header">
       <div className="brand-lockup"><img src="/scar-mark.svg" alt="" /><div><b>CAZADORES</b><span>DE CICATRICES</span></div></div>
-      <div className="nexo-operator"><span className="nexo-operator-id"><UserRound size={14} /> {operator}</span><button type="button" className="nexo-text-button" onClick={onChangeOperator}><LogOut size={13} /> Cambiar usuario</button></div>
+      <div className="nexo-operator"><span className="nexo-operator-id"><UserRound size={14} /> {operator}</span><button type="button" className="nexo-text-button" onClick={onChangeOperator}><LogOut size={13} /> Cambiar alias local</button></div>
     </header>
     <main className="nexo-content">
       <section className="nexo-intro">
@@ -188,6 +195,8 @@ export function NexoScreen({
           <div className="nexo-panel-foot">
             <button type="button" className="nexo-text-button" aria-expanded={importOpen} onClick={() => setImportOpen((current) => !current)}><Upload size={14} /> Importar respaldo JSON</button>
             {importOpen && <label className="field-label nexo-import-input">Archivo de partida<input type="file" accept="application/json,.json" onChange={(event) => { const file = event.target.files?.[0]; if (file) onImport(file); event.currentTarget.value = ''; }} /></label>}
+            {importOpen && importError && <p className="nexo-import-error" role="alert">{importError}</p>}
+            <p className="nexo-local-note">Los mundos se guardan en este navegador (IndexedDB), no en una cuenta. Exporta un respaldo antes de cambiar de dispositivo o borrar datos del navegador.</p>
           </div>
         </section>
 
@@ -221,6 +230,7 @@ export function NexoScreen({
             <div className="nexo-theme-detail-head"><Sparkles size={14} /><b>{theme.name}</b><span>{theme.signature}</span></div>
             <p>{theme.description}</p>
             <div className="nexo-theme-terms"><span>PORTAL: <b>{theme.terms.scar}</b></span><span>MONEDA: <b>{theme.terms.credits}</b></span><span>{theme.terms.faction}: <b>{theme.terms.sector}</b></span></div>
+            <p className="world-risk-note"><b>Primer riesgo:</b> {theme.startingRisk}</p>
           </div>
           <form className="nexo-form" onSubmit={submitCreate}>
             <div className="nexo-form-row">
@@ -231,9 +241,18 @@ export function NexoScreen({
               <label className="field-label">Punto de partida<select value={profession} onChange={(event) => setProfession(event.target.value)} disabled={creating}>
                 {professions.map((entry) => <option key={entry} value={entry}>{worldProfessionLabel(theme, entry)}</option>)}
               </select></label>
-              <label className="field-label">Semilla del mundo <small>Reproducible.</small><div className="nexo-seed-field"><input value={seed} onChange={(event) => setSeed(event.target.value)} maxLength={36} disabled={creating} /><button type="button" title="Nueva semilla" aria-label="Nueva semilla" onClick={() => setSeed(freshSeed())} disabled={creating}><Activity size={14} /></button></div></label>
+              <div className="profile-brief" aria-live="polite">
+                <p><b>Estilo:</b> {profile.style}</p>
+                <div className="profile-stats">{strongAttributes.map((entry) => <span key={entry.label}><b>{entry.label}</b> {entry.value}</span>)}</div>
+                <p className="profile-kit"><b>Equipo inicial:</b> {profile.starterKit}</p>
+                <p><b>Rasgos:</b> {profile.skills.map(([name]) => name).join(' · ')}</p>
+              </div>
             </div>
-            {error && <p className="inline-error">{error}</p>}
+            <details className="nexo-advanced">
+              <summary>Opciones avanzadas</summary>
+              <label className="field-label">Semilla del mundo <small>Reproducible: la misma semilla con las mismas decisiones genera el mismo mundo.</small><div className="nexo-seed-field"><input value={seed} onChange={(event) => setSeed(event.target.value)} maxLength={36} disabled={creating} /><button type="button" title="Nueva semilla" aria-label="Nueva semilla" onClick={() => setSeed(freshSeed())} disabled={creating}><Activity size={14} /></button></div></label>
+            </details>
+            {error && <p className="inline-error" role="alert">{error}</p>}
             <button className="primary-cta" type="submit" disabled={creating || !seed.trim()}>{creating ? 'ABRIENDO PORTAL…' : `CRUZAR A ${theme.name.toUpperCase()}`}<ArrowRight size={17} /></button>
           </form>
         </section>

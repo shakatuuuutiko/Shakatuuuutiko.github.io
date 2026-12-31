@@ -1,4 +1,4 @@
-import type { Creature, Environment, Item, ItemCategory } from '../engine/types';
+import type { Creature, Environment, Item, ItemCategory, MarketListing } from '../engine/types';
 
 /** Deterministic request used by the world simulation to create trade goods. */
 export interface MarketItemRequest {
@@ -7,6 +7,7 @@ export interface MarketItemRequest {
   environment: Environment;
   level: number;
   biomeId?: string;
+  listing?: Pick<MarketListing, 'itemKey' | 'label' | 'category'>;
 }
 
 /** Deterministic request used by the world simulation to repopulate local fauna. */

@@ -4,7 +4,7 @@ export type ItemComponentRecord = { id: string; name: string; environments?: rea
 export type MaterialRecord = { id: string; name: string; environments: readonly Environment[]; properties: readonly string[]; rarity?: 'comun' | 'poco_comun' | 'raro' | 'epico' | 'anomalo' | 'reliquia' };
 
 const E: Record<string, readonly Environment[]> = {
-  urbano: ['neon', 'ruinas'], desierto: ['paramo', 'ruinas'], cicatriz: ['cicatriz', 'ruinas'], pantano: ['marisma', 'subterraneo'], orbital: ['orbital', 'neon'], subsuelo: ['subterraneo', 'ruinas'], silvestre: ['paramo', 'marisma'], mixto: ['neon', 'paramo', 'ruinas', 'cicatriz', 'marisma', 'orbital', 'subterraneo'],
+  urbano: ['neon', 'ruinas'], ruinas: ['ruinas'], desierto: ['paramo', 'ruinas'], cicatriz: ['cicatriz', 'ruinas'], pantano: ['marisma', 'subterraneo'], orbital: ['orbital', 'neon'], subsuelo: ['subterraneo', 'ruinas'], silvestre: ['paramo', 'marisma'], mixto: ['neon', 'paramo', 'ruinas', 'cicatriz', 'marisma', 'orbital', 'subterraneo'],
 };
 
 const components = (category: ItemCategory, names: readonly string[], environments: readonly Environment[], properties: readonly string[] = []): ItemComponentRecord[] =>

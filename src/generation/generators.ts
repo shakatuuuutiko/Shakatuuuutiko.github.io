@@ -1,6 +1,6 @@
 import { GAME_SCHEMA_VERSION, MAX_LIVE_CREATURES_PER_ZONE, MIN_LIVE_CREATURES_PER_ZONE } from '../engine/types';
-import { DEFAULT_WORLD_THEME_ID, getWorldTheme, type WorldTheme, type WorldThemeId } from '../engine/multiverse';
-import type { Building, Character, Creature, Environment, Faction, FactionKind, GameState, Item, ItemCategory, Location, Mission, MissionObjectiveType, Npc, Rarity, RiskBand, Scar, ScarState, Settlement, WorldChunkState, WorldEvent } from '../engine/types';
+import { DEFAULT_WORLD_THEME_ID, getWorldTheme, localizeWorldText, type WorldTheme, type WorldThemeId } from '../engine/multiverse';
+import type { Building, Character, Creature, Environment, Faction, FactionKind, GameState, Item, ItemCategory, Location, MarketListing, Mission, MissionObjectiveType, Npc, Rarity, RiskBand, Scar, ScarState, Settlement, WorldChunkState, WorldEvent } from '../engine/types';
 import { createRng, forkSeed, hashSeed, intBetween, pick, weighted, shuffle } from '../engine/random';
 import { isScarAccessible } from '../engine/scars';
 import { CANON_FACTIONS, ENVIRONMENT_DETAILS, EXTRA_FACTION_SEEDS, ITEM_CATEGORY_BASE_PRICE, ITEM_MODIFIERS, ITEM_PREFIXES, ITEM_PROPERTIES, NAME_FAMILY, NAME_GIVEN, QUALITY_MULTIPLIERS, RARITY_MULTIPLIERS, REGION_SEEDS } from './datasets';
@@ -10,7 +10,7 @@ import { generateAnatomy } from './catalog-fragments/anatomy';
 import { ANOMALY_CATALOG } from './catalog-fragments/scarsAndFactions';
 import { BUILDING_CATALOG, MISSION_CONTRACTS } from './catalog-fragments/worldContent';
 import { getChunkId, type ChunkCoordinate } from '../world/chunkCoordinates';
-import { resourceSubcategoryOf, type ResourceKind } from '../engine/resourceCategories';
+import { RESOURCE_KINDS, resourceSubcategoryOf, type ResourceKind } from '../engine/resourceCategories';
 
 const idFor = (kind: string, seed: string | number): string => `${kind}-${hashSeed(seed).toString(16).padStart(8, '0')}`;
 const asSeed = (seed: string | number): string => String(seed);
@@ -19,7 +19,7 @@ const sample = <T,>(rng: () => number, values: readonly T[], min: number, max: n
 const rangedSeedIndex = (seed: number, length: number): number => ((Math.trunc(seed) % length) + length) % length;
 const NAME_OPENINGS = ['Ael', 'Bran', 'Cyr', 'Dara', 'Esh', 'Fera', 'Gor', 'Ira', 'Kelm', 'Luth', 'Mora', 'Ner', 'Oru', 'Pha', 'Ryn', 'Sola', 'Tav', 'Ura', 'Vey', 'Zan'];
 const NAME_ENDINGS = ['a', 'en', 'ir', 'os', 'um', 'eth', 'ara', 'or', 'is', 'uun', 'el', 'ai'];
-const THEME_TEXT_KEYS = new Set(['name', 'description', 'title', 'objective', 'activity', 'hiddenInfo', 'text', 'region', 'anomaly', 'ecosystem', 'extraction', 'dimension', 'source', 'label']);
+const THEME_TEXT_KEYS = new Set(['name', 'description', 'title', 'objective', 'activity', 'hiddenInfo', 'text', 'region', 'anomaly', 'ecosystem', 'extraction', 'dimension', 'source', 'label', 'biomeName', 'originBiomeName']);
 
 export interface CreateWorldOptions {
   themeId?: WorldThemeId | string;
@@ -35,15 +35,7 @@ export interface GenerateWorldChunkOptions {
 export function localizeThemeText(value: unknown, theme: WorldTheme): unknown {
   if (theme.id === DEFAULT_WORLD_THEME_ID) return value;
   if (typeof value === 'string') {
-    return value
-      .replaceAll('Cicatrices', theme.terms.scars)
-      .replaceAll('Cicatriz', theme.terms.scar)
-      .replaceAll('cicatrices', theme.terms.scars.toLowerCase())
-      .replaceAll('cicatriz', theme.terms.scar.toLowerCase())
-      .replaceAll('créditos', theme.terms.credits)
-      .replaceAll('CHROME', theme.terms.chrome)
-      .replaceAll('Radiación', theme.terms.radiation)
-      .replaceAll('radiación', theme.terms.radiation.toLowerCase());
+    return localizeWorldText(value, theme);
   }
   if (Array.isArray(value)) return value.map((entry) => localizeThemeText(entry, theme));
   if (value && typeof value === 'object') {
@@ -222,6 +214,68 @@ export function generateItem(seed: string | number, category?: ItemCategory, env
       const family = resourceSubcategoryOf(item);
       item.properties = unique([...item.properties, family]);
     }
+  }
+  return item;
+}
+
+export type MarketListingIdentity = Pick<MarketListing, 'itemKey' | 'label' | 'category'>;
+
+interface MarketListingProfile {
+  material: string;
+  family?: ResourceKind;
+  description: string;
+  properties: readonly string[];
+}
+
+const MARKET_LISTING_PROFILES: Readonly<Record<string, MarketListingProfile>> = {
+  racion_compacta: { material: 'Ración compacta envasada', description: 'Alimento deshidratado y sellado para una jornada de campo.', properties: ['consumible', 'sellado al vacío'] },
+  filtro_resp: { material: 'Filtro respiratorio de carbón activo', description: 'Máscara filtrante de una etapa para humos, polvo y esporas.', properties: ['consumible', 'filtra partículas y esporas'] },
+  ampolla_coagulante: { material: 'Ampolla coagulante', description: 'Inyección hemostática de emergencia para heridas abiertas.', properties: ['consumible', 'cierra una herida superficial'] },
+  kit_reparacion: { material: 'Kit de reparación', description: 'Herramientas de mano para reparar y mantener equipo de campo.', properties: ['reutilizable', 'permite una reparación con piezas comunes'] },
+  municion_recuperada: { material: 'Munición recuperada', family: 'municion', description: 'Cartuchos revisados y reclasificados para armas de fuego de campo.', properties: ['munición', 'revisada'] },
+  placa_aleacion: { material: 'Placa de aleación', family: 'metal', description: 'Placa laminada de aleación para refuerzos y fabricación.', properties: ['metal', 'laminada', 'estructural'] },
+  celdas_energia: { material: 'Celda de energía', family: 'circuito', description: 'Batería recargable para herramientas, sensores y equipo portátil.', properties: ['energía', 'recargable'] },
+  agua_filtrada: { material: 'Agua filtrada', family: 'otro', description: 'Agua potable envasada tras filtración y hervido controlado.', properties: ['potable', 'sellada'] },
+  cable_conductor: { material: 'Cable conductor', family: 'circuito', description: 'Bobina de cable aislado para reparaciones eléctricas y empalmes.', properties: ['conductor', 'aislado'] },
+  fibra_tecnica: { material: 'Fibra técnica', family: 'fibra', description: 'Hilo trenzado de alta tensión para vendajes, correas y refuerzos.', properties: ['trenzada', 'resistente a tracción'] },
+  metal_recuperado: { material: 'Metal recuperado', family: 'metal', description: 'Chatarra y perfiles metálicos clasificados para fundición, reparación y trueque.', properties: ['metal', 'recuperado', 'estructural'] },
+  circuito_recuperable: { material: 'Circuito recuperable', family: 'circuito', description: 'Placa electrónica rescatada con componentes aún aprovechables.', properties: ['electrónico', 'recuperado'] },
+  interfaz_sinaptica: { material: 'Interfaz sináptica', description: 'Implante neural de conexión directa con equipos y sensores.', properties: ['implantable', 'modular'] },
+  cultivo_resistente: { material: 'Cultivo resistente', family: 'bio', description: 'Semillas y tejido vegetal seleccionados por su tolerancia a suelos pobres.', properties: ['biomaterial', 'cultivado'] },
+  datos_ruta: { material: 'Datos de ruta', family: 'circuito', description: 'Paquete de coordenadas y mapas verificados de caminos locales.', properties: ['datos', 'cartografía'] },
+  piezas_bomba: { material: 'Piezas de bomba', family: 'piezas', description: 'Repuestos mecanizados para bombas de achique y sistemas hidráulicos.', properties: ['mecánico', 'repuesto'] },
+};
+
+function fallbackMarketProfile(listing: MarketListingIdentity): MarketListingProfile {
+  const probe = { name: listing.label, subtype: listing.itemKey, material: listing.label, properties: [] as string[] } as unknown as Item;
+  const family = resourceSubcategoryOf(probe);
+  return {
+    material: listing.label,
+    ...(listing.category === 'material' || listing.category === 'recurso' ? { family } : {}),
+    description: `Artículo de mercado etiquetado como ${listing.label.toLowerCase()}, listo para transporte y uso.`,
+    properties: ['comercio local'],
+  };
+}
+
+/**
+ * Aligns a procedurally generated item with its market listing so name, subtype, material,
+ * family, description and properties always describe the same object.
+ */
+export function applyMarketListingIdentity(item: Item, listing: MarketListingIdentity): Item {
+  const profile = MARKET_LISTING_PROFILES[listing.itemKey] ?? fallbackMarketProfile(listing);
+  item.name = listing.label;
+  item.subtype = listing.itemKey;
+  item.material = profile.material;
+  item.description = `${listing.label}: ${profile.description} ${profile.properties.slice(0, 3).join('; ')}.`;
+  if (item.category === 'material' || item.category === 'carcasa') {
+    const family = profile.family ?? 'otro';
+    const preserved = item.properties.filter((property) =>
+      !property.startsWith('familia:')
+      && !(RESOURCE_KINDS as readonly string[]).includes(property)
+      && !property.startsWith('recurso local:'));
+    item.properties = [...new Set([family, `familia:${family}`, ...preserved, ...profile.properties])];
+  } else {
+    item.properties = [...new Set([...item.properties, ...profile.properties])];
   }
   return item;
 }

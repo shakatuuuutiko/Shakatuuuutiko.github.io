@@ -14,6 +14,10 @@ export interface PresentationState {
   density: number;
   /** Ambient signal glow/scanline intensity, 0 to 1. */
   fxIntensity: number;
+  /** Independent text size multiplier, 0.9 to 1.25. */
+  textScale: number;
+  /** Optional first-minutes guide dismissed or completed by the player. */
+  onboardingDismissed: boolean;
 }
 
 export interface LegacyPresentationSnapshot {
@@ -21,6 +25,8 @@ export interface LegacyPresentationSnapshot {
   narratorSettings?: unknown;
   density?: unknown;
   fxIntensity?: unknown;
+  textScale?: unknown;
+  onboardingDismissed?: unknown;
 }
 
 export interface PresentationPreferencesRead {
@@ -48,12 +54,19 @@ export function clampFxIntensity(value: unknown): number {
   return Math.round(Math.min(1, Math.max(0, parsed)) * 100) / 100;
 }
 
+export function clampTextScale(value: unknown): number {
+  const parsed = typeof value === 'number' && Number.isFinite(value) ? value : 1;
+  return Math.round(Math.min(1.25, Math.max(0.9, parsed)) * 100) / 100;
+}
+
 export function createDefaultPresentationState(): PresentationState {
   return {
     selectedPanel: 'mundo',
     narratorSettings: { ...DEFAULT_NARRATOR_SETTINGS },
     density: 1,
     fxIntensity: 0.7,
+    textScale: 1,
+    onboardingDismissed: false,
   };
 }
 
@@ -75,6 +88,8 @@ export function restoreLegacyPresentation(snapshot: LegacyPresentationSnapshot |
     narratorSettings: settings,
     density: clampDensity(source.density),
     fxIntensity: clampFxIntensity(source.fxIntensity),
+    textScale: clampTextScale(source.textScale),
+    onboardingDismissed: typeof source.onboardingDismissed === 'boolean' ? source.onboardingDismissed : false,
   };
 }
 

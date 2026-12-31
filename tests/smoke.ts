@@ -5,8 +5,9 @@ import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from '../sr
 import type { FieldActionPorts } from '../src/engine/fieldActionPorts';
 import { performGameAction, productionFieldActionPorts } from '../src/application/actions';
 import { advanceProductionWorld, productionWorldSimulationPorts } from '../src/application/world';
-import { isScarAccessible } from '../src/engine/scars';
-import { createInitialWorld, generateCreature, generateCreatureVariant, generateEncounter, generateItem, generateLocalFauna, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldChunk, generateWorldEvent } from '../src/generation/generators';
+import { extractionConditionPenalty, isScarAccessible } from '../src/engine/scars';
+import { applyMarketListingIdentity, createInitialWorld, generateCreature, generateCreatureVariant, generateEncounter, generateItem, generateLocalFauna, generateLocation, generateNpc, generateResource, generateSettlement, generateTechnology, generateWorldChunk, generateWorldEvent } from '../src/generation/generators';
+import { catalogIntegrityIssues, itemIdentityIssues } from '../src/generation/catalogIntegrity';
 import { ALL_CREATURE_ARCHETYPES, BIOME_CATALOG, CATALOG_COUNTS, TOTAL_CATALOG_RECORDS, getBiomeById, getScarBiome, selectBiome } from '../src/generation/catalogs';
 import { getBiomeEnvironmentById, getBiomeIndexIds } from '../src/generation/biome-index';
 import { ANATOMY_PART_CATALOG, ANATOMY_SUBPART_CATALOG } from '../src/generation/catalog-fragments/anatomy';
@@ -22,13 +23,13 @@ import { canonicalEconomyKey } from '../src/generation/datasets';
 import { isGroundedNarrativeExcerpt, isSafeNarrativeFlavor } from '../src/narrative/lmstudio';
 import { migrateGameState } from '../src/persistence/save';
 import { parsePanelNavigation } from '../src/ui/commands';
-import { restoreLegacyPresentation } from '../src/ui/preferences';
+import { clampTextScale, createDefaultPresentationState, restoreLegacyPresentation } from '../src/ui/preferences';
 import { CRAFTING_RECIPES, getCraftingAvailability, getCraftingMaterialCount, getProceduralRecipe, getRecipeById, isProceduralRecipeId } from '../src/engine/crafting';
 import { createBeastCorpse, dismantleCorpseItem } from '../src/engine/fieldObjects';
 import { RESEARCH_DOMAINS, RESEARCH_METHODS, getBlueprintIdForRecipe, getBlueprintRecipeIds, getFieldResearchSources, getLegacyResearchRecipeIds, getResearchDomainForCreature, getResearchDomainForFaction, getResearchDomainForPlace, getResearchDomainForRecipe, getResearchOpportunities, getResearchPreview, getResearchRecipeIdFromBlueprint, getResearchRecipeIds, isBlueprintCompleted, resolveFieldResearchSource } from '../src/engine/research';
 import { filterAndSortInventory, resourceSubcategoryOf } from '../src/ui/inventoryFilters';
 import { GAME_SCHEMA_VERSION } from '../src/engine/types';
-import { DEFAULT_WORLD_THEME_ID, WORLD_THEMES, getWorldTheme, isWorldThemeId, worldProfessionLabel } from '../src/engine/multiverse';
+import { DEFAULT_WORLD_THEME_ID, WORLD_THEMES, formatWorldMoney, getWorldTheme, isWorldThemeId, localizeWorldText, worldProfessionLabel } from '../src/engine/multiverse';
 import { professions } from '../src/engine/character';
 import { splitGameState, composeGameState, newCharacterState } from '../supabase/functions/shared/state';
 import { chunkMapPosition, getChunkCoordinateBounds, getChunkMapEntries, getFrontierMapCoordinates } from '../src/world/chunkMap';
@@ -37,7 +38,7 @@ import { ActionRequestError, parseAction } from '../supabase/functions/shared/ac
 import { getRepeatCommandKey, getRepeatCooldownMs } from '../src/engine/repeat';
 import { ATTRIBUTE_KEYS, getAttributeXpThreshold, getBondedCreatureCapacity } from '../src/engine/attributes';
 import { findWorldMentalSkillOffer, getMentalSkillRollBonus, getMentalSkillXpThreshold, getWorldMentalSkillOffers } from '../src/engine/mentalSkills';
-import type { GameState, Item } from '../src/engine/types';
+import type { GameState, Item, MarketListing } from '../src/engine/types';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`Smoke test failed: ${message}`);
@@ -2496,5 +2497,39 @@ for (let attempt = 0; attempt < 40 && !variedLocalFauna; attempt += 1) {
   variedLocalFauna = generateLocalFauna(`local-variety-probe-${attempt}`, 'neon', 'local-variety-location', 0).some((creature) => creature.variant !== 'fenotipo basal');
 }
 assert(variedLocalFauna, 'local fauna populations must include procedural individual variants within the same zone');
+
+// Terminología y moneda por mundo: una sola fuente para motor y UI.
+const vaporWorld = createInitialWorld('vapor-terminology-seed', createCharacter('Iris Cobre', 'Técnico de ruinas', 'vapor-terminology-seed'), { themeId: 'imperio_de_vapor' });
+const vaporScan = performGameAction(vaporWorld, { type: 'scan' });
+const vaporScanEvent = vaporScan.state.events[vaporScan.state.events.length - 1];
+assert(getWorldTheme('imperio_de_vapor').terms.scar === 'Falla', 'Imperio de Vapor must use «Falla» as its portal term');
+assert(vaporScanEvent?.title === 'Lectura de Falla', 'scan event title must use the active world reading-event term');
+assert(vaporScan.narrative.includes('Falla') && !/Cicatriz/i.test(vaporScan.narrative), 'scan narrative must use the active world portal term and never «Cicatriz»');
+assert(localizeWorldText('Una Cicatriz paga 25 créditos y Radiación.', 'imperio_de_vapor').includes('Falla') && !/Cicatriz|créditos|Radiación/.test(localizeWorldText('Una Cicatriz paga 25 créditos y Radiación.', 'imperio_de_vapor')), 'localizeWorldText must replace generic terms from the theme dictionary');
+const aetheriaTheme = getWorldTheme('aetheria');
+assert(aetheriaTheme.terms.knownReport === 'Fracturas conocidas' && aetheriaTheme.terms.signalLabel === 'SEÑAL DE FRACTURA', 'Aetheria report and signal labels must come from the same theme terms');
+assert(formatWorldMoney(145, 'aetheria', false) === '145 monedas de ámbar' && formatWorldMoney(1, 'aetheria', false) === '1 moneda de ámbar', 'currency labels must follow the active world plural and singular forms');
+assert(formatWorldMoney(145, 'aetheria') === '145 ÁMB', 'short currency must use the active world symbol');
+
+// Integridad del catálogo y de las fichas de mercado.
+assert(catalogIntegrityIssues().length === 0, `catalog integrity must have no issues: ${catalogIntegrityIssues().join('; ')}`);
+const misalignedMetal: Item = {
+  id: 'misaligned-metal', seed: 'misaligned-metal', name: 'Metal recuperado', category: 'material', subtype: 'metal_recuperado',
+  rarity: 'comun', quality: 'improvisada', condition: 100, quantity: 1, value: 8, weight: 0.4, stats: {},
+  properties: ['familia:metal'], material: 'metal', description: 'Polímero sellante de Seda de polilla cenicienta; las esporas sellan cortes.',
+};
+assert(itemIdentityIssues(misalignedMetal).length > 0, 'itemIdentityIssues must detect a name/category/description mismatch');
+const metalListing: MarketListing = { itemKey: 'metal_recuperado', label: 'Metal recuperado', basePrice: 10, supply: 1, demand: 1, stock: 2, category: 'recurso' };
+const listedMetal = applyMarketListingIdentity(generateItem('listing-metal-seed', 'material', 'ruinas', 1), metalListing);
+assert(listedMetal.name === 'Metal recuperado' && !/Polímero|Seda de polilla|esporas/i.test(listedMetal.description), 'market listings must align name, family and description to the same object');
+assert(itemIdentityIssues(listedMetal).length === 0, 'fixed market listing items must pass identity validation');
+assert(extractionConditionPenalty('Anclaje físico') === 12 && extractionConditionPenalty('Salida estable') === 0, 'extraction risk preview must match engine penalties');
+
+// Preferencias de presentación: escala de texto independiente y guía opcional persistible.
+const defaultPresentation = createDefaultPresentationState();
+assert(defaultPresentation.textScale === 1 && defaultPresentation.onboardingDismissed === false, 'presentation defaults must include text scale and onboarding state');
+assert(clampTextScale(0.4) === 0.9 && clampTextScale(9) === 1.25 && clampTextScale('x') === 1, 'text scale must be clamped independently from density');
+const restoredPresentation = restoreLegacyPresentation({ density: 0.9, textScale: 1.2, onboardingDismissed: true });
+assert(restoredPresentation.textScale === 1.2 && restoredPresentation.density === 0.9 && restoredPresentation.onboardingDismissed, 'legacy presentation restoration must keep text scale and onboarding independent');
 
 console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation; base and outpost system; vehicle use/repair/appropriate/investigate/recycle; local-map action wiring; v12→v13 schema migration.');

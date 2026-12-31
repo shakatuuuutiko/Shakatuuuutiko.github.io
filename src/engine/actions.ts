@@ -6,11 +6,11 @@ import { buildCraftedBuilding, consumeCraftingMaterialsDetailed, CRAFTING_RECIPE
 import { buildResearchBlueprint, getBlueprintRecipeNames, getMethodName, getResearchDomainForFaction, getResearchDomainForItem, getResearchDomainForRecipe, getResearchMethodAttribute, getResearchMethodSkillTerms, getResearchRecipeIdFromBlueprint, isBlueprintCompleted, isResearchDomain, isResearchMethod, methodRequiresExterior, resolveFieldResearchSource, selectResearchRecipeForAction } from './research';
 import type { FieldActionPorts } from './fieldActionPorts';
 import { createRng, forkSeed, intBetween } from './random';
-import { generateCreature, generateEncounter, generateFaction, generateItem, generateResource, generateTechnology } from '../generation/generators';
+import { applyMarketListingIdentity, generateCreature, generateEncounter, generateFaction, generateItem, generateResource, generateTechnology } from '../generation/generators';
 import { getMarketPrice, getPlayerMarketRelationship } from '../world/simulation';
 import { missionIsReady, recordMissionProgress, recordRecoveredMissionProgress } from './missions';
 import { learnableSkills, SKILL_UNLOCK_COST } from './character';
-import { isScarAccessible } from './scars';
+import { extractionConditionPenalty, isScarAccessible } from './scars';
 import { activateKnownChunk, chunkIdForLocation, findFrontierCoordinate, findKnownLocation, getActiveChunkId, getChunkCoordinates, getKnownLocations, getOccupiedChunkIds, setArchivedChunk } from '../world/chunkLifecycle';
 import { getCreatureAffinityAttribute, getCreatureBondSupportBonus } from './creatureSupport';
 import { normalizeCommandText, parseCommandIntent } from './commandIntents';
@@ -18,6 +18,7 @@ import { addFieldCorpse, corpsesInSector, createBeastCorpse, dismantleCorpseItem
 import { isShipBuilding } from './localMap';
 import { formatRepeatDuration, getRepeatActionKey, getRepeatCommandKey, getRepeatCooldownMs, getRepeatCooldownRemaining, MAX_REPEAT_QUANTITY, parseRepeatCommand } from './repeat';
 import { MAX_RESOURCE_BATCH_UNITS, resourceSubcategoryOf, type ResourceKind } from './resourceCategories';
+import { DEFAULT_WORLD_THEME_ID, getWorldTheme, localizeWorldText } from './multiverse';
 
 export type ActionBase =
   | { type: 'wait' }
@@ -323,15 +324,6 @@ function weaponAffinityMultiplier(weapon: Item | undefined, creature: Creature):
   return matchesAffinity(creature.weaknesses) ? 1.5 : matchesAffinity(creature.resistances) ? 0.55 : 1;
 }
 
-function extractionConditionPenalty(condition: string): number {
-  const normalized = condition.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  if (normalized.includes('anclaje fisico')) return 12;
-  if (normalized.includes('solo abre en ciclos')) return 10;
-  if (normalized.includes('linea visual inestable')) return 8;
-  if (normalized.includes('esclusa manual')) return 5;
-  return 0;
-}
-
 function resolveCreatureResponse(
   state: GameState,
   creature: Creature,
@@ -374,8 +366,11 @@ function advance(
   specificEvents: WorldEvent[] = [],
   consequence?: string,
 ): ActionOutcome {
+  const theme = getWorldTheme(state.themeId);
   const appliedModifiers = roll?.label.split(' · ').filter((part) => part.startsWith('eco de linaje') || part.startsWith('apoyo de fauna') || part.startsWith('herramienta') || part.startsWith('mente')) ?? [];
   if (appliedModifiers.length > 0) narrative += ` Modificadores: ${appliedModifiers.join(' · ')}.`;
+  heading = localizeWorldText(heading, theme);
+  narrative = localizeWorldText(narrative, theme);
   let prepared = state;
   const alreadyCharged = ['Lectura de campo', 'Recuperación', 'Contacto hostil'].includes(heading);
   if (state.expedition && !alreadyCharged && !heading.startsWith('Cruce ·') && !heading.startsWith('Extracción')) {
@@ -387,7 +382,11 @@ function advance(
       specificEvents = [...specificEvents, { id: makeId(prepared, 'evt-collapse'), tick: prepared.worldTick, title: 'Cicatriz colapsada', description: `${currentScar.name} pierde estabilidad mientras realizabas otra acción; el botín en campo queda en riesgo.`, kind: 'cicatriz' }];
     }
   }
-  const events = specificEvents;
+  const events = specificEvents.map((event) => ({
+    ...event,
+    title: localizeWorldText(event.title, theme),
+    description: localizeWorldText(event.description, theme),
+  }));
   const persistedEventIds = new Set(prepared.events.map((event) => event.id));
   const missingPersistedEvents = events.filter((event) => {
     if (persistedEventIds.has(event.id)) return false;
@@ -402,18 +401,20 @@ function advance(
   };
   if (next.player.health <= 0) {
     narrative = `${narrative} La integridad llega a cero: la señal biométrica se extingue y la expedición termina aquí.`;
-    const deathEvent: WorldEvent = { id: makeId(next, 'evt-player-death'), tick: next.worldTick, title: 'Señal biométrica extinguida', description: `${next.player.name} murió en ${next.locations.find((entry) => entry.id === next.currentLocationId)?.name ?? 'un sector sin registrar'}.`, kind: 'jugador', locationId: next.currentLocationId };
+    const deathEvent: WorldEvent = { id: makeId(next, 'evt-player-death'), tick: next.worldTick, title: 'Señal biométrica extinguida', description: localizeWorldText(`${next.player.name} murió en ${next.locations.find((entry) => entry.id === next.currentLocationId)?.name ?? 'un sector sin registrar'}.`, theme), kind: 'jugador', locationId: next.currentLocationId };
     events.push(deathEvent);
     next = { ...next, events: [...next.events.filter((event) => event.id !== deathEvent.id), deathEvent].slice(-100) };
   }
   for (const event of events) next = addJournal(next, event.tick, 'mundo', event.description, [event.kind]);
   next = addJournal(next, next.worldTick, kind, narrative, [heading]);
-  return { state: next, heading, narrative, roll, events, consequence };
+  const localizedRoll = roll ? { ...roll, label: localizeWorldText(roll.label, theme) } : undefined;
+  return { state: next, heading, narrative, roll: localizedRoll, events, consequence };
 }
 
 function fail(state: GameState, reason: string, costTurn = false): ActionOutcome {
-  if (costTurn) return advance(state, 'Acción bloqueada', reason, undefined, 'sistema');
-  const outcome: ActionOutcome = { state, heading: 'Acción bloqueada', narrative: reason, events: [] };
+  const localizedReason = localizeWorldText(reason, state.themeId);
+  if (costTurn) return advance(state, 'Acción bloqueada', localizedReason, undefined, 'sistema');
+  const outcome: ActionOutcome = { state, heading: 'Acción bloqueada', narrative: localizedReason, events: [] };
   return outcome;
 }
 
@@ -1137,10 +1138,46 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
     case 'scan': {
       if (!fieldPorts) return fail(state, 'La lectura requiere los servicios de generación de Cicatrices.');
       if (state.expedition) return fail(state, 'El lector externo no puede rastrear otro umbral mientras sigues dentro de una Cicatriz. Extrae primero.');
+      const theme = getWorldTheme(state.themeId);
       const scar = fieldPorts.generateScar(actionSeed(state, 'scan'), env, location?.biomeId, state.worldTick);
+      if (theme.id !== DEFAULT_WORLD_THEME_ID) {
+        const index = parseInt(scar.id.slice(-8), 16) || 0;
+        scar.name = theme.scarNames[index % theme.scarNames.length]!;
+        scar.dimension = theme.dimensionNames[index % theme.dimensionNames.length]!;
+        const localize = (value: string) => localizeWorldText(value, theme);
+        scar.biomeName = scar.biomeName ? localize(scar.biomeName) : scar.biomeName;
+        scar.anomaly = localize(scar.anomaly);
+        scar.ecosystem = localize(scar.ecosystem);
+        scar.extraction = localize(scar.extraction);
+        scar.resources = scar.resources.map(localize);
+        scar.technology = scar.technology.map(localize);
+        scar.hazards = scar.hazards.map(localize);
+        scar.events = scar.events.map(localize);
+      }
       scar.originLocationId = state.currentLocationId;
       const residents = fieldPorts.generateLocalFauna(forkSeed(state.seed, `scan-ecosystem:${scar.id}`), scar.environment, scar.id, scar.instability, scar.biomeId)
-        .map((creature) => ({ ...creature, discovered: false }));
+        .map((creature) => {
+          if (theme.id === DEFAULT_WORLD_THEME_ID) return { ...creature, discovered: false };
+          const localize = (value: string) => localizeWorldText(value, theme);
+          return {
+            ...creature,
+            discovered: false,
+            name: localize(creature.name),
+            species: localize(creature.species),
+            category: localize(creature.category),
+            variant: localize(creature.variant),
+            lineage: localize(creature.lineage),
+            behavior: localize(creature.behavior),
+            ecology: localize(creature.ecology),
+            territory: localize(creature.territory),
+            biomeName: creature.biomeName ? localize(creature.biomeName) : creature.biomeName,
+            traits: creature.traits.map(localize),
+            abilities: creature.abilities.map(localize),
+            resistances: creature.resistances.map(localize),
+            weaknesses: creature.weaknesses.map(localize),
+            resources: creature.resources.map(localize),
+          };
+        });
       scar.residentCreatureIds = residents.map((creature) => creature.id);
       scar.creatures = Array.from(new Set(residents.map((creature) => creature.species)));
       state.creatures.push(...residents.map((resident) => inheritLineageProgress(state, resident)));
@@ -1559,9 +1596,10 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       listing.stock -= quantity;
       listing.demand += quantity;
       const category = listing.category === 'recurso' ? 'material' : listing.category;
-      const item = generateItem(actionSeed(state, `buy:${listing.itemKey}`), category, env, state.player.level, location?.biomeId);
-      item.name = listing.label;
-      item.subtype = listing.itemKey;
+      const item = applyMarketListingIdentity(
+        generateItem(actionSeed(state, `buy:${listing.itemKey}`), category, env, state.player.level, location?.biomeId),
+        listing,
+      );
       item.quantity = quantity;
       state.player.inventory = addItem(state.player.inventory, item);
       return advance(state, `Compra · ${listing.label}`, `Pagas ${total} créditos por ${quantity} unidad(es). El stock local cae a ${listing.stock}.`, undefined, 'accion');

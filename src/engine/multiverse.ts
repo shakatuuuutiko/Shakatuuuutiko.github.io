@@ -21,6 +21,14 @@ export interface WorldTerms {
   faction: string;
   relic: string;
   anomaly: string;
+  /** Name of the reading event emitted by the scanner (single source for engine and feed). */
+  readingEvent: string;
+  /** Right-rail signal header for the active world. */
+  signalLabel: string;
+  /** Title of the report listing known portals for the active world. */
+  knownReport: string;
+  /** Singular currency label when an amount equals one unit. */
+  creditSingular: string;
 }
 
 export interface WorldTheme {
@@ -42,6 +50,8 @@ export interface WorldTheme {
   dimensionNames: readonly string[];
   traits: readonly string[];
   defaultProfession: string;
+  /** First danger the player must plan around in this world. */
+  startingRisk: string;
   professionLabels: Readonly<Record<string, string>>;
   terms: WorldTerms;
   openingLine: (playerName: string, locationName: string, scarName: string) => string;
@@ -55,6 +65,7 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
     tagline: 'Megaciudades, corporaciones y Cicatrices dimensionales',
     description: 'El canon original: tras el colapso, la humanidad sobrevive entre torres de neón, páramos contaminados y portales que no obedecen a ninguna ley.',
     signature: 'Cyberpunk de frontera',
+    startingRisk: 'Radiación y patrullas corporativas: mide tu exposición antes de cruzar un umbral.',
     glyph: 'NEX',
     accent: '#47e8c1',
     accentAlt: '#8b7dff',
@@ -75,9 +86,10 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
       'Superviviente independiente': 'Superviviente independiente',
     },
     terms: {
-      scar: 'Cicatriz', scars: 'Cicatrices', credits: 'créditos', currencyShort: 'CR',
+      scar: 'Cicatriz', scars: 'Cicatrices', credits: 'créditos', creditSingular: 'crédito', currencyShort: 'CR',
       radiation: 'Radiación', chrome: 'CHROME', sector: 'SECTOR', faction: 'FACCIÓN',
       relic: 'Reliquia', anomaly: 'Anomalía',
+      readingEvent: 'Lectura de Cicatriz', signalLabel: 'SEÑAL DE CICATRIZ', knownReport: 'Cicatrices conocidas',
     },
     openingLine: (playerName, locationName, scarName) =>
       `${playerName} abre el registro en ${locationName}. Una lectura de ${scarName} llega con dos coordenadas incompletas.`,
@@ -89,6 +101,7 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
     tagline: 'Reinos suspendidos, runas vivas y bestias mitológicas',
     description: 'Un archipiélago de tierras flotantes sostenidas por éter cristalizado. Los gremios custodian las Fracturas y negocian con criaturas de mesa y mito.',
     signature: 'Fantasía arcana',
+    startingRisk: 'Tormentas de éter: las Fracturas cambian de estabilidad y los gremios cobran peaje.',
     glyph: 'AET',
     accent: '#d8a6ff',
     accentAlt: '#f3cb7c',
@@ -109,9 +122,10 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
       'Superviviente independiente': 'Errante de los Ecos',
     },
     terms: {
-      scar: 'Fractura', scars: 'Fracturas', credits: 'monedas de ámbar', currencyShort: 'ÁMB',
+      scar: 'Fractura', scars: 'Fracturas', credits: 'monedas de ámbar', creditSingular: 'moneda de ámbar', currencyShort: 'ÁMB',
       radiation: 'Miasma', chrome: 'RUNAS', sector: 'TERRITORIO', faction: 'GREMIO',
       relic: 'Reliquia', anomaly: 'Prodigio',
+      readingEvent: 'Lectura de Fractura', signalLabel: 'SEÑAL DE FRACTURA', knownReport: 'Fracturas conocidas',
     },
     openingLine: (playerName, locationName, scarName) =>
       `${playerName} llega a ${locationName} con el pergamino aún tibio. Los campanarios señalan ${scarName}: el éter se está agrietando otra vez.`,
@@ -123,6 +137,7 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
     tagline: 'Dunas radiadas, tribus y chatarra de un imperio muerto',
     description: 'Un desierto inmenso donde las tormentas de sal desentierran ciudades enteras. No hay redes ni leyes salvo el agua, el combustible y la palabra dada.',
     signature: 'Yermo postapocalíptico',
+    startingRisk: 'Agua y sal: cada salida consume reservas y los pozos contaminados pueden costar más que rendir.',
     glyph: 'SAL',
     accent: '#f0a35e',
     accentAlt: '#e86f57',
@@ -143,9 +158,10 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
       'Superviviente independiente': 'Nómada del Yermo',
     },
     terms: {
-      scar: 'Herida', scars: 'Heridas', credits: 'pecios', currencyShort: 'PEC',
+      scar: 'Herida', scars: 'Heridas', credits: 'pecios', creditSingular: 'pecio', currencyShort: 'PEC',
       radiation: 'Contaminación', chrome: 'PRÓTESIS', sector: 'PARAJE', faction: 'CLAN',
       relic: 'Hallazgo', anomaly: 'Falla',
+      readingEvent: 'Lectura de Herida', signalLabel: 'SEÑAL DE HERIDA', knownReport: 'Heridas conocidas',
     },
     openingLine: (playerName, locationName, scarName) =>
       `${playerName} descarga el equipo en ${locationName}. El viento trae tierra de ${scarName} y el mapa marca agua a dos jornadas.`,
@@ -157,6 +173,7 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
     tagline: 'Niebla eterna, cultos y geometrías que no deberían existir',
     description: 'Una costa sumergida bajo una bruma luminosa. Los faros siguen girando hacia tierras que aparecen solo cuando nadie las mira directamente.',
     signature: 'Horror cósmico',
+    startingRisk: 'Mareas y faros: la marea cambia el acceso a las ruinas y la bruma oculta lo que te sigue.',
     glyph: 'AB',
     accent: '#8fa8ff',
     accentAlt: '#c3e0d6',
@@ -177,9 +194,10 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
       'Superviviente independiente': 'Náufrago de la Costa',
     },
     terms: {
-      scar: 'Hendra', scars: 'Hendras', credits: 'ofrendas', currencyShort: 'OFR',
+      scar: 'Hendra', scars: 'Hendras', credits: 'ofrendas', creditSingular: 'ofrenda', currencyShort: 'OFR',
       radiation: 'Corrupción', chrome: 'INJERTOS', sector: 'ZONA', faction: 'ORDEN',
       relic: 'Vestigio', anomaly: 'Manifestación',
+      readingEvent: 'Lectura de Hendra', signalLabel: 'SEÑAL DE HENDRA', knownReport: 'Hendras conocidas',
     },
     openingLine: (playerName, locationName, scarName) =>
       `${playerName} enciende la linterna en ${locationName}. La niebla trae el nombre de ${scarName} escrito al revés en el cristal.`,
@@ -191,6 +209,7 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
     tagline: 'Anillos habitados, IA tutelares y brechas en el vacío',
     description: 'La humanidad se repartió entre estaciones y mundos de baja gravedad. Cada Brecha abre un corredor a ecosistemas imposibles que las estaciones intentan explotar.',
     signature: 'Ciencia ficción de frontera',
+    startingRisk: 'Ventanas de irradiación: programa salidas y extracciones fuera de los picos solares.',
     glyph: 'ORB',
     accent: '#7fd8ff',
     accentAlt: '#b2a4ff',
@@ -211,9 +230,10 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
       'Superviviente independiente': 'Colono Independiente',
     },
     terms: {
-      scar: 'Brecha', scars: 'Brechas', credits: 'créditos orbitales', currencyShort: 'ORB',
+      scar: 'Brecha', scars: 'Brechas', credits: 'créditos orbitales', creditSingular: 'crédito orbital', currencyShort: 'ORB',
       radiation: 'Irradiación', chrome: 'IMPLANTES', sector: 'MÓDULO', faction: 'CONSORCIO',
       relic: 'Artefacto', anomaly: 'Anomalía',
+      readingEvent: 'Lectura de Brecha', signalLabel: 'SEÑAL DE BRECHA', knownReport: 'Brechas conocidas',
     },
     openingLine: (playerName, locationName, scarName) =>
       `${playerName} registra acceso en ${locationName}. El sensor de casco detecta ${scarName} y una señal de socorro con fecha de mañana.`,
@@ -225,6 +245,7 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
     tagline: 'Engranajes, dirigibles y fallas etéreas bajo la niebla de hollín',
     description: 'Ciudades de latón y pistones se elevan sobre terrenos que cambian de forma. Los gremios industriales compiten por dominar las Fallas que alimentan sus calderas.',
     signature: 'Steampunk industrial',
+    startingRisk: 'Presión de calderas: vigila la presión y las válvulas antes de forzar rutas o Fallas.',
     glyph: 'VAP',
     accent: '#e2c17a',
     accentAlt: '#c97b5d',
@@ -245,9 +266,10 @@ export const WORLD_THEMES: readonly WorldTheme[] = [
       'Superviviente independiente': 'Operario Libre',
     },
     terms: {
-      scar: 'Falla', scars: 'Fallas', credits: 'soberanos', currencyShort: 'SOB',
+      scar: 'Falla', scars: 'Fallas', credits: 'soberanos', creditSingular: 'soberano', currencyShort: 'SOB',
       radiation: 'Hollín', chrome: 'AUTÓMATAS', sector: 'DISTRITO', faction: 'GREMIO',
       relic: 'Mecanismo', anomaly: 'Falla Etérea',
+      readingEvent: 'Lectura de Falla', signalLabel: 'SEÑAL DE FALLA', knownReport: 'Fallas conocidas',
     },
     openingLine: (playerName, locationName, scarName) =>
       `${playerName} revisa los manómetros en ${locationName}. La aguja salta sin presión: ${scarName} vuelve a abrirse bajo las calderas.`,
@@ -264,4 +286,29 @@ export function isWorldThemeId(value: unknown): value is WorldThemeId {
 
 export function worldProfessionLabel(theme: WorldTheme, profession: string): string {
   return theme.professionLabels[profession] ?? profession;
+}
+
+/**
+ * Single localization pass for world vocabulary. Every engine narrative, event title, failure reason
+ * and journal line goes through this helper so no surface hardcodes generic terms.
+ */
+export function localizeWorldText(text: string, themeOrId: WorldTheme | string | undefined): string {
+  const theme = typeof themeOrId === 'object' && themeOrId !== null ? themeOrId : getWorldTheme(themeOrId);
+  const { terms } = theme;
+  return text
+    .replaceAll('Cicatrices', terms.scars)
+    .replaceAll('Cicatriz', terms.scar)
+    .replaceAll('cicatrices', terms.scars.toLowerCase())
+    .replaceAll('cicatriz', terms.scar.toLowerCase())
+    .replaceAll('créditos', terms.credits)
+    .replace(/\bcrédito\b/g, terms.creditSingular)
+    .replaceAll('CHROME', terms.chrome)
+    .replaceAll('Radiación', terms.radiation)
+    .replaceAll('radiación', terms.radiation.toLowerCase());
+}
+
+/** Formatted currency label using the active world's terms. */
+export function formatWorldMoney(amount: number, themeOrId: WorldTheme | string | undefined, short = true): string {
+  const theme = typeof themeOrId === 'object' && themeOrId !== null ? themeOrId : getWorldTheme(themeOrId);
+  return `${amount} ${short ? theme.terms.currencyShort : (Math.abs(amount) === 1 ? theme.terms.creditSingular : theme.terms.credits)}`;
 }

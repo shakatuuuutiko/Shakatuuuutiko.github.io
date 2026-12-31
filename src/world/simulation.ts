@@ -405,6 +405,7 @@ function advanceNpcMarkets(
           environment: location.environment,
           level: 1,
           biomeId: location.biomeId,
+          listing,
         });
         item.name = listing.label;
         item.subtype = listing.itemKey;
