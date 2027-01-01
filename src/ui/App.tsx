@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   Activity, Backpack, Bell, BookOpen, ChevronRight, CircleDollarSign,
-  Clock3, Coins, Cpu, Crosshair, Download, Eye, FileText, Heart, Hexagon, Home, Map as MapIcon, MapPin, MessageSquare, PawPrint, Plus, Radio, Recycle, Rocket, ScanLine, Settings, Shield, ShoppingCart,
+  Clock3, Coins, Cpu, Crosshair, Download, Eye, FileText, Heart, Hexagon, Home, Map as MapIcon, MapPin, MessageSquare, Package, PawPrint, Plus, Radio, Recycle, Rocket, ScanLine, Settings, Shield, ShoppingCart,
   Skull, Sparkles, Terminal, Upload, UserRound, Users, Wallet, Wrench, X, Zap,
   type LucideIcon,
 } from 'lucide-react';
@@ -786,14 +786,14 @@ function InventoryPanel({ state, act }: { state: GameState; act: (action: GameAc
       {RESOURCE_SUBCATEGORIES.map((entry) => <button key={entry.id} type="button" className={`inventory-filter sub ${resourceSubcategory === entry.id ? 'active' : ''}`} aria-pressed={resourceSubcategory === entry.id} onClick={() => setResourceSubcategory(entry.id)}>{entry.label}</button>)}
     </div>}
     <div className="item-list scroll-region" role="region" aria-label="Objetos del inventario" tabIndex={0}>
-      {visibleItems.map((item) => <ItemCard key={item.id} item={item} currencyShort={theme.terms.currencyShort} canRepair={hasRepairMetal} isEquipped={equipped.has(item.id)} onEquip={() => act({ type: 'equip', itemId: item.id })} onRepair={() => act({ type: 'repair', itemId: item.id })} onModify={() => act({ type: 'modify', itemId: item.id })} onDismantle={() => act({ type: 'dismantle', itemId: item.id })} onUse={() => act({ type: 'useItem', itemId: item.id })} onInstall={() => act({ type: 'installCyberware', itemId: item.id })} />)}
+      {visibleItems.map((item) => <ItemCard key={item.id} item={item} currencyShort={theme.terms.currencyShort} canRepair={hasRepairMetal} isEquipped={equipped.has(item.id)} onEquip={() => act({ type: 'equip', itemId: item.id })} onRepair={() => act({ type: 'repair', itemId: item.id })} onModify={() => act({ type: 'modify', itemId: item.id })} onDismantle={() => act({ type: 'dismantle', itemId: item.id })} onUse={() => act({ type: 'useItem', itemId: item.id })} onInstall={() => act({ type: 'installCyberware', itemId: item.id })} onOpenBox={item.category === 'caja' ? () => act({ type: 'openBox', itemId: item.id }) : undefined} />)}
       {visibleItems.length === 0 && <div className="empty-state"><Backpack size={25} /><b>{items.length ? 'Ningún objeto coincide con los filtros' : 'La carga está vacía'}</b><span>{items.length ? 'Ajusta la búsqueda o las categorías activas.' : 'Recupera materiales, comercia o completa una expedición.'}</span></div>}
     </div>
   </div>;
 }
 
-function ItemCard({ item, currencyShort, canRepair, isEquipped, onEquip, onRepair, onModify, onDismantle, onUse, onInstall }: {
-  item: Item; currencyShort: string; canRepair: boolean; isEquipped: boolean; onEquip: () => void; onRepair: () => void; onModify: () => void; onDismantle: () => void; onUse: () => void; onInstall: () => void;
+function ItemCard({ item, currencyShort, canRepair, isEquipped, onEquip, onRepair, onModify, onDismantle, onUse, onInstall, onOpenBox }: {
+  item: Item; currencyShort: string; canRepair: boolean; isEquipped: boolean; onEquip: () => void; onRepair: () => void; onModify: () => void; onDismantle: () => void; onUse: () => void; onInstall: () => void; onOpenBox?: () => void;
 }) {
   const rarityClass = item.rarity.replace('_', '-');
   const fabricated = item.properties.includes('fabricado');
@@ -806,13 +806,14 @@ function ItemCard({ item, currencyShort, canRepair, isEquipped, onEquip, onRepai
       {item.category === 'ciberware' && <button title="Instalar implante" onClick={onInstall} className="implant-action"><Cpu size={14} /></button>}
       {item.condition < 100 && <button title={canRepair ? 'Reparar · consume 1 chatarra metálica' : 'Reparar · falta 1 chatarra metálica'} disabled={!canRepair} onClick={onRepair}><Wrench size={14} /></button>}
       {item.category !== 'consumible' && <button title="Modificar" onClick={onModify}><Zap size={14} /></button>}
+      {item.category === 'caja' && onOpenBox && <button title="Abrir caja aleatoria" onClick={onOpenBox}><Package size={14} /></button>}
       <button title="Desmantelar" onClick={onDismantle}><X size={14} /></button>
     </div>
   </article>;
 }
 
 function PackageIcon({ category }: { category: Item['category'] }) {
-  const Icon = category === 'arma' ? Crosshair : category === 'ciberware' ? Cpu : category === 'material' ? Hexagon : category === 'armadura' ? Shield : category === 'consumible' ? Heart : category === 'carcasa' ? Skull : Backpack;
+  const Icon = category === 'arma' ? Crosshair : category === 'ciberware' ? Cpu : category === 'material' ? Hexagon : category === 'armadura' ? Shield : category === 'consumible' ? Heart : category === 'carcasa' ? Skull : category === 'caja' ? Package : Backpack;
   return <Icon size={19} strokeWidth={1.7} />;
 }
 

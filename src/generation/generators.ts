@@ -150,7 +150,8 @@ const slotFor = (category: ItemCategory, subtype: string): Item['slot'] => {
 
 export function generateItem(seed: string | number, category?: ItemCategory, environment: Environment = 'neon', level = 1, biomeId?: string, siteResources?: readonly string[]): Item {
   const rng = createRng(seed);
-  const itemCategory = category ?? pick(rng, Object.keys(ITEM_CATEGORY_BASE_PRICE) as ItemCategory[]);
+  const randomizableCategories = Object.keys(ITEM_CATEGORY_BASE_PRICE).filter((key) => key !== 'caja') as ItemCategory[];
+  const itemCategory = category ?? pick(rng, randomizableCategories);
   const details = ENVIRONMENT_DETAILS[environment];
   const biome = getBiomeById(biomeId);
   const contextualBiome = biome?.environment === environment ? biome : undefined;
@@ -535,6 +536,18 @@ export function generateSettlement(seed: string | number, locationId: string, fa
     const demand = intBetween(rng, 1, 10);
     return { itemKey: row.key, label: row.label, category: row.category, basePrice: Math.max(1, Math.round(row.basePrice * scarcity)), supply, demand, stock: Math.max(0, supply - Math.floor(demand / 4)) };
   });
+  // Cajas en mercado: probabilidad relativamente alta, nunca garantizada; temática según mercado y ubicación.
+  if (rng() < 0.12) {
+    market.push({
+      itemKey: 'caja_precintada',
+      label: 'Caja precintada',
+      category: 'caja' as const,
+      basePrice: 45,
+      supply: 1,
+      demand: intBetween(rng, 1, 4),
+      stock: intBetween(rng, 1, 2),
+    });
+  }
   const population = intBetween(rng, 18, 1400);
   const biome = getBiomeById(biomeId);
   const demographics: Record<string, number> = {

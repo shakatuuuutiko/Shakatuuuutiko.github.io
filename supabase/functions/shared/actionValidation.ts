@@ -84,6 +84,7 @@ const ACTION_SCHEMAS: Record<string, ActionSchema> = {
   appropriateVehicle: { required: { targetId: 'string' }, optional: {} },
   investigatePlace: { required: { targetId: 'string' }, optional: {} },
   recyclePlace: { required: { targetId: 'string' }, optional: {} },
+  openBox: { required: { itemId: 'string' }, optional: {} },
 };
 
 /** Validates and sanitizes an untrusted multiplayer action before it reaches the shared engine. */

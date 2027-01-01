@@ -45,3 +45,11 @@ export {
 
 export type { CreatureArchetype, FactionSeed, RegionSeed } from './datasets';
 export type { Building } from '../engine/types';
+
+export {
+  createRandomBox,
+  openRandomBox,
+  shouldBoxDropFrom,
+  shouldMarketOfferBox,
+  type BoxSource,
+} from './randomBoxes';

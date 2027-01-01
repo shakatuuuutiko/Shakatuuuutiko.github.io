@@ -460,6 +460,7 @@ export function getResearchDomainForItem(category: ItemCategory): ResearchDomain
   if (category === 'herramienta' || category === 'dispositivo') return 'herramientas';
   if (category === 'ciberware' || category === 'reliquia') return 'ciberware';
   if (category === 'consumible' || category === 'carcasa') return 'medicina';
+  if (category === 'caja') return undefined;
   return undefined;
 }
 

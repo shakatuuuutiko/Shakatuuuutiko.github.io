@@ -7,6 +7,7 @@ import { buildResearchBlueprint, getBlueprintRecipeNames, getMethodName, getRese
 import type { FieldActionPorts } from './fieldActionPorts';
 import { createRng, forkSeed, intBetween } from './random';
 import { applyMarketListingIdentity, generateCreature, generateEncounter, generateFaction, generateItem, generateResource, generateTechnology } from '../generation/generators';
+import { createRandomBox, openRandomBox, shouldBoxDropFrom, type BoxSource } from '../generation/randomBoxes';
 import { getMarketPrice, getPlayerMarketRelationship } from '../world/simulation';
 import { missionIsReady, recordMissionProgress, recordRecoveredMissionProgress } from './missions';
 import { learnableSkills, SKILL_UNLOCK_COST } from './character';
@@ -71,7 +72,8 @@ export type ActionBase =
   | { type: 'repairVehicle'; targetId: string }
   | { type: 'appropriateVehicle'; targetId: string }
   | { type: 'investigatePlace'; targetId: string }
-  | { type: 'recyclePlace'; targetId: string };
+  | { type: 'recyclePlace'; targetId: string }
+  | { type: 'openBox'; itemId: string };
 
 export type GameAction = ActionBase | { type: 'repeat'; action: ActionBase; quantity: number };
 
@@ -148,7 +150,17 @@ function dismantleItemInPlace(state: GameState, item: Item, env: Environment, lo
         return material;
       })()];
   state.player.inventory = results.reduce(addItem, state.player.inventory);
-  return `Desarmas ${units} unidad(es) de ${item.name} y recuperas ${results.map((entry) => `${entry.quantity} unidad(es) de ${entry.name}`).join(' y ')}.`;
+  let boxNote = '';
+  // Caja de desmantelamiento: probabilidad baja, nunca garantizada.
+  const dismantleSource: BoxSource = item.category === 'carcasa' ? 'desmantelamiento_criatura' : 'desmantelamiento_objeto';
+  const dismantleOrigin = { name: item.name, category: item.category, material: item.material, properties: item.properties, environment: env };
+  if (shouldBoxDropFrom(dismantleSource, createRng(actionSeed(state, `dismantle-box:${item.id}`)))) {
+    const dismantleBox = createRandomBox(actionSeed(state, `dismantle-box:${item.id}`), dismantleSource, dismantleOrigin, env, state.player.level, location?.biomeId);
+    dismantleBox.quantity = 1;
+    state.player.inventory = addItem(state.player.inventory, dismantleBox);
+    boxNote = ` También hallas una caja vinculada al origen: ${dismantleBox.name}.`;
+  }
+  return `Desarmas ${units} unidad(es) de ${item.name} y recuperas ${results.map((entry) => `${entry.quantity} unidad(es) de ${entry.name}`).join(' y ')}.${boxNote}`;
 }
 
 function makeId(state: GameState, salt: string): string {
@@ -768,6 +780,14 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     if (verb === 'modificar') return { type: 'modify', itemId: item.id };
     return { type: 'dismantle', itemId: item.id, ...(requestedUnits !== undefined ? { quantity: requestedUnits } : {}) };
   }
+  if (/\b(abrir|open)\b/.test(command) && /\b(caja|cajas)\b/.test(command)) {
+    const boxes = state.player.inventory.filter((entry) => entry.category === 'caja');
+    const match = findNamed(boxes, (entry) => entry.name);
+    const targetText = command.replace(/\b(abrir|open|caja|cajas|la|el|una|un|de)\b/g, '').trim();
+    const box = match.entry ?? (!match.count && !targetText && boxes.length === 1 ? boxes[0] : undefined);
+    if (box) return { type: 'openBox', itemId: box.id };
+    return { type: 'invalidCommand', text };
+  }
   if (/\b(fabricar|ensamblar)\b/.test(command)) {
     const recipe = CRAFTING_RECIPES.find((entry) => command.includes(entry.id.replace(/_/g, ' ')) || command.includes(entry.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()));
     if (recipe) return { type: 'craft', recipeId: recipe.id };
@@ -1132,6 +1152,14 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       ]));
       if (state.missions.length < 12) state.missions.push(fieldPorts.generateMission(forkSeed(seed, 'new-contract'), getKnownLocations(state), state.factions));
       awardAttributeExperience(state, 'ingenio', 4);
+      // Caja de exploración: probabilidad baja, nunca garantizada.
+      const scoutSource: BoxSource = 'exploracion';
+      const scoutOrigin = { name: newLocation.name, category: 'region', material: newLocation.environment, properties: [...newLocation.tags, ...newLocation.resources], environment: newLocation.environment };
+      if (shouldBoxDropFrom(scoutSource, createRng(actionSeed(state, `scout-box:${newLocation.id}`)))) {
+        const scoutBox = createRandomBox(actionSeed(state, `scout-box:${newLocation.id}`), scoutSource, scoutOrigin, newLocation.environment, state.player.level, newLocation.biomeId);
+        scoutBox.quantity = 1;
+        state.player.inventory = addItem(state.player.inventory, scoutBox);
+      }
       const event: WorldEvent = { id: makeId(state, 'evt-frontier'), tick: state.worldTick, title: 'Nueva ruta cartografiada', description: `Se registra ${newLocation.name} en ${newLocation.region}. ${chunk.creatures.length} individuos de fauna local y ${chunk.npcs.length} contacto(s) quedan en el registro; el sector entra a la red de rutas.`, kind: 'jugador', locationId: newLocation.id };
       return advance(state, `Frontera · ${newLocation.name}`, `${newLocation.description} Marcas una conexión de regreso a ${location.name}; la ruta queda abierta para exploración futura.`, undefined, 'descubrimiento', [event]);
     }
@@ -1246,6 +1274,21 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
             narrative = `Recuperas ${loot.name} (${loot.rarity.replace('_', ' ')}). El registro de recursos del sitio se reduce; el hallazgo debe llegar a extracción. Inestabilidad: ${scar.instability}%.`;
           } else {
             narrative = `Los depósitos registrados de ${scar.name} están agotados. La maniobra aún eleva la inestabilidad a ${scar.instability}%.`;
+          }
+          // Caja de exploración: probabilidad baja, nunca garantizada.
+          const explorationSource: BoxSource = 'exploracion';
+          const scarOrigin = {
+            name: scar.name,
+            category: scar.environment,
+            material: scar.resources?.[0] ?? '',
+            properties: [...scar.hazards, ...scar.technology],
+            environment: scar.environment,
+          };
+          if (shouldBoxDropFrom(explorationSource, createRng(actionSeed(state, `scar-box:${scar.id}`)))) {
+            const scarBox = createRandomBox(actionSeed(state, `scar-box:${scar.id}`), explorationSource, scarOrigin, scar.environment, state.player.level, scar.biomeId);
+            scarBox.quantity = 1;
+            state.expedition.collected.push(scarBox);
+            narrative += ` También hallas una caja precintada: ${scarBox.name}.`;
           }
         } else {
           state.player.health = Math.max(0, state.player.health - 3);
@@ -1491,6 +1534,14 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       state.player.inventory = addItem(state.player.inventory, material);
       awardAttributeExperience(state, 'ingenio', 3);
       const surveyNote = surveyBonus ? ' El kit de prospección permite conservar una unidad adicional.' : '';
+      // Caja de exploración: probabilidad baja, nunca garantizada.
+      const forageSource: BoxSource = 'exploracion';
+      const forageOrigin = { name: location?.name ?? 'sector', category: 'exploracion', material: env, properties: location?.resources ?? [], environment: env };
+      if (shouldBoxDropFrom(forageSource, createRng(actionSeed(state, 'forage-box')))) {
+        const forageBox = createRandomBox(actionSeed(state, 'forage-box'), forageSource, forageOrigin, env, state.player.level, location?.biomeId);
+        forageBox.quantity = 1;
+        state.player.inventory = addItem(state.player.inventory, forageBox);
+      }
       return advance(state, 'Búsqueda de recursos', `Recuperas ${material.quantity} unidad(es) de ${material.name} en ${location?.name ?? 'el sector'}.${surveyNote}`, withRoll('Supervivencia', roll), 'descubrimiento');
     }
     case 'searchFauna': {
@@ -1545,6 +1596,14 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         material.quantity = 1 + loyalBonus + (toolHas(state, 'prospeccion') ? 1 : 0);
         state.player.inventory = addItem(state.player.inventory, material);
         const bonusNote = [loyalBonus ? 'su lealtad alta aporta una unidad extra' : '', toolHas(state, 'prospeccion') ? 'el kit de prospección suma otra' : ''].filter(Boolean).join('; ');
+        // Caja de exploración: probabilidad baja, nunca garantizada.
+        const petForageSource: BoxSource = 'exploracion';
+        const petForageOrigin = { name: companion.name, category: 'criatura', material: env, properties: companion.traits, environment: env };
+        if (shouldBoxDropFrom(petForageSource, createRng(actionSeed(state, `pet-forage-box:${companion.id}`)))) {
+          const petBox = createRandomBox(actionSeed(state, `pet-forage-box:${companion.id}`), petForageSource, petForageOrigin, env, state.player.level, location.biomeId);
+          petBox.quantity = 1;
+          state.player.inventory = addItem(state.player.inventory, petBox);
+        }
         return advance(state, 'Mascota · búsqueda de recursos', `${companion.name} recorre ${location.name} y recupera ${material.quantity} unidad(es) de ${material.name} sin exponerte.${bonusNote ? ` ${bonusNote}.` : ''}`, withRoll('Apoyo de fauna', roll), 'descubrimiento');
       }
       const candidates = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0 && !creature.bond?.ownerId);
@@ -1595,6 +1654,13 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       state.player.credits -= total;
       listing.stock -= quantity;
       listing.demand += quantity;
+      if (listing.category === 'caja') {
+        const boxOrigin = { name: listing.label, category: listing.category, material: listing.label, properties: ['caja'], environment: env };
+        const box = createRandomBox(actionSeed(state, `buy:${listing.itemKey}`), 'mercado', boxOrigin, env, state.player.level, location?.biomeId);
+        box.quantity = quantity;
+        state.player.inventory = addItem(state.player.inventory, box);
+        return advance(state, `Compra · ${listing.label}`, `Pagas ${total} créditos por ${quantity} unidad(es) de caja precintada. El stock local cae a ${listing.stock}.`, undefined, 'accion');
+      }
       const category = listing.category === 'recurso' ? 'material' : listing.category;
       const item = applyMarketListingIdentity(
         generateItem(actionSeed(state, `buy:${listing.itemKey}`), category, env, state.player.level, location?.biomeId),
@@ -2121,7 +2187,24 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       if (faction) state.player.factionStanding[faction.id] = (state.player.factionStanding[faction.id] ?? 0) + mission.rewardRep;
       const levels = awardCharacterExperience(state, 24 + mission.rewardRep * 2);
       const reputation = faction ? `La reputación mejora en ${mission.rewardRep} con ${mission.source}.` : `${mission.source} no es una facción; la recompensa queda en créditos y experiencia.`;
-      return advance(state, `Contrato cerrado · ${mission.title}`, `Objetivo verificado. Cobras ${mission.rewardCredits} créditos. ${reputation}${levels ? ` Alcanzas el nivel ${state.player.level}.` : ''}`, undefined, 'descubrimiento');
+      let boxNote = '';
+      const missionSource: BoxSource = 'tarea';
+      const env = currentEnvironment(state);
+      const locationForBox = state.locations.find((entry) => entry.id === state.currentLocationId);
+      if (shouldBoxDropFrom(missionSource, createRng(actionSeed(state, `mission-box:${mission.id}`)))) {
+        const missionOrigin = {
+          name: mission.title,
+          category: mission.objectiveType ?? 'visit',
+          material: mission.targetKey ?? '',
+          properties: [mission.risk, mission.source],
+          environment: env,
+        };
+        const missionBox = createRandomBox(actionSeed(state, `mission-box:${mission.id}`), missionSource, missionOrigin, env, state.player.level + mission.rewardRep / 10, locationForBox?.biomeId);
+        missionBox.quantity = 1;
+        state.player.inventory = addItem(state.player.inventory, missionBox);
+        boxNote = ` Además obtienes una caja de recompensa: ${missionBox.name}.`;
+      }
+      return advance(state, `Contrato cerrado · ${mission.title}`, `Objetivo verificado. Cobras ${mission.rewardCredits} créditos. ${reputation}${levels ? ` Alcanzas el nivel ${state.player.level}.` : ''}${boxNote}`, undefined, 'descubrimiento');
     }
     case 'setHomeBase': {
       if (state.expedition) return fail(state, 'No puedes establecer una base principal desde dentro de una Cicatriz. Extrae primero.');
@@ -2269,6 +2352,22 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const location = state.locations.find((entry) => entry.id === state.currentLocationId)!;
       location.buildings = location.buildings.filter((b) => b.id !== building.id);
       return advance(state, `Reciclar · ${building.name}`, `Reciclas ${building.name} y obtienes ${gained.join(' y ')}. La estructura queda desmontada y no puede reciclarse de nuevo.`, undefined, 'descubrimiento');
+    }
+    case 'openBox': {
+      const box = state.player.inventory.find((candidate) => candidate.id === action.itemId);
+      if (!box) return fail(state, 'La caja ya no figura en el inventario.');
+      if (box.category !== 'caja') return fail(state, 'Ese objeto no es una caja aleatoria.');
+      const quantity = Math.min(box.quantity, 1);
+      state.player.inventory = state.player.inventory.flatMap((candidate) =>
+        candidate.id !== box.id ? [candidate] : candidate.quantity > quantity ? [{ ...candidate, quantity: candidate.quantity - quantity }] : []
+      );
+      const env = currentEnvironment(state);
+      const location = state.locations.find((entry) => entry.id === state.currentLocationId);
+      const { items, summary } = openRandomBox(box, env, state.player.level, location?.biomeId);
+      const added = items.reduce(addItem, state.player.inventory);
+      state.player.inventory = added;
+      const itemNames = items.map((item) => item.name).join(', ');
+      return advance(state, `Abrir caja · ${box.name}`, `${summary} ${itemNames ? ` Recibes: ${itemNames}.` : ''}`, undefined, 'descubrimiento');
     }
     case 'invalidCommand':
       return fail(state, `No se reconoce «${action.text}». El tiempo no avanza. Prueba una acción contextual como «buscar recursos», «explorar ruta» o «rastrear Cicatriz».`);

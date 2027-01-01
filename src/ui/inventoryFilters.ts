@@ -18,6 +18,7 @@ export const INVENTORY_CATEGORIES: ReadonlyArray<{ id: InventoryCategory; label:
   { id: 'carcasa', label: 'Cuerpos' },
   { id: 'dispositivo', label: 'Dispositivos' },
   { id: 'reliquia', label: 'Reliquias' },
+  { id: 'caja', label: 'Cajas' },
 ];
 
 const normalize = (value: string): string =>
