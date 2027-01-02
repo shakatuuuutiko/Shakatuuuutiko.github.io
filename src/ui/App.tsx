@@ -805,9 +805,9 @@ function ItemCard({ item, currencyShort, canRepair, isEquipped, onEquip, onRepai
       {item.slot && item.slot !== 'implante' && <button title={isEquipped ? 'Equipado' : 'Equipar'} className={isEquipped ? 'selected' : ''} onClick={onEquip}><Shield size={14} /></button>}
       {item.category === 'ciberware' && <button title="Instalar implante" onClick={onInstall} className="implant-action"><Cpu size={14} /></button>}
       {item.condition < 100 && <button title={canRepair ? 'Reparar · consume 1 chatarra metálica' : 'Reparar · falta 1 chatarra metálica'} disabled={!canRepair} onClick={onRepair}><Wrench size={14} /></button>}
-      {item.category !== 'consumible' && <button title="Modificar" onClick={onModify}><Zap size={14} /></button>}
+      {item.category !== 'consumible' && item.category !== 'caja' && <button title="Modificar" onClick={onModify}><Zap size={14} /></button>}
       {item.category === 'caja' && onOpenBox && <button title="Abrir caja aleatoria" onClick={onOpenBox}><Package size={14} /></button>}
-      <button title="Desmantelar" onClick={onDismantle}><X size={14} /></button>
+      {item.category !== 'caja' && <button title="Desmantelar" onClick={onDismantle}><X size={14} /></button>}
     </div>
   </article>;
 }

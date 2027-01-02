@@ -2568,4 +2568,47 @@ const repeatOpen = performAction(repeatBoxWorld, { type: 'command', text: 'abrir
 assert(repeatOpen.heading === 'Repetición ×3', 'open-box commands must support ×N repetition');
 assert(repeatOpen.state.player.inventory.every((item) => item.category !== 'caja' || item.id !== creatureBox.id), '×N opening must consume the repeated box stack and not leave it unresolved');
 
+const allBoxSources = ['mercado', 'tarea', 'exploracion', 'desmantelamiento_objeto', 'desmantelamiento_criatura'] as const;
+for (const source of allBoxSources) {
+  const box = createRandomBox(`box-identity-${source}`, source, boxLocation, boxLocation.environment, boxSourceWorld.player.level, boxLocation.biomeId);
+  assert(itemIdentityIssues(box).length === 0, `every box source must produce an identifiable item: ${source} (${itemIdentityIssues(box).join('; ')})`);
+  const opened = openRandomBox(box, boxLocation.environment, boxSourceWorld.player.level, boxLocation.biomeId);
+  assert(opened.items.length >= 1 && opened.items.length <= 3, `opening a ${source} box must yield 1–3 rewards`);
+  assert(opened.items.every((item) => item.category !== 'caja' && itemIdentityIssues(item).length === 0), `${source} box rewards must be valid and never another box`);
+  assert(opened.items.every((item) => item.stats[item.category === 'arma' ? 'daño' : item.category === 'armadura' ? 'proteccion' : item.category === 'ciberware' ? 'carga' : item.category === 'herramienta' ? 'utilidad' : item.category === 'consumible' ? 'recuperacion' : 'integridad'] !== undefined), `${source} box rewards must keep a coherent core stat after rarity/quality adjustment`);
+  assert(opened.items.every((item) => item.rarity !== 'reliquia' || source !== 'mercado'), 'market boxes must not produce top-tier relic rewards');
+}
+
+const multiBoxWorld = structuredClone(boxSourceWorld);
+multiBoxWorld.player.inventory.push({ ...creatureBox, quantity: 3 }, { ...marketBox, quantity: 1 });
+const boxUnitsBefore = multiBoxWorld.player.inventory.filter((item) => item.category === 'caja').reduce((sum, item) => sum + item.quantity, 0);
+const repeatOpenTimes = performAction(multiBoxWorld, { type: 'command', text: 'abrir caja ×3' }, repeatClockPorts);
+const boxUnitsAfter = repeatOpenTimes.state.player.inventory.filter((item) => item.category === 'caja').reduce((sum, item) => sum + item.quantity, 0);
+assert(repeatOpenTimes.heading.includes('×3') && repeatOpenTimes.heading.startsWith('Repetici'), 'the multiplication sign ×N must trigger repeated box opening');
+assert(boxUnitsAfter === boxUnitsBefore - 3, 'abrir caja ×3 must open exactly three boxes even with several box stacks in the inventory');
+
+const stackWorld = structuredClone(boxSourceWorld);
+stackWorld.player.inventory.push({ ...marketBox, quantity: 2 });
+const beforeStackIds = new Set(stackWorld.player.inventory.map((item) => item.id));
+const stackOpen1 = performAction(stackWorld, { type: 'openBox', itemId: marketBox.id });
+const added1 = stackOpen1.state.player.inventory.filter((item) => !beforeStackIds.has(item.id) && item.category !== 'caja');
+const idsAfterStack1 = new Set(stackOpen1.state.player.inventory.map((item) => item.id));
+const stackOpen2 = performAction(stackOpen1.state, { type: 'openBox', itemId: marketBox.id });
+const added2 = stackOpen2.state.player.inventory.filter((item) => !idsAfterStack1.has(item.id));
+const stackSignature = (items: typeof added1) => items.map((item) => `${item.category}|${item.name}|${item.rarity}|${item.quality}|${item.value}`).sort().join(';');
+assert(added1.length > 0 && added2.length > 0 && stackSignature(added1) !== stackSignature(added2), 'opening stacked box units must not repeat identical loot');
+
+const forbiddenBoxWorld = structuredClone(boxSourceWorld);
+forbiddenBoxWorld.player.inventory.push({ ...creatureBox, id: 'forbidden-box', quantity: 1 });
+forbiddenBoxWorld.player.inventory.push({ ...generateItem('modify-material', 'material', 'neon', 1), name: 'Circuito recuperable', subtype: 'circuito_recuperable', quantity: 1 });
+const modifyBox = performAction(forbiddenBoxWorld, { type: 'modify', itemId: 'forbidden-box' });
+assert(modifyBox.heading === 'Acción bloqueada' && modifyBox.state.player.inventory.some((item) => item.id === 'forbidden-box'), 'boxes must not be modifiable');
+const dismantleBox = performAction(forbiddenBoxWorld, { type: 'dismantle', itemId: 'forbidden-box' });
+assert(dismantleBox.heading === 'Acción bloqueada' && dismantleBox.state.player.inventory.some((item) => item.id === 'forbidden-box'), 'boxes must not be dismantled directly');
+const batchBoxWorld = structuredClone(forbiddenBoxWorld);
+const batchDismantle = performAction(batchBoxWorld, { type: 'dismantleBatch', scope: 'all', maxUnits: 50 });
+assert(batchDismantle.state.player.inventory.some((item) => item.id === 'forbidden-box'), 'batch dismantling must never consume boxes');
+const batchSell = performAction(batchBoxWorld, { type: 'sellBatch', scope: 'all', maxUnits: 50 });
+assert(batchSell.state.player.inventory.some((item) => item.id === 'forbidden-box'), 'batch selling must never consume boxes');
+
 console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation; base and outpost system; vehicle use/repair/appropriate/investigate/recycle; local-map action wiring; v12→v13 schema migration.');

@@ -236,9 +236,11 @@ function normalizeText(value: string): string {
 }
 
 function commandUnitCount(command: string): number | undefined {
-  const match = command.match(/(?:\bx|×|\bpor\s+)(\d+)\b/);
-  if (!match) return undefined;
-  const parsed = Number.parseInt(match[1]!, 10);
+  const batchMatch = command.match(/(?:^|\s)(?:[x×]\s*(\d+)|(\d+)\s*[x×])(?=\s|$)/);
+  const porMatch = command.match(/\bpor\s+(\d+)\b/);
+  const raw = batchMatch?.[1] ?? batchMatch?.[2] ?? porMatch?.[1];
+  if (!raw) return undefined;
+  const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) ? Math.min(MAX_RESOURCE_BATCH_UNITS, parsed) : undefined;
 }
 
@@ -784,7 +786,7 @@ export function resolveCommand(state: GameState, text: string): ActionBase {
     const boxes = state.player.inventory.filter((entry) => entry.category === 'caja');
     const match = findNamed(boxes, (entry) => entry.name);
     const targetText = command.replace(/\b(abrir|open|caja|cajas|la|el|una|un|de)\b/g, '').trim();
-    const box = match.entry ?? (!match.count && !targetText && boxes.length === 1 ? boxes[0] : undefined);
+    const box = match.entry ?? (!match.count && !targetText ? boxes[0] : undefined);
     if (box) return { type: 'openBox', itemId: box.id };
     return { type: 'invalidCommand', text };
   }
@@ -1155,13 +1157,15 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       // Caja de exploración: probabilidad baja, nunca garantizada.
       const scoutSource: BoxSource = 'exploracion';
       const scoutOrigin = { name: newLocation.name, category: 'region', material: newLocation.environment, properties: [...newLocation.tags, ...newLocation.resources], environment: newLocation.environment };
+      let scoutBoxNote = '';
       if (shouldBoxDropFrom(scoutSource, createRng(actionSeed(state, `scout-box:${newLocation.id}`)), state.player.inventory)) {
         const scoutBox = createRandomBox(actionSeed(state, `scout-box:${newLocation.id}`), scoutSource, scoutOrigin, newLocation.environment, state.player.level, newLocation.biomeId);
         scoutBox.quantity = 1;
         state.player.inventory = addItem(state.player.inventory, scoutBox);
+        scoutBoxNote = ` También hallas una caja precintada: ${scoutBox.name}.`;
       }
       const event: WorldEvent = { id: makeId(state, 'evt-frontier'), tick: state.worldTick, title: 'Nueva ruta cartografiada', description: `Se registra ${newLocation.name} en ${newLocation.region}. ${chunk.creatures.length} individuos de fauna local y ${chunk.npcs.length} contacto(s) quedan en el registro; el sector entra a la red de rutas.`, kind: 'jugador', locationId: newLocation.id };
-      return advance(state, `Frontera · ${newLocation.name}`, `${newLocation.description} Marcas una conexión de regreso a ${location.name}; la ruta queda abierta para exploración futura.`, undefined, 'descubrimiento', [event]);
+      return advance(state, `Frontera · ${newLocation.name}`, `${newLocation.description} Marcas una conexión de regreso a ${location.name}; la ruta queda abierta para exploración futura.${scoutBoxNote}`, undefined, 'descubrimiento', [event]);
     }
     case 'scan': {
       if (!fieldPorts) return fail(state, 'La lectura requiere los servicios de generación de Cicatrices.');
@@ -1537,12 +1541,14 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       // Caja de exploración: probabilidad baja, nunca garantizada.
       const forageSource: BoxSource = 'exploracion';
       const forageOrigin = { name: location?.name ?? 'sector', category: 'exploracion', material: env, properties: location?.resources ?? [], environment: env };
+      let forageBoxNote = '';
       if (shouldBoxDropFrom(forageSource, createRng(actionSeed(state, 'forage-box')), state.player.inventory)) {
         const forageBox = createRandomBox(actionSeed(state, 'forage-box'), forageSource, forageOrigin, env, state.player.level, location?.biomeId);
         forageBox.quantity = 1;
         state.player.inventory = addItem(state.player.inventory, forageBox);
+        forageBoxNote = ` También hallas una caja precintada: ${forageBox.name}.`;
       }
-      return advance(state, 'Búsqueda de recursos', `Recuperas ${material.quantity} unidad(es) de ${material.name} en ${location?.name ?? 'el sector'}.${surveyNote}`, withRoll('Supervivencia', roll), 'descubrimiento');
+      return advance(state, 'Búsqueda de recursos', `Recuperas ${material.quantity} unidad(es) de ${material.name} en ${location?.name ?? 'el sector'}.${surveyNote}${forageBoxNote}`, withRoll('Supervivencia', roll), 'descubrimiento');
     }
     case 'searchFauna': {
       if (state.expedition) return fail(state, 'Dentro de una Cicatriz no rastreas fauna exterior; usa el reconocimiento del umbral.');
@@ -1599,12 +1605,14 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         // Caja de exploración: probabilidad baja, nunca garantizada.
         const petForageSource: BoxSource = 'exploracion';
         const petForageOrigin = { name: companion.name, category: 'criatura', material: env, properties: companion.traits, environment: env };
+        let petBoxNote = '';
         if (shouldBoxDropFrom(petForageSource, createRng(actionSeed(state, `pet-forage-box:${companion.id}`)), state.player.inventory)) {
           const petBox = createRandomBox(actionSeed(state, `pet-forage-box:${companion.id}`), petForageSource, petForageOrigin, env, state.player.level, location.biomeId);
           petBox.quantity = 1;
           state.player.inventory = addItem(state.player.inventory, petBox);
+          petBoxNote = ` También encuentra una caja precintada: ${petBox.name}.`;
         }
-        return advance(state, 'Mascota · búsqueda de recursos', `${companion.name} recorre ${location.name} y recupera ${material.quantity} unidad(es) de ${material.name} sin exponerte.${bonusNote ? ` ${bonusNote}.` : ''}`, withRoll('Apoyo de fauna', roll), 'descubrimiento');
+        return advance(state, 'Mascota · búsqueda de recursos', `${companion.name} recorre ${location.name} y recupera ${material.quantity} unidad(es) de ${material.name} sin exponerte.${bonusNote ? ` ${bonusNote}.` : ''}${petBoxNote}`, withRoll('Apoyo de fauna', roll), 'descubrimiento');
       }
       const candidates = state.creatures.filter((creature) => creature.locationId === state.currentLocationId && creature.health > 0 && !creature.bond?.ownerId);
       const revealed = candidates.filter((creature) => !creature.discovered).slice(0, 3);
@@ -1657,6 +1665,8 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       if (listing.category === 'caja') {
         const boxOrigin = { name: listing.label, category: listing.category, material: listing.label, properties: ['caja'], environment: env };
         const box = createRandomBox(actionSeed(state, `buy:${listing.itemKey}`), 'mercado', boxOrigin, env, state.player.level, location?.biomeId);
+        box.name = listing.label;
+        box.description = `${listing.label}: ${box.description}`;
         box.quantity = quantity;
         state.player.inventory = addItem(state.player.inventory, box);
         return advance(state, `Compra · ${listing.label}`, `Pagas ${total} créditos por ${quantity} unidad(es) de caja precintada. El stock local cae a ${listing.stock}.`, undefined, 'accion');
@@ -1689,6 +1699,8 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const equipmentCategories: ReadonlySet<Item['category']> = new Set(['arma', 'armadura', 'ciberware', 'herramienta', 'dispositivo', 'reliquia']);
       const candidates = state.player.inventory.filter((item) => {
         if (equippedIds.has(item.id)) return false;
+        // Las cajas se abren o se venden de forma individual; nunca en una venta en lote.
+        if (item.category === 'caja') return false;
         if (scope === 'material') {
           const isResource = item.category === 'material' || item.category === 'carcasa';
           return isResource && (!action.resourceCategory || resourceSubcategoryOf(item) === action.resourceCategory);
@@ -1913,6 +1925,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
     case 'modify': {
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);
       if (!item) return fail(state, 'El objeto que intentas modificar no está en el inventario.');
+      if (item.category === 'caja') return fail(state, 'Las cajas no se modifican: ábrelas para descubrir su contenido.');
       const hasModule = state.player.inventory.some((candidate) => candidate.id !== item.id && candidate.quantity > 0 && (candidate.subtype.includes('modulo_arma') || candidate.name.toLowerCase().includes('modulo_arma')));
       const hasCircuit = state.player.inventory.some((candidate) => candidate.id !== item.id && candidate.quantity > 0 && (candidate.subtype.includes('circuito') || candidate.name.toLowerCase().includes('circuito')));
       if (!hasModule && !hasCircuit) return fail(state, 'Modificación bloqueada: falta un módulo de arma o un circuito recuperable.');
@@ -1960,7 +1973,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         }
         if (action.resourceCategory) return false;
         if (scope === 'unequipped') return item.category !== 'material' && item.category !== 'caja';
-        return true;
+        return item.category !== 'caja';
       });
       if (!candidates.length) return fail(state, 'No hay objetos desmantelables para ese alcance o categoría.');
       const notes: string[] = [];
@@ -2364,11 +2377,10 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       );
       const env = currentEnvironment(state);
       const location = state.locations.find((entry) => entry.id === state.currentLocationId);
-      const { items, summary } = openRandomBox(box, env, state.player.level, location?.biomeId);
+      const { items, summary } = openRandomBox(box, env, state.player.level, location?.biomeId, box.quantity > 1 ? box.quantity : 0);
       const added = items.reduce(addItem, state.player.inventory);
       state.player.inventory = added;
-      const itemNames = items.map((item) => item.name).join(', ');
-      return advance(state, `Abrir caja · ${box.name}`, `${summary} ${itemNames ? ` Recibes: ${itemNames}.` : ''}`, undefined, 'descubrimiento');
+      return advance(state, `Abrir caja · ${box.name}`, summary, undefined, 'descubrimiento');
     }
     case 'invalidCommand':
       return fail(state, `No se reconoce «${action.text}». El tiempo no avanza. Prueba una acción contextual como «buscar recursos», «explorar ruta» o «rastrear Cicatriz».`);

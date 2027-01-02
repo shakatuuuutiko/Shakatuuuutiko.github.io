@@ -11,6 +11,7 @@ import { ANOMALY_CATALOG } from './catalog-fragments/scarsAndFactions';
 import { BUILDING_CATALOG, MISSION_CONTRACTS } from './catalog-fragments/worldContent';
 import { getChunkId, type ChunkCoordinate } from '../world/chunkCoordinates';
 import { RESOURCE_KINDS, resourceSubcategoryOf, type ResourceKind } from '../engine/resourceCategories';
+import { shouldMarketOfferBox } from './randomBoxConfig';
 
 const idFor = (kind: string, seed: string | number): string => `${kind}-${hashSeed(seed).toString(16).padStart(8, '0')}`;
 const asSeed = (seed: string | number): string => String(seed);
@@ -537,7 +538,7 @@ export function generateSettlement(seed: string | number, locationId: string, fa
     return { itemKey: row.key, label: row.label, category: row.category, basePrice: Math.max(1, Math.round(row.basePrice * scarcity)), supply, demand, stock: Math.max(0, supply - Math.floor(demand / 4)) };
   });
   // Cajas en mercado: probabilidad relativamente alta, nunca garantizada; temática según mercado y ubicación.
-  if (rng() < 0.12) {
+  if (shouldMarketOfferBox(rng)) {
     market.push({
       itemKey: 'caja_precintada',
       label: 'Caja precintada',

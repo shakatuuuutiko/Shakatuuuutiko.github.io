@@ -57,7 +57,7 @@ const RESOURCE_KEYWORDS = [
  * When selling or dismantling resources with `xN`, the modifier is a batch size handled by
  * `resolveCommand`, not a repetition count. Other commands keep the `xN` repeat behaviour. */
 export function parseRepeatCommand(text: string): { cleanText: string; quantity: number; clamped: boolean } | undefined {
-  const match = text.match(/(?:^|\s)(?:x\s*(\d+)|(\d+)\s*x)(?=\s|$)/i);
+  const match = text.match(/(?:^|\s)(?:[x×]\s*(\d+)|(\d+)\s*[x×])(?=\s|$)/i);
   if (!match) return undefined;
   const normalized = text.toLowerCase();
   const startsWithBatchVerb = BATCH_ACTION_VERBS.some((verb) => normalized.startsWith(verb));
@@ -68,7 +68,7 @@ export function parseRepeatCommand(text: string): { cleanText: string; quantity:
   const parsed = Number(rawQuantity);
   if (parsed === 1) return undefined;
   const cleanText = text
-    .replace(/(?:^|\s)(?:x\s*\d+|\d+\s*x)(?=\s|$)/gi, ' ')
+    .replace(/(?:^|\s)(?:[x×]\s*\d+|\d+\s*[x×])(?=\s|$)/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (!cleanText) return undefined;

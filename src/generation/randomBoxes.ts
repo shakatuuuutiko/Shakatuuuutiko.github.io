@@ -10,6 +10,8 @@ import {
   QUALITY_WEIGHTS_BY_SOURCE,
   RARITY_WEIGHTS_BY_SOURCE,
   type AffinityEntry,
+  type BoxSourceRule,
+  isBoxSource,
   type BoxSource,
   getBoxRule,
   shouldDropBox,
@@ -256,17 +258,21 @@ function selectRewardCategories(
   affinity: Record<ItemCategory, { score: number; level: 'fuerte' | 'moderada' | 'debil' | 'ninguna' }>,
   rng: () => number,
   count: number,
+  materialBias = 0,
 ): ItemCategory[] {
   const weighted: Array<{ category: ItemCategory; weight: number }> = [];
   const hasAnyAffinity = Object.values(affinity).some((a) => a.level !== 'ninguna');
 
   for (const cat of ALL_REWARD_CATEGORIES) {
     const a = affinity[cat];
-    let weight = 0;
+    // Incluso con afinidades fuertes se conserva una base para el resto de categorías:
+    // así una caja nunca se queda con una sola recompensa por falta de candidatos.
+    let weight = 1;
     if (a.level === 'fuerte') weight = 5;
     else if (a.level === 'moderada') weight = 3;
-    else if (a.level === 'debil') weight = 1;
-    else weight = hasAnyAffinity ? 0 : 0.5;
+    else if (a.level === 'debil') weight = 1.2;
+    else if (hasAnyAffinity) weight = 0.35;
+    if (cat === 'material') weight *= 1 + materialBias;
     if (weight > 0) weighted.push({ category: cat, weight });
   }
 
@@ -319,9 +325,10 @@ export function createRandomBox(
   const rule = getBoxRule(source);
   const signals = extractSignals(origin, source, environment);
 
-  const rarity = pickRarityForBox(source, signals, rng);
-  const quality = pickQualityForBox(source, rng);
-  const boxLevel = Math.max(1, level + rule.levelBonus + intBetween(rng, 0, 2));
+  const rarity = pickRarityForBox(source, signals, rng, rule);
+  const quality = pickQualityForBox(source, rng, rule);
+  const baseLevel = Math.max(1, Math.floor(Number.isFinite(level) ? level : 1));
+  const boxLevel = Math.max(1, baseLevel + rule.levelBonus + intBetween(rng, 0, 2));
 
   const subtype = ORIGIN_SUBTYPES[source];
   const boxSeed = forkSeed(seed, `box:${source}:${boxLevel}`);
@@ -341,7 +348,7 @@ export function createRandomBox(
   const material = signals.materials[0] ?? pick(rng, ['tejido de bestia', 'acero recuperado', 'polímero sellado', 'cerámica de fase']);
 
   const name = `${pick(rng, ['Precintada', 'Sellada', 'de Campo', 'de Rescate', 'de Origen', 'de Frontera'])} ${ORIGIN_LABELS[source]}`;
-  const description = `Caja ${source} procedente de ${signals.sourceLabel}. ${environment}${biomeId ? ` · bioma ${biomeId}` : ''}. Nivel ${boxLevel}. Contenido desconocido hasta abrirla.`;
+  const description = `${name}: caja sellada de ${ORIGIN_LABELS[source].toLowerCase()} procedente de ${signals.sourceLabel}. Entorno ${environment}${biomeId ? ` · bioma ${biomeId}` : ''}. Nivel ${boxLevel}. El contenido es desconocido hasta abrirla.`;
 
   const rarityMultiplier = { comun: 1, poco_comun: 1.6, raro: 2.8, epico: 5, anomalo: 8, reliquia: 14 }[rarity];
   const qualityMultiplier = { improvisada: 0.65, estandar: 1, refinada: 1.45, experimental: 1.9 }[quality];
@@ -381,32 +388,53 @@ function hashSeed(seed: string | number): number {
 /**
  * Selecciona rareza para la caja según la fuente y las afinidades del origen.
  */
+function lexiconRarityBoost(signals: OriginSignals): number {
+  const allTokens = new Set([...signals.tokens, ...signals.categories, ...signals.materials, ...signals.families, ...signals.traits]);
+  let boost = 0;
+  for (const token of allTokens) {
+    boost += AFFINITY_LEXICON[token]?.rarityBoost ?? 0;
+  }
+  return Math.min(0.75, boost);
+}
+
 function pickRarityForBox(
   source: BoxSource,
-  _signals: OriginSignals,
+  signals: OriginSignals,
   rng: () => number,
+  rule?: BoxSourceRule,
 ): 'comun' | 'poco_comun' | 'raro' | 'epico' | 'anomalo' | 'reliquia' {
   const base = { ...RARITY_WEIGHTS_BY_SOURCE[source] };
-  const affinity = scoreCategories(_signals);
+  const affinity = scoreCategories(signals);
   const hasStrong = Object.values(affinity).some((a) => a.level === 'fuerte');
+  const bias = (rule?.rarityBias ?? 0) + lexiconRarityBoost(signals);
+  const highFactor = 1 + Math.min(1, bias);
   if (hasStrong) {
-    base.epico = (base.epico ?? 0) * 1.5;
-    base.anomalo = (base.anomalo ?? 0) * 1.3;
-    base.reliquia = (base.reliquia ?? 0) * 1.2;
-    base.comun = Math.max(1, (base.comun ?? 1) * 0.6);
+    base.epico = (base.epico ?? 0) * 1.35;
+    base.anomalo = (base.anomalo ?? 0) * 1.25;
+    base.reliquia = (base.reliquia ?? 0) * 1.15;
+    base.comun = Math.max(1, (base.comun ?? 1) * 0.7);
   }
+  base.raro = (base.raro ?? 0) * (1 + (highFactor - 1) * 0.4);
+  base.epico = (base.epico ?? 0) * highFactor;
+  base.anomalo = (base.anomalo ?? 0) * (1 + (highFactor - 1) * 1.2);
+  base.reliquia = (base.reliquia ?? 0) * (1 + (highFactor - 1) * 1.35);
   return weighted(rng, Object.entries(base).map(([value, weight]) => ({ value: value as 'comun' | 'poco_comun' | 'raro' | 'epico' | 'anomalo' | 'reliquia', weight })));
 }
 
 /**
- * Selecciona calidad para la caja según la fuente.
+ * Selecciona calidad para la caja según la fuente y su sesgo configurable.
  */
 function pickQualityForBox(
   source: BoxSource,
   rng: () => number,
+  rule?: BoxSourceRule,
 ): 'improvisada' | 'estandar' | 'refinada' | 'experimental' {
-  const weights = QUALITY_WEIGHTS_BY_SOURCE[source];
-  return weighted(rng, Object.entries(weights).map(([value, weight]) => ({ value: value as 'improvisada' | 'estandar' | 'refinada' | 'experimental', weight })));
+  const bias = rule?.qualityBias ?? 0;
+  const base = { ...QUALITY_WEIGHTS_BY_SOURCE[source] };
+  base.improvisada = (base.improvisada ?? 0) * Math.max(0.5, 1 - bias * 0.5);
+  base.refinada = (base.refinada ?? 0) * (1 + bias * 0.6);
+  base.experimental = (base.experimental ?? 0) * (1 + bias * 1.2);
+  return weighted(rng, Object.entries(base).map(([value, weight]) => ({ value: value as 'improvisada' | 'estandar' | 'refinada' | 'experimental', weight })));
 }
 
 const RARITY_RANK: Record<Item['rarity'], number> = {
@@ -500,10 +528,43 @@ function rewardSourcePremium(source: BoxSource, rarity: Item['rarity'], quality:
   return difficulty + rarityPremium + qualityPremium;
 }
 
+function rewardCoreStat(category: ItemCategory): string {
+  return category === 'arma' ? 'daño'
+    : category === 'armadura' ? 'proteccion'
+      : category === 'ciberware' ? 'carga'
+        : category === 'herramienta' ? 'utilidad'
+          : category === 'consumible' ? 'recuperacion' : 'integridad';
+}
+
+/**
+ * Mantiene coherentes las estadísticas del objeto cuando la rareza/calidad se
+ * ajusta a la banda de la caja: escala el atributo principal con los mismos
+ * multiplicadores que usa `generateItem`.
+ */
+function rescaleRewardStats(item: Item, oldRarity: Item['rarity'], oldQuality: Item['quality']): void {
+  const oldScale = RARITY_MULTIPLIERS[oldRarity] * QUALITY_MULTIPLIERS[oldQuality];
+  const newScale = RARITY_MULTIPLIERS[item.rarity] * QUALITY_MULTIPLIERS[item.quality];
+  const statKey = rewardCoreStat(item.category);
+  const current = item.stats[statKey];
+  if (current === undefined || oldScale <= 0 || newScale === oldScale) return;
+  item.stats = { ...item.stats, [statKey]: Math.max(1, Math.round(current * (newScale / oldScale))) };
+}
+
+/** Solapamiento real entre las propiedades del candidato y las señales del origen. */
+function candidateAffinityScore(item: Item, signalTokens: ReadonlySet<string>): number {
+  const itemTokens = new Set(tokenize(`${item.name} ${item.subtype} ${item.material} ${item.properties.join(' ')}`));
+  let overlap = 0;
+  for (const token of itemTokens) if (signalTokens.has(token)) overlap += 1;
+  return overlap;
+}
+
 /**
  * Genera recompensas al abrir una caja. Reutiliza `generateItem` para todas las
  * categorías compatibles (excluyendo 'caja'), seleccionando candidatos por afinidad
  * y aplicando sesgos de rareza/calidad de la fuente de la caja.
+ *
+ * `unitIndex` permite que las unidades apiladas de una misma caja produzcan
+ * aperturas distintas y deterministas.
  *
  * Devuelve los ítems generados y un resumen narrativo en español.
  */
@@ -512,14 +573,16 @@ export function openRandomBox(
   environment: Environment,
   level: number,
   biomeId?: string,
+  unitIndex = 0,
 ): { items: Item[]; summary: string } {
   if (box.category !== 'caja') {
     return { items: [], summary: 'Ese objeto no es una caja aleatoria.' };
   }
 
-  const rng = createRng(forkSeed(box.seed, 'random-box:open'));
+  const rng = createRng(forkSeed(box.seed, unitIndex > 0 ? `random-box:open:${unitIndex}` : 'random-box:open'));
   const sourceProp = box.properties.find((p) => p.startsWith(`${BOX_PROPERTY_KEYS.source}:`));
-  const source = (sourceProp?.split(':')[1] ?? 'mercado') as BoxSource;
+  const rawSource = sourceProp?.split(':')[1] ?? 'mercado';
+  const source: BoxSource = isBoxSource(rawSource) ? rawSource : 'mercado';
   const rule = getBoxRule(source);
 
   // Extraer señales de la caja para mantener afinidad con el origen
@@ -532,31 +595,37 @@ export function openRandomBox(
   };
   const signals = extractSignals(origin, source, environment);
   const affinity = scoreCategories(signals);
+  const signalTokens = new Set([...signals.tokens, ...signals.categories, ...signals.materials, ...signals.families, ...signals.traits]);
 
   const rewardCount = intBetween(rng, rule.rewardCount[0], rule.rewardCount[1]);
-  const selectedCategories = selectRewardCategories(affinity, rng, rewardCount);
+  const selectedCategories = selectRewardCategories(affinity, rng, rewardCount, rule.materialBias);
 
   const items: Item[] = [];
   const categoryNames: Record<ItemCategory, string> = {
     arma: 'arma', armadura: 'armadura', ciberware: 'ciberware', herramienta: 'herramienta',
     material: 'material', dispositivo: 'dispositivo', reliquia: 'reliquia', consumible: 'consumible', carcasa: 'carcasa', caja: 'caja',
   };
+  const boxRank = RARITY_RANK[box.rarity];
 
   for (const cat of selectedCategories) {
-    // Generar varios candidatos y seleccionar el mejor por afinidad
-    const candidates: Item[] = [];
+    const rarityPool = rewardRarityWeights(source, boxRank);
+    const qualityPool = rewardQualityWeights(source, box.quality);
+    const targetRarity = weighted(rng, Object.entries(rarityPool).map(([rarity, weight]) => ({ value: rarity as Item['rarity'], weight })));
+    const targetQuality = weighted(rng, Object.entries(qualityPool).map(([quality, weight]) => ({ value: quality as Item['quality'], weight })));
+
+    // Generar varios candidatos y seleccionar el de mayor afinidad real con el origen.
+    const candidates: Array<{ item: Item; score: number }> = [];
     const candidateCount = Math.min(5, Math.max(3, selectedCategories.length * 2));
     for (let i = 0; i < candidateCount; i++) {
       const candidateSeed = forkSeed(box.seed, `reward:${cat}:${i}`);
       const candidateLevel = adjustedLevelForBox(box, level, rng);
       const item = generateItem(candidateSeed, cat, environment, candidateLevel, biomeId);
 
-      const boxRank = RARITY_RANK[box.rarity];
-      const rarityPool = rewardRarityWeights(source, boxRank);
-      item.rarity = weighted(rng, Object.entries(rarityPool).map(([rarity, weight]) => ({ value: rarity as typeof item.rarity, weight })));
-
-      const qualityPool = rewardQualityWeights(source, box.quality);
-      item.quality = weighted(rng, Object.entries(qualityPool).map(([quality, weight]) => ({ value: quality as typeof item.quality, weight })));
+      const previousRarity = item.rarity;
+      const previousQuality = item.quality;
+      item.rarity = targetRarity;
+      item.quality = targetQuality;
+      rescaleRewardStats(item, previousRarity, previousQuality);
 
       item.value = Math.max(1, Math.round(
         ITEM_CATEGORY_BASE_PRICE[cat]
@@ -565,17 +634,16 @@ export function openRandomBox(
         * (0.8 + candidateLevel * 0.14)
         + rewardSourcePremium(source, item.rarity, item.quality)
       ));
-      candidates.push(item);
+      const score = candidateAffinityScore(item, signalTokens) + item.value * 0.0005;
+      candidates.push({ item, score });
     }
 
-    // Seleccionar el candidato con mayor puntuación de afinidad para su categoría
-    let best = candidates[0]!;
-    let bestScore = affinity[cat]?.score ?? 0;
-    for (const cand of candidates) {
-      const catScore = affinity[cand.category]?.score ?? 0;
-      if (catScore > bestScore || (catScore === bestScore && rng() < 0.5)) {
-        best = cand;
-        bestScore = catScore;
+    let best = candidates[0]!.item;
+    let bestScore = candidates[0]!.score;
+    for (const candidate of candidates.slice(1)) {
+      if (candidate.score > bestScore) {
+        best = candidate.item;
+        bestScore = candidate.score;
       }
     }
 
@@ -609,7 +677,9 @@ export function shouldBoxDropFrom(source: BoxSource, rng: () => number, inventor
 export function shouldBoxDropFrom(source: BoxSource, rng: () => number, inventory?: readonly Item[]): boolean {
   if (inventory) {
     const sourceKey = `fuente_caja:${source}`;
-    const held = inventory.filter((item) => item.category === 'caja' && item.properties.includes(sourceKey)).length;
+    const held = inventory
+      .filter((item) => item.category === 'caja' && item.properties.includes(sourceKey))
+      .reduce((sum, item) => sum + Math.max(1, Math.floor(item.quantity)), 0);
     if (held >= BOX_INVENTORY_CAPS[source]) return false;
   }
   return shouldDropBox(source, rng);
