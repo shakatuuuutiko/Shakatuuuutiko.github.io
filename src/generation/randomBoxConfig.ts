@@ -28,7 +28,7 @@ export interface BoxSourceRule {
 
 export const RANDOM_BOX_RULES: Readonly<Record<BoxSource, BoxSourceRule>> = {
   mercado: {
-    dropChance: 0.18,
+    dropChance: 0.12,
     rarityBias: 0.25,
     qualityBias: 0.15,
     levelBonus: 0,
@@ -36,7 +36,7 @@ export const RANDOM_BOX_RULES: Readonly<Record<BoxSource, BoxSourceRule>> = {
     materialBias: 0.35,
   },
   tarea: {
-    dropChance: 0.22,
+    dropChance: 0.14,
     rarityBias: 0.3,
     qualityBias: 0.2,
     levelBonus: 1,
@@ -44,7 +44,7 @@ export const RANDOM_BOX_RULES: Readonly<Record<BoxSource, BoxSourceRule>> = {
     materialBias: 0.3,
   },
   exploracion: {
-    dropChance: 0.08,
+    dropChance: 0.025,
     rarityBias: 0.45,
     qualityBias: 0.35,
     levelBonus: 2,
@@ -52,7 +52,7 @@ export const RANDOM_BOX_RULES: Readonly<Record<BoxSource, BoxSourceRule>> = {
     materialBias: 0.2,
   },
   desmantelamiento_objeto: {
-    dropChance: 0.06,
+    dropChance: 0.035,
     rarityBias: 0.35,
     qualityBias: 0.25,
     levelBonus: 1,
@@ -60,7 +60,7 @@ export const RANDOM_BOX_RULES: Readonly<Record<BoxSource, BoxSourceRule>> = {
     materialBias: 0.45,
   },
   desmantelamiento_criatura: {
-    dropChance: 0.05,
+    dropChance: 0.03,
     rarityBias: 0.4,
     qualityBias: 0.3,
     levelBonus: 1,
@@ -73,7 +73,16 @@ export const RANDOM_BOX_RULES: Readonly<Record<BoxSource, BoxSourceRule>> = {
  * Probabilidad de que un asentamento genere un listing de caja en su mercado.
  * Nunca garantizada; temática según mercado y ubicación.
  */
-export const MARKET_BOX_DROP_CHANCE = 0.12;
+export const MARKET_BOX_DROP_CHANCE = 0.07;
+
+/** Capacidad máxima práctica de cajas por fuente en inventario o expediente. */
+export const BOX_INVENTORY_CAPS: Readonly<Record<BoxSource, number>> = {
+  mercado: 8,
+  tarea: 6,
+  exploracion: 3,
+  desmantelamiento_objeto: 4,
+  desmantelamiento_criatura: 4,
+};
 
 /**
  * Claves de metadatos de origen guardadas en `properties` de la caja.

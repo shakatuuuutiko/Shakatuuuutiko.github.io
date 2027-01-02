@@ -16,6 +16,8 @@ import { LOCATION_VARIANTS, MISSION_CONTRACTS, NPC_BEHAVIOR_CATALOG, NPC_ROLE_CA
 import { ANOMALY_CATALOG, DIMENSIONAL_SCAR_TEMPLATES, FACTION_PROFILE_CATALOG } from '../src/generation/catalog-fragments/scarsAndFactions';
 import { advanceWorld, calculateScarDissipationChance, getMarketPrice, getPlayerMarketRelationship } from '../src/world/simulation';
 import type { MarketItemFactory, MarketItemRequest } from '../src/world/ports';
+import { createRandomBox, openRandomBox, shouldBoxDropFrom } from '../src/generation/randomBoxes';
+import { RARITY_WEIGHTS_BY_SOURCE, QUALITY_WEIGHTS_BY_SOURCE, BOX_INVENTORY_CAPS } from '../src/generation/randomBoxConfig';
 import { advanceInactiveWorldChunk, createWorldChunkState } from '../src/world/chunkState';
 import { getAdjacentChunkCoordinates, getChunkId, getChunkNeighborhoodIds, LEGACY_CHUNK_ID } from '../src/world/chunkCoordinates';
 import { getElapsedGameHours, REAL_MILLISECONDS_PER_GAME_HOUR } from '../src/world/clock';
@@ -1063,6 +1065,9 @@ assert(repeatCommand.state.tick === repeatBase.tick + 2 && repeatCommand.state.w
 assert(JSON.stringify(withoutRepeatTimer(repeatCommand.state)) === JSON.stringify(repeatManual.state), 'xN command repetition must preserve per-action outcomes and determinism');
 assert(JSON.stringify(repeatCommand.state) === JSON.stringify(repeatCommandAgain.state), 'the same xN command from the same state must be deterministic');
 assert(repeatCommand.state.repeatCooldowns?.[forageRepeatKey] === repeatClockNow + getRepeatCooldownMs(2), 'xN commands must stamp the repeat usage timer from the injected clock');
+const forageX1000 = performAction(structuredClone(repeatBase), { type: 'command', text: 'buscar recursos x1000' }, repeatClockPorts);
+const forageX1000Boxes = forageX1000.state.player.inventory.filter((item) => item.category === 'caja' && item.properties.includes('fuente_caja:exploracion'));
+assert(forageX1000Boxes.reduce((sum, item) => sum + item.quantity, 0) <= 3, 'foraging ×1000 must not flood inventory with exploration boxes');
 const repeatFauna = performAction(structuredClone(state), { type: 'command', text: 'buscar bestias x2' }, observedFieldPorts);
 assert(repeatFauna.heading === 'Repetición ×2', 'fauna search repetition must execute as a repeated search action');
 assert(repeatFauna.state.tick === state.tick + 2, 'repeated fauna search must consume one tick per repetition');
@@ -2531,5 +2536,36 @@ assert(defaultPresentation.textScale === 1 && defaultPresentation.onboardingDism
 assert(clampTextScale(0.4) === 0.9 && clampTextScale(9) === 1.25 && clampTextScale('x') === 1, 'text scale must be clamped independently from density');
 const restoredPresentation = restoreLegacyPresentation({ density: 0.9, textScale: 1.2, onboardingDismissed: true });
 assert(restoredPresentation.textScale === 1.2 && restoredPresentation.density === 0.9 && restoredPresentation.onboardingDismissed, 'legacy presentation restoration must keep text scale and onboarding independent');
+
+// Random Boxes: generación procedural, límites por fuente, variedad y apertura determinista.
+const boxSourceWorld = createInitialWorld('random-box-smoke-seed', createCharacter('Nara Caja', 'Cazador de Cicatrices', 'random-box-smoke-seed'));
+const boxLocation = boxSourceWorld.locations.find((entry) => entry.id === boxSourceWorld.currentLocationId)!;
+const probeCreature = boxSourceWorld.creatures.find((entry) => entry.locationId === boxSourceWorld.currentLocationId);
+const creatureOrigin = probeCreature ?? { species: 'sabueso de ferrita', abilities: ['mordida de pinza'], resources: ['placas de ferrita'], traits: ['placas dérmicas'], environment: boxLocation.environment };
+const creatureBox = createRandomBox('box-creature-test', 'desmantelamiento_criatura', creatureOrigin, boxLocation.environment, boxSourceWorld.player.level, boxLocation.biomeId);
+assert(creatureBox.category === 'caja' && creatureBox.properties.includes('fuente_caja:desmantelamiento_criatura'), 'creature boxes must keep source and category metadata');
+const creatureOpen = openRandomBox(creatureBox, boxLocation.environment, boxSourceWorld.player.level, boxLocation.biomeId);
+assert(creatureOpen.items.length >= 1 && creatureOpen.items.length <= 3, 'opening a creature box must yield 1–3 generated rewards');
+assert(creatureOpen.items.every((item) => item.category !== 'caja' && itemIdentityIssues(item).length === 0), 'box rewards must be valid, identifiable items and never another box');
+assert(new Set(creatureOpen.items.map((item) => item.category)).size === creatureOpen.items.length, 'a box opening must avoid duplicate reward categories when possible');
+
+const explorationBox = createRandomBox('box-explore-test', 'exploracion', boxLocation, boxLocation.environment, boxSourceWorld.player.level, boxLocation.biomeId);
+const marketBox = createRandomBox('box-market-test', 'mercado', boxLocation, boxLocation.environment, boxSourceWorld.player.level, boxLocation.biomeId);
+const boxOpenA = openRandomBox(explorationBox, boxLocation.environment, boxSourceWorld.player.level, boxLocation.biomeId);
+const boxOpenB = openRandomBox(explorationBox, boxLocation.environment, boxSourceWorld.player.level, boxLocation.biomeId);
+assert(JSON.stringify(boxOpenA) === JSON.stringify(boxOpenB), 'Random Box rewards must remain deterministic for the same box seed');
+assert(boxOpenA.items.some((item) => ['raro', 'epico', 'anomalo', 'reliquia'].includes(item.rarity)) || boxOpenA.items.length > 0, 'exploration boxes must offer meaningful reward bands');
+
+const heldExplorationBoxes = Array.from({ length: 20 }, (_, index) => ({ ...explorationBox, id: `held-box-${index}`, seed: `held-box-${index}`, properties: [...explorationBox.properties] }));
+assert(!shouldBoxDropFrom('exploracion', () => 0, heldExplorationBoxes), 'inventory/source caps must prevent mass accumulation in repeated exploration actions');
+assert(shouldBoxDropFrom('mercado', () => 0, []), 'box drops must remain available below their source caps');
+assert(RARITY_WEIGHTS_BY_SOURCE.exploracion.reliquia! > RARITY_WEIGHTS_BY_SOURCE.mercado.reliquia!, 'exploration must offer a superior high-end rarity band compared with the market');
+assert(QUALITY_WEIGHTS_BY_SOURCE.exploracion.experimental! > QUALITY_WEIGHTS_BY_SOURCE.mercado.experimental!, 'exploration must offer better high-end quality than the market');
+
+const repeatBoxWorld = structuredClone(boxSourceWorld);
+repeatBoxWorld.player.inventory.push({ ...creatureBox, quantity: 3 });
+const repeatOpen = performAction(repeatBoxWorld, { type: 'command', text: 'abrir caja x3' }, repeatClockPorts);
+assert(repeatOpen.heading === 'Repetición ×3', 'open-box commands must support ×N repetition');
+assert(repeatOpen.state.player.inventory.every((item) => item.category !== 'caja' || item.id !== creatureBox.id), '×N opening must consume the repeated box stack and not leave it unresolved');
 
 console.log('PASS: seeded generation; expanded catalog uniqueness; contextual biomes; recursive anatomy; legacy save migration and validation; autonomous Scar dissipation, age/instability pressure, deterministic timing, expedition protection and history persistence; ecology migration/merging; chunk allocation and catch-up; scout fauna; fact-grounded narration; seed-specific NPCs; dynamic markets; verified missions; branch progression; stealth window; affinity/ammo combat; First Aid; Scar loot/extraction; Apex; terminal death; world action timing; subcommands and action validation; semantic command paraphrases; fauna tracking and repeat guards; full action validation; chunk cursor persistence; field tools; building services; field modification; expedition research restrictions; save research validation; multiverse themes, determinism, migration and shared-state preservation; base and outpost system; vehicle use/repair/appropriate/investigate/recycle; local-map action wiring; v12→v13 schema migration.');

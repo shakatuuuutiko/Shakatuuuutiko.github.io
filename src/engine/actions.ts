@@ -154,7 +154,7 @@ function dismantleItemInPlace(state: GameState, item: Item, env: Environment, lo
   // Caja de desmantelamiento: probabilidad baja, nunca garantizada.
   const dismantleSource: BoxSource = item.category === 'carcasa' ? 'desmantelamiento_criatura' : 'desmantelamiento_objeto';
   const dismantleOrigin = { name: item.name, category: item.category, material: item.material, properties: item.properties, environment: env };
-  if (shouldBoxDropFrom(dismantleSource, createRng(actionSeed(state, `dismantle-box:${item.id}`)))) {
+  if (shouldBoxDropFrom(dismantleSource, createRng(actionSeed(state, `dismantle-box:${item.id}`)), state.player.inventory)) {
     const dismantleBox = createRandomBox(actionSeed(state, `dismantle-box:${item.id}`), dismantleSource, dismantleOrigin, env, state.player.level, location?.biomeId);
     dismantleBox.quantity = 1;
     state.player.inventory = addItem(state.player.inventory, dismantleBox);
@@ -1155,7 +1155,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       // Caja de exploración: probabilidad baja, nunca garantizada.
       const scoutSource: BoxSource = 'exploracion';
       const scoutOrigin = { name: newLocation.name, category: 'region', material: newLocation.environment, properties: [...newLocation.tags, ...newLocation.resources], environment: newLocation.environment };
-      if (shouldBoxDropFrom(scoutSource, createRng(actionSeed(state, `scout-box:${newLocation.id}`)))) {
+      if (shouldBoxDropFrom(scoutSource, createRng(actionSeed(state, `scout-box:${newLocation.id}`)), state.player.inventory)) {
         const scoutBox = createRandomBox(actionSeed(state, `scout-box:${newLocation.id}`), scoutSource, scoutOrigin, newLocation.environment, state.player.level, newLocation.biomeId);
         scoutBox.quantity = 1;
         state.player.inventory = addItem(state.player.inventory, scoutBox);
@@ -1284,7 +1284,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
             properties: [...scar.hazards, ...scar.technology],
             environment: scar.environment,
           };
-          if (shouldBoxDropFrom(explorationSource, createRng(actionSeed(state, `scar-box:${scar.id}`)))) {
+          if (shouldBoxDropFrom(explorationSource, createRng(actionSeed(state, `scar-box:${scar.id}`)), state.expedition.collected)) {
             const scarBox = createRandomBox(actionSeed(state, `scar-box:${scar.id}`), explorationSource, scarOrigin, scar.environment, state.player.level, scar.biomeId);
             scarBox.quantity = 1;
             state.expedition.collected.push(scarBox);
@@ -1537,7 +1537,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       // Caja de exploración: probabilidad baja, nunca garantizada.
       const forageSource: BoxSource = 'exploracion';
       const forageOrigin = { name: location?.name ?? 'sector', category: 'exploracion', material: env, properties: location?.resources ?? [], environment: env };
-      if (shouldBoxDropFrom(forageSource, createRng(actionSeed(state, 'forage-box')))) {
+      if (shouldBoxDropFrom(forageSource, createRng(actionSeed(state, 'forage-box')), state.player.inventory)) {
         const forageBox = createRandomBox(actionSeed(state, 'forage-box'), forageSource, forageOrigin, env, state.player.level, location?.biomeId);
         forageBox.quantity = 1;
         state.player.inventory = addItem(state.player.inventory, forageBox);
@@ -1599,7 +1599,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
         // Caja de exploración: probabilidad baja, nunca garantizada.
         const petForageSource: BoxSource = 'exploracion';
         const petForageOrigin = { name: companion.name, category: 'criatura', material: env, properties: companion.traits, environment: env };
-        if (shouldBoxDropFrom(petForageSource, createRng(actionSeed(state, `pet-forage-box:${companion.id}`)))) {
+        if (shouldBoxDropFrom(petForageSource, createRng(actionSeed(state, `pet-forage-box:${companion.id}`)), state.player.inventory)) {
           const petBox = createRandomBox(actionSeed(state, `pet-forage-box:${companion.id}`), petForageSource, petForageOrigin, env, state.player.level, location.biomeId);
           petBox.quantity = 1;
           state.player.inventory = addItem(state.player.inventory, petBox);
@@ -1929,6 +1929,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const item = state.player.inventory.find((candidate) => candidate.id === action.itemId);
       if (!item) return fail(state, 'El objeto ya no está disponible para desmontar.');
       if (Object.values(state.player.equipped).includes(item.id)) return fail(state, 'No puedes desmontar una pieza que llevas equipada.');
+      if (item.category === 'caja') return fail(state, 'Las cajas deben abrirse; desmantelar una caja consumiría su premio sin resolverlo.');
       const quantity = Math.min(item.quantity, Math.max(1, Math.floor(action.quantity ?? 1)));
       const detail = dismantleItemInPlace(state, item, env, location, item.category === 'carcasa' ? Math.floor(getSkill(state, ['electrónica', 'ingeniería', 'medicina']) / 4) : 0, quantity);
       return advance(state, `Desmantelamiento · ${item.name}`, detail);
@@ -1958,7 +1959,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
           return isResource && (!action.resourceCategory || resourceSubcategoryOf(item) === action.resourceCategory);
         }
         if (action.resourceCategory) return false;
-        if (scope === 'unequipped') return item.category !== 'material';
+        if (scope === 'unequipped') return item.category !== 'material' && item.category !== 'caja';
         return true;
       });
       if (!candidates.length) return fail(state, 'No hay objetos desmantelables para ese alcance o categoría.');
@@ -2191,7 +2192,7 @@ function resolveAction(initial: GameState, requested: GameAction, fieldPorts: Fi
       const missionSource: BoxSource = 'tarea';
       const env = currentEnvironment(state);
       const locationForBox = state.locations.find((entry) => entry.id === state.currentLocationId);
-      if (shouldBoxDropFrom(missionSource, createRng(actionSeed(state, `mission-box:${mission.id}`)))) {
+      if (shouldBoxDropFrom(missionSource, createRng(actionSeed(state, `mission-box:${mission.id}`)), state.player.inventory)) {
         const missionOrigin = {
           name: mission.title,
           category: mission.objectiveType ?? 'visit',

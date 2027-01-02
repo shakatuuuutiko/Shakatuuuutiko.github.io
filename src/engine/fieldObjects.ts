@@ -131,6 +131,7 @@ function bodyPartItem(
     ? `Circuito neural de ${species}`
     : `${rule.noun} de ${species}${suffix}`;
   const quantity = Math.max(1, units + (extraSamples > 0 && index === 0 ? extraSamples : 0));
+  const originProperty = corpse.properties.find((property) => property.startsWith(ORIGIN_PREFIX));
   return {
     ...corpse,
     id: `${corpse.id}-${kind}`,
@@ -144,7 +145,10 @@ function bodyPartItem(
     weight: kind === 'hueso' || kind === 'caparazon' ? 1.1 : 0.6,
     slot: undefined,
     stats: {},
-    properties: Array.from(new Set(['parte anatomica', kind, rule.family, rule.material, 'muestra de bestia', `familia:${rule.family}`])),
+    properties: Array.from(new Set([
+      'parte anatomica', kind, rule.family, rule.material, 'muestra de bestia', `familia:${rule.family}`,
+      ...(originProperty ? [originProperty] : []),
+    ])),
     material: rule.material,
     description: `${rule.noun} recuperados de ${corpse.name}; material ${rule.family} apto para fabricación, trueque e investigación.`,
   };
@@ -176,7 +180,7 @@ export function dismantleCorpseItem(corpse: Item, extraSamples: number, quantity
     weight: 0.4,
     slot: undefined,
     stats: {},
-    properties: ['muestra de bestia', 'bio', 'tejido', 'familia:bio'],
+    properties: ['muestra de bestia', 'bio', 'tejido', 'familia:bio', ...(originProperty ? [originProperty] : [])],
     material: 'bio',
     description: `Tejido y biomaterial extraído de ${corpse.name}; apto para fabricación e investigación.`,
   };

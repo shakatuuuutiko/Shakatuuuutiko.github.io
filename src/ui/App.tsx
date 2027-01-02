@@ -735,10 +735,10 @@ function InventoryPanel({ state, act }: { state: GameState; act: (action: GameAc
   const visibleItems = filterAndSortInventory(items, { query, category, resourceSubcategory, equippedOnly, equippedIds: equipped, sort });
   const localCorpses = corpsesInSector(state, state.currentLocationId);
   const sellable = items.some((item) => !equipped.has(item.id) && (item.category === 'material' || item.category === 'carcasa'));
-  const dismantlable = items.some((item) => !equipped.has(item.id) && item.category !== 'material');
+  const dismantlable = items.some((item) => !equipped.has(item.id) && item.category !== 'material' && item.category !== 'caja');
   const repairable = items.some((item) => item.condition < 100);
   const sellableUnits = items.reduce((sum, item) => sum + (!equipped.has(item.id) && (item.category === 'material' || item.category === 'carcasa') ? item.quantity : 0), 0);
-  const dismantlableUnits = items.reduce((sum, item) => sum + (!equipped.has(item.id) && item.category !== 'material' ? item.quantity : 0), 0);
+  const dismantlableUnits = items.reduce((sum, item) => sum + (!equipped.has(item.id) && item.category !== 'material' && item.category !== 'caja' ? item.quantity : 0), 0);
   const sellAmount = Math.max(1, Math.min(sellableUnits, sellQuantity <= 0 ? sellableUnits : sellQuantity));
   const dismantleAmount = Math.max(1, Math.min(dismantlableUnits, dismantleQuantity <= 0 ? dismantlableUnits : dismantleQuantity));
   const sliderFill = (value: number, max: number) => `${max > 1 ? Math.round(((Math.min(value, max) - 1) / (max - 1)) * 100) : 100}%`;

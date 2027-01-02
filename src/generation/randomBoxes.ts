@@ -2,10 +2,11 @@ import type { Environment, Item, ItemCategory } from '../engine/types';
 import { createRng, forkSeed, intBetween, pick, weighted } from '../engine/random';
 import { generateItem } from './generators';
 import { ITEM_COMPONENT_CATALOG, MATERIAL_CATALOG } from './catalog-fragments/items';
-import { ITEM_PROPERTIES } from './datasets';
+import { ITEM_CATEGORY_BASE_PRICE, ITEM_PROPERTIES, RARITY_MULTIPLIERS, QUALITY_MULTIPLIERS } from './datasets';
 import {
   AFFINITY_LEXICON,
   BOX_PROPERTY_KEYS,
+  BOX_INVENTORY_CAPS,
   QUALITY_WEIGHTS_BY_SOURCE,
   RARITY_WEIGHTS_BY_SOURCE,
   type AffinityEntry,
@@ -408,6 +409,97 @@ function pickQualityForBox(
   return weighted(rng, Object.entries(weights).map(([value, weight]) => ({ value: value as 'improvisada' | 'estandar' | 'refinada' | 'experimental', weight })));
 }
 
+const RARITY_RANK: Record<Item['rarity'], number> = {
+  comun: 0,
+  poco_comun: 1,
+  raro: 2,
+  epico: 3,
+  anomalo: 4,
+  reliquia: 5,
+};
+
+/**
+ * Dificultad = recompensa: la caja guía un techo razonable según su procedencia,
+ * sin garantizar rarezas altas. Exploración/desmantelamiento pueden llegar más lejos,
+ * pero mercados/tareas mantienen tetos inferiores.
+ */
+function rewardRarityWeights(source: BoxSource, boxRank: number): Partial<Record<Item['rarity'], number>> {
+  if (source === 'mercado') {
+    const maxRank = Math.min(3, Math.max(1, boxRank));
+    return {
+      comun: 42,
+      poco_comun: 35,
+      raro: maxRank >= 2 ? 18 : 10,
+      epico: maxRank >= 3 ? 5 : 1,
+    };
+  }
+  if (source === 'tarea') {
+    const maxRank = Math.min(4, Math.max(1, boxRank));
+    return {
+      comun: 32,
+      poco_comun: 38,
+      raro: 20,
+      epico: maxRank >= 3 ? 9 : 4,
+      anomalo: maxRank >= 4 ? 1 : 0,
+    };
+  }
+  if (source === 'exploracion') {
+    return {
+      comun: 20,
+      poco_comun: 28,
+      raro: 27,
+      epico: 17,
+      anomalo: boxRank >= 3 ? 6 : 2,
+      reliquia: boxRank >= 5 ? 2 : 0.5,
+    };
+  }
+  if (source === 'desmantelamiento_criatura') {
+    return {
+      comun: 24,
+      poco_comun: 32,
+      raro: 25,
+      epico: 12,
+      anomalo: boxRank >= 3 ? 5 : 1,
+      reliquia: boxRank >= 5 ? 1.5 : 0.3,
+    };
+  }
+  return {
+    comun: 30,
+    poco_comun: 34,
+    raro: 24,
+    epico: 9,
+    anomalo: boxRank >= 3 ? 2 : 0.5,
+    reliquia: boxRank >= 5 ? 0.5 : 0,
+  };
+}
+
+function rewardQualityWeights(source: BoxSource, boxQuality: Item['quality']): Partial<Record<Item['quality'], number>> {
+  const bias = boxQuality === 'experimental' ? 2 : boxQuality === 'refinada' ? 1 : boxQuality === 'estandar' ? 0 : -1;
+  if (source === 'mercado') {
+    return bias >= 1
+      ? { estandar: 42, refinada: 42, experimental: 16 }
+      : { improvisada: 18, estandar: 55, refinada: 27 };
+  }
+  if (source === 'tarea') {
+    return bias >= 1
+      ? { estandar: 38, refinada: 43, experimental: 19 }
+      : { improvisada: 12, estandar: 48, refinada: 36, experimental: 4 };
+  }
+  return {
+    improvisada: bias < 0 ? 12 : 5,
+    estandar: 38,
+    refinada: 38,
+    experimental: bias >= 1 ? 19 : 8,
+  };
+}
+
+function rewardSourcePremium(source: BoxSource, rarity: Item['rarity'], quality: Item['quality']): number {
+  const difficulty = source === 'mercado' ? 0 : source === 'tarea' ? 4 : source === 'exploracion' ? 10 : 7;
+  const rarityPremium = RARITY_RANK[rarity] * 18;
+  const qualityPremium = quality === 'experimental' ? 36 : quality === 'refinada' ? 18 : quality === 'estandar' ? 6 : 0;
+  return difficulty + rarityPremium + qualityPremium;
+}
+
 /**
  * Genera recompensas al abrir una caja. Reutiliza `generateItem` para todas las
  * categorías compatibles (excluyendo 'caja'), seleccionando candidatos por afinidad
@@ -458,6 +550,21 @@ export function openRandomBox(
       const candidateSeed = forkSeed(box.seed, `reward:${cat}:${i}`);
       const candidateLevel = adjustedLevelForBox(box, level, rng);
       const item = generateItem(candidateSeed, cat, environment, candidateLevel, biomeId);
+
+      const boxRank = RARITY_RANK[box.rarity];
+      const rarityPool = rewardRarityWeights(source, boxRank);
+      item.rarity = weighted(rng, Object.entries(rarityPool).map(([rarity, weight]) => ({ value: rarity as typeof item.rarity, weight })));
+
+      const qualityPool = rewardQualityWeights(source, box.quality);
+      item.quality = weighted(rng, Object.entries(qualityPool).map(([quality, weight]) => ({ value: quality as typeof item.quality, weight })));
+
+      item.value = Math.max(1, Math.round(
+        ITEM_CATEGORY_BASE_PRICE[cat]
+        * RARITY_MULTIPLIERS[item.rarity]
+        * QUALITY_MULTIPLIERS[item.quality]
+        * (0.8 + candidateLevel * 0.14)
+        + rewardSourcePremium(source, item.rarity, item.quality)
+      ));
       candidates.push(item);
     }
 
@@ -495,9 +602,16 @@ export function openRandomBox(
 
 /**
  * Determina si una fuente de obtención debe generar una caja, según las reglas
- * configurables. Nunca garantizada.
+ * configurables. Nunca garantizada. Si se proporciona inventario, aplica un
+ * límite por fuente para evitar acumulación masiva en acciones repetidas ×N.
  */
-export function shouldBoxDropFrom(source: BoxSource, rng: () => number): boolean {
+export function shouldBoxDropFrom(source: BoxSource, rng: () => number, inventory?: readonly Item[]): boolean;
+export function shouldBoxDropFrom(source: BoxSource, rng: () => number, inventory?: readonly Item[]): boolean {
+  if (inventory) {
+    const sourceKey = `fuente_caja:${source}`;
+    const held = inventory.filter((item) => item.category === 'caja' && item.properties.includes(sourceKey)).length;
+    if (held >= BOX_INVENTORY_CAPS[source]) return false;
+  }
   return shouldDropBox(source, rng);
 }
 
